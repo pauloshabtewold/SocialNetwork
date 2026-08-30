@@ -1,59 +1,60 @@
 # SocialNetwork
 
-![C++](https://img.shields.io/badge/C++-0d1117?style=flat-square&logo=cplusplus&logoColor=58a6ff)
-![Qt](https://img.shields.io/badge/Qt-0d1117?style=flat-square&logo=qt&logoColor=58a6ff)
+A social graph engine in C++ with a Qt desktop front end. Users, friendships and posts are
+held in an in-memory graph; the interesting part is `Network`, which answers reachability,
+distance, community and recommendation queries over it.
 
-A desktop social network simulator built in C++ with a Qt GUI. Models users, friendships, posts, and a live activity feed — all within a native windowed application.
+## Build and run
 
----
+Requires Qt and a C++ compiler. From a clean clone:
 
-### Features
-
-- 👤 &nbsp;User creation and profile management
-- 🔗 &nbsp;Friend/connection network graph
-- 📝 &nbsp;Post and incoming post system
-- 🖥 &nbsp;Native Qt desktop GUI (`.ui` layout)
-- 📡 &nbsp;Network class modeling connections between users
-
----
-
-### Getting Started
-
-**Prerequisites:** Qt Creator or `qmake` + a C++ compiler (g++/clang++)
-
-**1. Clone the repo**
-```bash
-git clone https://github.com/pauloshabtewold/SocialNetwork.git
-cd SocialNetwork
-```
-
-**2. Build with qmake**
 ```bash
 qmake network.pro
 make
+./network            # or: open network.pro in Qt Creator and press Run
 ```
 
-**Or open in Qt Creator:**
-- File → Open Project → select `network.pro`
-- Click the Run button
+## The graph engine
 
----
+`network.h` / `network.cpp` own the graph. Users are stored in a `users_` vector and each
+`User` carries its own adjacency list, so a user id is an index and traversal is a walk over
+neighbour ids.
 
-### Project Structure
+**`shortestPath(from, to)` — breadth-first search.** A queue plus a `visited` vector, with a
+`prev` predecessor array recorded as the frontier expands. On reaching the target it walks
+`prev` backwards to `from` and reverses, so the return value is the path itself rather than
+just its length. BFS rather than DFS because the graph is unweighted, where the first time a
+node is reached is already the shortest way to reach it.
+
+**`dfs(id, visited)` — iterative depth-first traversal.** An explicit `std::stack` rather than
+recursion, so depth is bounded by heap rather than by the call stack. Marks on push instead of
+on pop, which keeps a node from being queued twice by two different neighbours. Returns every
+node reachable from the start — that is, one connected component.
+
+**`groups()` — connected components.** Sweeps every id, and each time it finds an unvisited one
+runs `dfs` from there and collects the component. The shared `visited` vector across calls is
+what makes the whole sweep linear in nodes and edges rather than quadratic.
+
+**`distanceUser(from, to, distance)` — degree of separation.** Finds a user exactly `distance`
+hops away by running `shortestPath` to each candidate and testing the path length. Sets `to` to
+`-1` when nobody sits at that distance.
+
+**`suggestFriends(who, score)` — friend recommendation.** Considers only users at distance
+exactly 2 — friends of friends, never someone already a friend — and scores each by how many
+connections they share with `who`. The highest scorer wins, with `score` returned by reference
+so the caller can show the strength of the suggestion, not just the name.
+
+## Layout
 
 ```
-SocialNetwork/
-├── main.cpp                  # Entry point
-├── user.cpp / user.h         # User model
-├── post.cpp / post.h         # Post model
-├── incomingPost.cpp / .h     # Incoming post handling
-├── network.cpp / network.h   # Social graph logic
-├── social_network.cpp        # Core network operations
-├── socialnetworkwindow.cpp   # Qt main window
-├── socialnetwork.ui          # Qt Designer UI layout
-└── network.pro                   # Qt project file
+network.{h,cpp}               graph engine: BFS, DFS, components, recommendation, file I/O
+user.{h,cpp}                  user model and its adjacency list
+post.{h,cpp}                  posts
+incomingPost.{h,cpp}          incoming post feed
+socialnetworkwindow.{h,cpp}   Qt main window
+socialnetwork.ui              Qt Designer layout
+network.pro                   qmake project file
 ```
 
----
-
-### Built by [Paulos Habtewold](https://github.com/pauloshabtewold) · [LinkedIn](https://www.linkedin.com/in/paulos-habtewold-7b6b72235/)
+`readUsers` / `writeUsers` and `readPosts` / `addPost` persist the graph and the feed to disk,
+so a session survives a restart.
