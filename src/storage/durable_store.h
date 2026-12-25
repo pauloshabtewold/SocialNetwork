@@ -102,7 +102,8 @@ struct DurableOptions {
 // the same record as the data pages of each mutation, so a mutation stays one
 // atomic record. It is derived data: open rebuilds it from the records when it
 // is missing or bound to other records, and a snapshot removes it before the
-// new data file is renamed in. Damage to it is reported, never rebuilt over.
+// snapshot is renamed over the data file. Damage to it is reported, never
+// rebuilt over.
 // Lookups read the trees or the record pages and never the in-memory
 // friendship -> location map, which only the write path uses.
 //
@@ -195,9 +196,12 @@ public:
     // post: Ok when both trees pass BTree::verify and hold exactly the
     //       records read through the data pool (users id -> location, every
     //       friendship key) and the index meta holds the data meta counts,
-    //       data page 0's LSN and the record digest of the records; else
-    //       Corruption naming <path>.idx and the first key or page that
-    //       differs
+    //       data page 0's LSN and the record digest of the records; a
+    //       difference is Corruption naming <path>.idx and the first key or
+    //       page that differs. A meta page of another format version or page
+    //       size is UnsupportedFormat. A refused handle and a failed read
+    //       return their own status, which need not be Corruption or name
+    //       <path>.idx
     Status verifyIndex();
 
     struct PoolStats {

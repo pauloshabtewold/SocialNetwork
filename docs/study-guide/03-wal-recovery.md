@@ -14,10 +14,11 @@ under `tests/storage`. Measured results are in [measurements.md](../measurements
 `WriteAheadLog` (`src/storage/wal.h`) owns the file `<store>.wal`. It starts with a 32-byte
 header: the magic `GRAPHWAL`, a format version, the page size, a start LSN and a CRC32. Records
 follow. Each has a 32-byte header (CRC32, length, LSN, image count) and then 1 to
-`kWalMaxImages` images, each a page id and the 4096 bytes of that page. Milestone 3 used 8;
-milestone 4 set `kWalMaxImages = kMaxDataImages + kMaxIndexImages` (24) when index pages joined
-the record (see [part 4](04-btree-index.md)). Record number i in the file, counting from zero, has
-LSN start + i. One length and one CRC32 cover the whole record.
+`kWalMaxImages` images, each a page id and the 4096 bytes of that page. The limit is a design
+default: 8 in milestone 3, and `kWalMaxImages = kMaxDataImages + kMaxIndexImages` (24) in
+milestone 4, where index pages join the record (see [part 4](04-btree-index.md)).
+Record number i in the file, counting from zero, has LSN start + i.
+One length and one CRC32 cover the whole record.
 
 A mutation builds its changed pages in scratch buffers, stamps them with the next LSN, seals
 their checksums and calls `append` and then `flushTo`. `flushTo` calls `syncFile`

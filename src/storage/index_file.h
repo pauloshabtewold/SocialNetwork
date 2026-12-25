@@ -71,10 +71,9 @@ struct IndexMeta {
 std::string indexPathFor(const std::string& storePath);
 
 // The record digest is the wrapping u64 sum of one term per user record and
-// one per directed friendship record. A sum is order independent and is
-// updated inside a mutation by adding or subtracting terms. Friendship terms
-// carry no location and user records never move, so record moves change no
-// term.
+// one per directed friendship record. A sum is order independent, so a
+// mutation adjusts it by adding or subtracting terms. Friendship terms carry
+// no location and user records never move, so record moves change no term.
 // post: mix(mix(id + 0x9E3779B97F4A7C15) ^ ((page << 16) | slot)), mix being
 //       the splitmix64 finalizer
 std::uint64_t userDigestTerm(std::uint64_t id, RecordLocation at);

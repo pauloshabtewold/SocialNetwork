@@ -98,7 +98,8 @@ way, except that its middle separator moves up and leaves no copy below. A split
 level.
 
 There is one exception to the half split. When the full node is the rightmost of its level and the
-incoming key is above all its keys, the old node stays full and the sibling takes only that key.
+incoming key is above all its keys, the old node stays full. A leaf's sibling then takes only that
+key. An internal node moves that key up, and its sibling holds no separator, only the new child.
 
 `erase` removes a key from its leaf and does nothing else.
 
@@ -106,7 +107,7 @@ One log record holds at most `kMaxDataImages` = 8 data pages and `kMaxIndexImage
 pages. With `kMaxIndexHeight` = 4, one insert changes at most 7 index pages, so the two inserts of
 a new friendship plus the index meta page need at most 15. `DurableStore` refuses `addUser` or
 `addFriendship` before touching a page when a tree is at the cap and its root has too little room.
-`replaceAll` bulk builds instead of inserting, so it works out the height the build would have
+`replaceAll` bulk builds its trees, so it works out the height the build would have
 (`bulkBuildHeight`) and returns `InvalidArgument` before any write when that is above the cap.
 
 ### Why this way
@@ -129,7 +130,9 @@ optima.
 ### Interview questions
 
 1. **How many pages can one insert change?**
-   With height h, a leaf and every ancestor can split, giving at most 2h - 1 changed or new pages.
+   With h the height after the insert, at most 2h - 1 tree pages. If the root does not split, the
+   h - 1 levels below it can each split and the root changes: 2(h - 1) + 1. If the root splits, the
+   tree had height h - 1, so that is h - 1 splits and one new root, again 2h - 1 pages.
 2. **What does never merging cost, and what does it not cost?**
    Space: emptied leaves stay in the file. Correctness is unaffected, because separators still route
    each key to one leaf.
@@ -276,7 +279,10 @@ measurement on one machine, not a benchmark.
 3. **Why report a median and p99 and not only a mean?**
    A few slow reads move a mean a lot. The median shows the usual case and p99 the tail.
 4. **Why reopen the store before each run?**
-   So one run does not inherit the pages another left in the buffer pools.
+   So one run does not inherit the pages another run left in the buffer pools. The pools do not
+   start empty: open reads every record page, so the data pool still holds the last record pages
+   open read (at most `cacheBytes`), and the index pool holds the index pages open read. The disk
+   read counts of each run show what it still had to read.
 5. **What do these numbers not tell you?**
    Cold-disk latency, behavior under concurrent load, or results on another machine.
 

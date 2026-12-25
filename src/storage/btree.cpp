@@ -326,7 +326,7 @@ Result<Promotion> splitLeaf(NodeAccess& access, Node& leaf, TreeKind kind, std::
 
 // pre: node holds capacity + 1 separators, the new one at inserted
 // post: node and its new right sibling are stored; the middle separator (the
-//       new one for an append split) moves up, and its child becomes the
+//       inserted one for an append split) moves up, and its child becomes the
 //       right sibling's leftmost child
 Result<Promotion> splitInternal(NodeAccess& access, Node& node, TreeKind kind,
                                 std::size_t inserted, bool rightmost) {

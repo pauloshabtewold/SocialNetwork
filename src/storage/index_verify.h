@@ -41,8 +41,12 @@ Result<Lsn> dataMetaLsn(BufferPool& dataPool);
 // post: Ok when both trees pass BTree::verify and hold exactly the records
 //       of contents (users id -> location, every friendship key) and index
 //       page 0 equals check.meta, whose counts, bound LSN and digest match the
-//       data file; else Corruption naming check.indexPath and the first key
-//       or page that differs
+//       data file; a difference is Corruption naming check.indexPath and
+//       the first key or page that differs. A meta page of another format
+//       version or page size is UnsupportedFormat. A failed tree walk keeps
+//       its status code, naming check.indexPath unless the message already
+//       starts with check.storePath. A failed fetch of index page 0 or data
+//       page 0 is returned as the pool reports it
 Status verifyIndexAgainst(const IndexCheck& check, const StoreContents& contents);
 
 }  // namespace graphstore::storage

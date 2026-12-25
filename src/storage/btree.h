@@ -112,10 +112,11 @@ using ScanCallback = std::function<bool(IndexKey key, std::span<const std::byte>
 
 // One B+ tree of index pages: sibling-linked leaves, no global state. A full
 // node splits in half, except a full rightmost node of its level receiving a
-// key above all its keys, whose new right sibling takes only that key
-// (append split): user ids are appended in order, and a half split would
-// leave every users leaf half full forever. Erase removes a key from its leaf
-// only and never merges, borrows or frees a node; an emptied leaf stays
+// key above all its keys (append split): it stays full, and the sibling it
+// allocates takes only that key (a leaf) or only the inserted child, with the
+// key moved up (an internal node). User ids are appended in order, and a half
+// split would leave every users leaf half full forever. Erase removes a key
+// from its leaf only and never merges, borrows or frees a node; an emptied leaf stays
 // linked and lookups stay correct.
 class BTree {
 public:

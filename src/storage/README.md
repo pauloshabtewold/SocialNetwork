@@ -68,9 +68,10 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - The friendships tree holds keys only. Friendship records move (first friend page relocation,
   swap-remove), and a tree of their locations would log a leaf image for each moved record. The
   write path finds locations in an in-memory map that lookups never read.
-- A full node splits in half, except the rightmost node of a level taking a key above all its keys,
-  whose new sibling gets only that key. User ids arrive in order, so half splits would leave the
-  users leaves half empty.
+- A full node splits in half, except the rightmost node of a level taking a key above all its keys.
+  That node stays full: a leaf's sibling gets only that key, and an internal node moves the key up
+  and its sibling gets only the inserted child. User ids arrive in order, so half splits would leave
+  the users leaves half empty.
 - Deletes never merge, borrow or free nodes.
 - `kMaxIndexHeight` bounds the levels of a tree and with them the index pages one record holds.
   `replaceAll` works out the height a bulk build of its rows would have and refuses before any

@@ -373,7 +373,7 @@ Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRo
         return status;
     }
     // The index describes the records being replaced, so it goes before the
-    // new file can appear under path.
+    // temp file can be renamed to path.
     const std::string indexPath = indexPathFor(path);
     if (pathExists(indexPath)) {
         status = removeFileIfExists(indexPath);
