@@ -1,10 +1,12 @@
 #!/bin/sh
 # Measures recovery time after a crash: per repeat the crash harness writer
 # makes <ops> confirmed changes with no checkpoint, holds, is killed with
-# kill -9, and verify times the reopen (replay plus log reset) in microseconds.
+# kill -9, and verify times the whole DurableNetwork::open (file opens, log
+# replay, log reset, index build and Network load) in microseconds.
 # With ops 4096 and --checkpoint-records 4097 no checkpoint runs, so the log
-# reaches 4096 records, the most a default store (checkpointRecords 4096)
-# holds before a checkpoint; the time is the worst case for default options.
+# reaches 4096 records, the longest log a default store (checkpointRecords
+# 4096) replays. The time holds for this harness's op mix: replay cost also
+# grows with the page images per record and with the store size.
 #
 # Usage: sh tools/crash/recovery_time.sh <harness> <workdir> <ops> <repeats>
 #   <harness>  the built graphstore_crash program
@@ -20,14 +22,25 @@ me=recovery_time.sh
 # changes takes a number of seconds that is measured, not assumed.
 poll_seconds=600
 
-if [ "$#" -ne 4 ]; then
+usage() {
   echo "usage: $me <harness> <workdir> <ops> <repeats>" >&2
   exit 2
+}
+# Decimal digits with no leading zero, so shell arithmetic never reads octal.
+whole() {
+  case $1 in
+    '' | *[!0-9]* | 0?*) return 1 ;;
+  esac
+}
+if [ "$#" -ne 4 ]; then
+  usage
 fi
 harness=$1
 workdir=$2
 ops=$3
 repeats=$4
+whole "$ops" || usage
+whole "$repeats" && [ "$repeats" != 0 ] || usage
 echo "args $*"
 
 # The script never deletes anything, so a workdir holding files is refused
