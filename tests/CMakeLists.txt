@@ -25,3 +25,6 @@ target_compile_definitions(graphstore_tests PRIVATE
 )
 
 gtest_discover_tests(graphstore_tests)
+
+add_subdirectory(tools)
+add_subdirectory(sanitizer)
