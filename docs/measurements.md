@@ -42,13 +42,13 @@ pages. `recovery_us` per repeat:
 
 | repeat | images_applied | recovery_us |
 | ------ | -------------- | ----------- |
-| 1      | 8882           | 571715      |
-| 2      | 8898           | 569596      |
-| 3      | 8892           | 561651      |
-| 4      | 8844           | 568235      |
-| 5      | 8912           | 584828      |
+| 1      | 8882           | 605189      |
+| 2      | 8898           | 616727      |
+| 3      | 8892           | 575141      |
+| 4      | 8844           | 577539      |
+| 5      | 8912           | 581674      |
 
-Min 561651, median 569596, max 584828 microseconds.
+Min 575141, median 581674, max 616727 microseconds.
 
 ## kill -9 loop
 
@@ -67,9 +67,9 @@ change is present. The change in flight at the kill may be present or absent.
 Every round verified. The SUMMARY line:
 
 ```
-SUMMARY rounds=100 confirmed=7485 inflight_rounds=97 applied=83 absent=14 recovery_us_min=1763 recovery_us_median=22473 recovery_us_max=36356
+SUMMARY rounds=100 confirmed=7793 inflight_rounds=100 applied=92 absent=8 recovery_us_min=8380 recovery_us_median=21206 recovery_us_max=109106
 ```
 
-In 97 rounds a change was in flight at the kill; recovery found it applied in 83 and absent in
-14. Recovery here replays a short log, since a checkpoint runs every 64 records, so its times are
+In 100 rounds a change was in flight at the kill; recovery found it applied in 92 and absent in
+8. Recovery here replays a short log, since a checkpoint runs every 64 records, so its times are
 far below the recovery time section.
