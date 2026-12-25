@@ -53,6 +53,17 @@ public:
     //       which the caller adds
     Result<std::span<const std::byte>> read(std::uint16_t slot) const;
 
+    // post: the slot's bytes replaced by record; OutOfRange when slot >=
+    //       slotCount(), InvalidArgument when record.size() differs from the
+    //       slot's length, Corruption when the slot fails the read checks; on
+    //       any error the page bytes are untouched
+    Status overwrite(std::uint16_t slot, std::span<const std::byte> record);
+
+    // post: slot count minus 1 and free-space end moved past the removed
+    //       record; OutOfRange on an empty page, Corruption when the last
+    //       slot's record does not start at the free-space end
+    Status popLast();
+
     // post: Ok when every slot reads and no two records share a byte, or
     //       Corruption naming the first bad slot. Without the overlap check
     //       every slot of a crafted page could name the same bytes, and a

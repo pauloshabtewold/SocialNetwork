@@ -116,4 +116,12 @@ SlottedPage::SlotExtent SlottedPage::slotExtent(std::uint16_t slot) const {
     return SlotExtent{slot, getU16(page_, slotPos), getU16(page_, slotPos + 2)};
 }
 
+Status SlottedPage::overwrite(std::uint16_t, std::span<const std::byte>) {
+    return Status(StatusCode::IoError, "overwrite is not implemented");
+}
+
+Status SlottedPage::popLast() {
+    return Status(StatusCode::IoError, "popLast is not implemented");
+}
+
 }  // namespace graphstore::storage
