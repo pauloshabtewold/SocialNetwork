@@ -14,6 +14,7 @@
 namespace graphstore::storage {
 
 class BufferPool;
+class WriteAheadLog;
 
 // A pinned page handed out by BufferPool. Move-only; the destructor unpins the
 // page once and a moved-from guard unpins nothing. A PageGuard must not
@@ -83,6 +84,9 @@ public:
 
     std::size_t frameCount() const;
 
+    // pre: log outlives the pool or is re-attached before it is destroyed
+    void attachLog(WriteAheadLog& log);
+
     // post: the page pinned in a frame; a read or checksum error is returned
     //       unchanged and leaves no frame holding the page; when a dirty
     //       eviction victim cannot be written, that error is returned and the
@@ -142,6 +146,7 @@ private:
     std::list<FrameId> lru_;
     std::unordered_map<PageId, FrameId> pageTable_;
     Stats stats_;
+    WriteAheadLog* log_ = nullptr;
 };
 
 }  // namespace graphstore::storage

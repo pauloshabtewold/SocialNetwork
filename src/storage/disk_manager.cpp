@@ -230,6 +230,14 @@ Status DiskManager::sync() {
     return Status::okStatus();
 }
 
+Result<DiskManager> DiskManager::createExclusive(const std::string& path) {
+    return Status(StatusCode::IoError, path + ": createExclusive is not implemented");
+}
+
+Result<DiskManager> DiskManager::openForRecovery(const std::string& path) {
+    return Status(StatusCode::IoError, path + ": openForRecovery is not implemented");
+}
+
 const std::string& DiskManager::path() const {
     return path_;
 }

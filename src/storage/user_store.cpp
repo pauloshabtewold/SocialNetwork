@@ -359,4 +359,16 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
     return reader.takeRows();
 }
 
+Result<StoreContents> readStoreContents(BufferPool&, PageId, const std::string& path) {
+    return Status(StatusCode::IoError, path + ": readStoreContents is not implemented");
+}
+
+std::vector<std::byte> encodeUserRecord(const UserRow&) {
+    return {};
+}
+
+std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t, std::uint64_t) {
+    return {};
+}
+
 }  // namespace graphstore::storage

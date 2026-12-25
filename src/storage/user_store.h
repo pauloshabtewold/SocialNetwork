@@ -1,12 +1,14 @@
 #ifndef GRAPHSTORE_STORAGE_USER_STORE_H
 #define GRAPHSTORE_STORAGE_USER_STORE_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "storage/buffer_pool.h"
 #include "storage/slotted_page.h"
 #include "storage/status.h"
 
@@ -64,6 +66,34 @@ Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
 //       file cannot be opened, NotAGraphStoreFile, UnsupportedFormat, or
 //       Corruption naming the page; every message starts with path.
 Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cacheBytes);
+
+struct RecordLocation {
+    PageId page;
+    std::uint16_t slot;
+};
+
+struct FriendRecordLocation {
+    std::uint64_t userId;
+    std::uint64_t friendId;
+    RecordLocation at;
+};
+
+struct StoreContents {
+    std::vector<UserRow> rows;
+    std::vector<RecordLocation> userLocations;
+    std::vector<FriendRecordLocation> friendLocations;
+    std::vector<PageId> userPages;
+    std::vector<PageId> friendPages;
+    std::uint64_t maxPageLsn;
+};
+
+Result<StoreContents> readStoreContents(BufferPool& pool, PageId pageCount,
+                                        const std::string& path);
+
+std::vector<std::byte> encodeUserRecord(const UserRow& row);
+
+std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t userId,
+                                                             std::uint64_t friendId);
 
 }  // namespace graphstore::storage
 

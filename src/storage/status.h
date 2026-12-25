@@ -18,6 +18,7 @@ enum class StatusCode {
     RecordTooLarge,
     NotAGraphStoreFile,
     UnsupportedFormat,
+    NeedsRecovery,
 };
 
 // post: returns the enumerator spelling of code, such as "Corruption"

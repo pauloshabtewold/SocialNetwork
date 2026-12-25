@@ -26,6 +26,8 @@ public:
     static Result<DiskManager> openReadWrite(const std::string& path);
     // post: as openReadWrite, with a descriptor that cannot write
     static Result<DiskManager> openReadOnly(const std::string& path);
+    static Result<DiskManager> createExclusive(const std::string& path);
+    static Result<DiskManager> openForRecovery(const std::string& path);
 
     DiskManager(const DiskManager&) = delete;
     DiskManager& operator=(const DiskManager&) = delete;

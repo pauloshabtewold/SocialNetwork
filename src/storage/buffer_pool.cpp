@@ -224,6 +224,10 @@ std::uint32_t BufferPool::pinCount(PageId id) const {
     return meta == nullptr ? 0 : meta->pins;
 }
 
+void BufferPool::attachLog(WriteAheadLog& log) {
+    log_ = &log;
+}
+
 const BufferPool::Stats& BufferPool::stats() const {
     return stats_;
 }
