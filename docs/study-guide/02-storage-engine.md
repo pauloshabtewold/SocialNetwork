@@ -120,8 +120,21 @@ can fail elsewhere, hence the fallback.
    rejects the partial file through its size, checksum or record count checks. Milestone 3 adds
    the write-ahead log that fixes this.
 4. **Which parts of this code are not tested?**
-   The `EINTR` retry, the short-transfer continuation and the `F_FULLFSYNC` fallback. A test on
-   a regular file cannot trigger them without fault injection.
+   A source coverage run of `graphstore_storage_tests` and the test sources show these gaps.
+   Several, such as the `EINTR` retry and the `F_FULLFSYNC` fallback, need fault injection.
+   - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
+     page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, the `F_FULLFSYNC`
+     fallback and move assignment.
+   - `buffer_pool.cpp`: `flushPage`, and `newPage` when no frame can be claimed.
+   - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
+     for the page.
+   - `user_store.cpp`, save: a file that cannot be created, a failed page allocation, flush or sync,
+     and a record that does not fit an empty page.
+   - `user_store.cpp`, load: a page 0 that cannot be read or has the wrong type or magic, a user page
+     after a friendship page, an unexpected page type, a bad slot, a malformed user record, a
+     friendship of an unknown user and a wrong friendship count.
+   - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
+   - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.
 5. **Does `sync` make a newly created file fully durable?**
    It syncs the file only. The code does not sync the parent directory, so it makes no promise
    that a new directory entry survives a power loss.

@@ -46,5 +46,18 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
   rejected before the file is opened.
 - `sync` flushes the file only, not the directory that holds it.
 - No record update or delete.
-- Three branches have no test, because triggering them needs fault injection: the `EINTR`
-  retry, the short-transfer continuation and the `F_FULLFSYNC` fallback.
+- Some code has no test. A source coverage run of `graphstore_storage_tests` and the test sources
+  show these gaps:
+  - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
+    page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, the `F_FULLFSYNC`
+    fallback and move assignment.
+  - `buffer_pool.cpp`: `flushPage`, and `newPage` when no frame can be claimed.
+  - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
+    for the page.
+  - `user_store.cpp`, save: a file that cannot be created, a failed page allocation, flush or sync,
+    and a record that does not fit an empty page.
+  - `user_store.cpp`, load: a page 0 that cannot be read or has the wrong type or magic, a user page
+    after a friendship page, an unexpected page type, a bad slot, a malformed user record, a
+    friendship of an unknown user and a wrong friendship count.
+  - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
+  - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.
