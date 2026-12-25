@@ -15,6 +15,10 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
   buffer is zero-filled, so a page that fails a check never reaches the caller.
 - `BufferPool` holds a fixed number of frames: capacity in bytes divided by 4096, at least one.
   A pinned frame is never evicted; with every frame pinned a fetch returns `PoolFull`.
+- Every open refuses with `IoError` a symlink as the last path component and anything that is
+  not a regular file (FIFO, directory), before the file is read or truncated.
+- Load rejects a page on which two records share a byte, and stops at the first record past the
+  meta page's user or friendship count, naming that page.
 - A dirty eviction victim whose write fails stays resident and dirty.
 - The `BufferPool` destructor writes nothing. Pages reach disk through eviction, `flushPage`
   or `flushAll`.
@@ -45,20 +49,21 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
   is opened, loses the previous store file until milestone 3. A record over the size limit is
   rejected before the file is opened.
 - `sync` flushes the file only, not the directory that holds it.
+- Symlinked parent directories are followed.
+- A hard link at the store path is not detected: a save truncates the file it shares.
 - No record update or delete.
-- Some code has no test. A source coverage run of `graphstore_storage_tests` and the test sources
-  show these gaps:
+- Some code has no test:
   - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
-    page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, and the `F_FULLFSYNC`
-    fallback.
+    page, the zero-byte `pwrite` guard, a failed `fstat`, `fcntl` flag change, `pread` or sync, and
+    the `F_FULLFSYNC` fallback.
   - `buffer_pool.cpp`: `flushPage`, `newPage` when no frame can be claimed, a `PageGuard`
     move-assigned to itself, and `isDirty` on a page that is not resident.
-  - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
+  - `slotted_page.cpp`: a free-space end outside its allowed range, and a slot count too large
     for the page.
   - `user_store.cpp`, save: a file that cannot be created, a failed page allocation, flush or sync,
     and a record that does not fit an empty page.
   - `user_store.cpp`, load: a page 0 that cannot be read or has the wrong type or magic, a user page
-    after a friendship page, an unexpected page type, a bad slot, a malformed user record, a
-    friendship of an unknown user and a wrong friendship count.
+    after a friendship page, an unexpected page type, a malformed user record, a friendship of an
+    unknown user and a meta friendship count above the records found.
   - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
   - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.

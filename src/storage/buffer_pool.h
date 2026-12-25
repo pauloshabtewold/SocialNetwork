@@ -52,7 +52,7 @@ private:
 // A page cache with a hard size limit. capacityBytes is rounded down to whole
 // kPageSize frames, with a floor of one frame. Unpinned frames are evicted in
 // least-recently-used order; a pinned frame is never evicted, and when every
-// frame is pinned a fetch returns PoolFull instead of growing past the limit.
+// frame is pinned a fetch returns PoolFull, so the pool stays within the limit.
 //
 // The destructor writes nothing: a destructor cannot report an I/O error, and
 // a write-ahead log must order every data-page write after its log record.

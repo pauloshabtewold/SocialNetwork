@@ -121,9 +121,11 @@ Result<DiskManager> DiskManager::openReadOnly(const std::string& path) {
 }
 
 Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flags) {
-    // O_NOFOLLOW refuses a symlink at path, so a save never truncates the file
-    // it points to. O_NONBLOCK keeps open from waiting for a writer when path
-    // is a FIFO; the type check below then refuses it.
+    // O_NOFOLLOW refuses a symlink as the last component of path, so a save
+    // does not truncate the file such a link points to. It does not cover
+    // symlinked parent directories, and a hard link is not refused.
+    // O_NONBLOCK keeps open from waiting for a writer when path is a FIFO;
+    // the type check below then refuses it.
     const int fd = ::open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, kCreateMode);
     if (fd < 0) {
         const int err = errno;

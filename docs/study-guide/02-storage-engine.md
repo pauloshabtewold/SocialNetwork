@@ -3,8 +3,8 @@
 This guide covers milestone 2: the page store in `src/storage` and the adapter in `src/db`. Each
 part says how the code works, why it was built that way, what else was considered, likely
 interview questions with answers, and exercises to code yourself. Run the quickstart in the
-README first, so a configured `build` directory exists before you try the Check commands. Put
-new tests in new files under `tests/storage`; the glob there picks them up.
+README first, so a configured `build` directory exists before you try the Check commands. Tests
+you write go in files of your own under `tests/storage`; the glob there picks them up.
 
 ## Part 1: Pages and checksums
 
@@ -81,7 +81,10 @@ behavior and keeps the file layout independent of the host.
 
 `DiskManager` (`src/storage/disk_manager.h`) owns one file descriptor and is move-only, so the
 descriptor is closed exactly once. It opens a file in one of three modes: create (which
-truncates), read-write or read-only, and refuses a size that is not a multiple of 4096. Page N
+truncates), read-write or read-only. Every open refuses with `IoError` a symlink as the last
+path component and anything that is not a regular file, such as a FIFO or a directory; symlinked
+parent directories are followed and hard links are not detected. A size that is not a multiple
+of 4096 is refused too. Page N
 lives at byte offset N times 4096. `readPage` and `writePage` loop over `pread` and `pwrite`,
 retrying `EINTR` and continuing short transfers. `writePage` stamps the CRC32 first. `readPage`
 checks the CRC32, then the page id, and zero-fills the output on any error. `allocatePage` only
@@ -103,13 +106,13 @@ can fail elsewhere, hence the fallback.
 ### Alternatives considered
 
 - `mmap`. Rejected: the kernel chooses when dirty pages are written back, and I/O errors arrive
-  as signals instead of return values.
+  as signals, not return values.
 - `std::fstream`. Rejected: it has no way to sync to the drive.
 - `O_SYNC` or a sync after every page. Rejected: a save needs durability once, at the end.
 
 ### Interview questions
 
-1. **Why `pread` and `pwrite` instead of `lseek` plus `read`?**
+1. **Why `pread` and `pwrite` rather than `lseek` plus `read`?**
    Each call carries its own offset, so there is no shared file position to get wrong, now or
    with several threads later.
 2. **Is data durable when `writePage` returns?**
@@ -120,20 +123,20 @@ can fail elsewhere, hence the fallback.
    rejects the partial file through its size, checksum or record count checks. Milestone 3 adds
    the write-ahead log that fixes this.
 4. **Which parts of this code are not tested?**
-   A source coverage run of `graphstore_storage_tests` and the test sources show these gaps.
-   Several, such as the `EINTR` retry and the `F_FULLFSYNC` fallback, need fault injection.
+   The branches below have no test. Several, such as the `EINTR` retry and the `F_FULLFSYNC`
+   fallback, need fault injection.
    - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
-     page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, and the `F_FULLFSYNC`
-     fallback.
+     page, the zero-byte `pwrite` guard, a failed `fstat`, `fcntl` flag change,
+     `pread` or sync, and the `F_FULLFSYNC` fallback.
    - `buffer_pool.cpp`: `flushPage`, `newPage` when no frame can be claimed, a `PageGuard`
      move-assigned to itself, and `isDirty` on a page that is not resident.
-   - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
+   - `slotted_page.cpp`: a free-space end outside its allowed range, and a slot count too large
      for the page.
    - `user_store.cpp`, save: a file that cannot be created, a failed page allocation, flush or sync,
      and a record that does not fit an empty page.
    - `user_store.cpp`, load: a page 0 that cannot be read or has the wrong type or magic, a user page
-     after a friendship page, an unexpected page type, a bad slot, a malformed user record, a
-     friendship of an unknown user and a wrong friendship count.
+     after a friendship page, an unexpected page type, a malformed user record, a friendship of an
+     unknown user and a meta friendship count above the records found.
    - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
    - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.
 5. **Does `sync` make a newly created file fully durable?**
@@ -177,7 +180,7 @@ bytes, that is 64 frames (`src/db/network_store.h`).
 ### Why this way
 
 The requirement is a memory cache with a size limit, so the limit is stated in bytes and never
-exceeded: the pool fails a fetch instead of growing. The guard ties unpinning to scope, so an
+exceeded: when no frame can be freed, the fetch fails. The guard ties unpinning to scope, so an
 early return cannot leave a page pinned. A destructor cannot report a failed write, so writing
 there would turn an I/O error into silent data loss. All state belongs to the instance, which
 leaves room to add latches in milestone 5.
@@ -233,6 +236,8 @@ After the page header a slotted page holds the slot count and then the free-spac
 each. From byte 36 comes a slot array of 4 bytes per record (offset and length). Records are
 packed from the end of the page downward (`src/storage/slotted_page.h`). The largest record is
 4096 - 36 - 4 = 4056 bytes. `read` checks every bound and returns a `Status` for a bad slot.
+`validate` also rejects a page on which two records share a byte; without that check every slot
+of a crafted page could name the same bytes and load would copy them once per slot.
 
 A user record is id, birth year, zip and name length followed by the name: 28 bytes plus the
 name, so a name is at most 4056 - 28 = 4028 bytes (`src/storage/user_store.h`). A friendship
@@ -242,8 +247,9 @@ then all friendship pages.
 
 `saveUsersToStore` (`src/db/network_store.cpp`) turns the `Network` into rows. `saveUsers`
 checks every record size before opening the file, writes through a `BufferPool`, flushes and
-syncs. `loadUsers` checks the meta page, page order, record shapes, friendship owners and record
-totals, and returns no rows on any error. `loadUsersFromStore` then adds the users with the
+syncs. `loadUsers` checks the meta page, page order, slot layout, record shapes, friendship
+owners and record totals, stops at the first record past the meta page's user or friendship
+count, and returns no rows on any error. `loadUsersFromStore` then adds the users with the
 `readUsers` rules: it stops at an id that is not its position and drops unknown friend ids. It
 writes one diagnostic line for the mismatched id and one for each dropped friend id. Posts are
 not stored.

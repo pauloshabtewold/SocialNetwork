@@ -16,8 +16,9 @@ namespace graphstore::storage {
 // Move-only: a move hands the file descriptor over and leaves the source closed.
 class DiskManager {
 public:
-    // Every open refuses a symlink at path and anything that is not a regular
-    // file, such as a FIFO or a directory, with IoError.
+    // Every open refuses with IoError a symlink as the last component of path
+    // (symlinked parent directories are followed) and anything that is not a
+    // regular file, such as a FIFO or a directory. A hard link is not refused.
     // post: creates path, or truncates it to zero pages when it exists
     static Result<DiskManager> create(const std::string& path);
     // post: opens an existing file and never creates one; IoError when it cannot
