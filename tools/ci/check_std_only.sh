@@ -34,12 +34,26 @@ is_allowed_header() {
   return 1
 }
 
+# Succeeds when $1 is an existing file whose physical path lies under the
+# physical root directory $2. A ".." that leaves the root, or an absolute path,
+# resolves outside it and fails.
+is_inside_root() {
+  [ -f "$1" ] || return 1
+  candidate_dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+  case "$candidate_dir/" in
+    "$2"/*) return 0 ;;
+  esac
+  return 1
+}
+
 # Prints file:line: text for every include in $1 that is not allowed. A quoted
 # include passes only when it names a file next to the including file or under
-# the checked root $2, so a quoted third-party header cannot slip through.
+# the checked root $2 and that file resolves inside $2, so a quoted third-party
+# header cannot slip through, not even by climbing out of the root with "..".
 check_file() {
   file=$1
   root=$2
+  root_abs=$(cd "$root" && pwd -P)
   dir=$(dirname "$file")
   grep -n '^[[:space:]]*#[[:space:]]*include' "$file" | while IFS= read -r hit; do
     line_no=${hit%%:*}
@@ -49,7 +63,7 @@ check_file() {
     if [ -n "$angle" ] && is_allowed_header "$angle"; then
       continue
     fi
-    if [ -n "$quoted" ] && { [ -f "$dir/$quoted" ] || [ -f "$root/$quoted" ]; }; then
+    if [ -n "$quoted" ] && { is_inside_root "$dir/$quoted" "$root_abs" || is_inside_root "$root/$quoted" "$root_abs"; }; then
       continue
     fi
     echo "$file:$line_no: $text"
