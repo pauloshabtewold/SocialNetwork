@@ -88,8 +88,8 @@ here only from saved benchmark runs, next to the machine and the command that pr
 ## Limits
 
 - no GUI (the original Qt app is kept in git history)
-- no networking: GraphStore is a library and a local command-line tool, not a server
-- no query language: queries are C++ calls or shell commands
+- no networking: GraphStore is an in-process C++ library, not a server
+- no query language: queries are C++ function calls
 - no replication
 - no multi-step transactions
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too

@@ -295,8 +295,8 @@ edit one, but the full `ctest` run would fail. Write each exercise in its own ne
 `.github/workflows/ci.yml` runs on every push and on pull requests to `main`, on
 `ubuntu-latest`. The `asan-ubsan` job builds with clang in Debug with
 `GRAPHSTORE_SANITIZE=address;undefined` and `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1`,
-runs ctest, then configures an address-only build and checks that only the ASan canary is
-registered, and finally runs `tools/ci/check_std_only.sh` over `src`. The `release` job builds
+runs ctest, then configures an address-only build and checks that `asan_canary` is listed and
+`ubsan_canary` is not (on Linux that build also registers `M_002_S9_yrcj_lsan_canary`), and finally runs `tools/ci/check_std_only.sh` over `src`. The `release` job builds
 with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. In
 `cmake/GraphStoreBuild.cmake` the sanitizer list is joined into one `-fsanitize=` flag with
 `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, applied as global compile and link
