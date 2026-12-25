@@ -24,3 +24,4 @@ add_subdirectory(tests)
 # tests/CMakeLists.txt is fixed by locked tests, so milestone-4 test
 # directories register here.
 add_subdirectory(tests/index_tools)
+add_subdirectory(tests/docs_index)
