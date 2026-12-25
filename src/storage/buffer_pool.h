@@ -14,6 +14,7 @@
 namespace graphstore::storage {
 
 class BufferPool;
+class WriteAheadLog;
 
 // A pinned page handed out by BufferPool. Move-only; the destructor unpins the
 // page once and a moved-from guard unpins nothing. A PageGuard must not
@@ -58,6 +59,11 @@ private:
 // a write-ahead log must order every data-page write after its log record.
 // Dirty pages reach disk only through eviction, flushPage or flushAll.
 //
+// Log before data: with a log attached, a dirty page is written only after the
+// log is durable up to the page's LSN, so a crash never leaves a data page
+// that no log record can redo. Without a log the pool writes pages as they
+// are, which the snapshot save relies on.
+//
 // Single-threaded, with all state per instance and none global, so latches can
 // later be added as frame members. Not copyable or movable, because guards
 // point at the pool.
@@ -82,6 +88,10 @@ public:
     ~BufferPool() = default;
 
     std::size_t frameCount() const;
+
+    // pre: log outlives the pool or is attached again before it is destroyed
+    // post: every later page write follows the log-before-data rule above
+    void attachLog(WriteAheadLog& log);
 
     // post: the page pinned in a frame; a read or checksum error is returned
     //       unchanged and leaves no frame holding the page; when a dirty
@@ -128,6 +138,9 @@ private:
     Result<FrameId> claimFrame();
     // post: the frame's page is on file and clean, or stays dirty on error
     Status writeFrame(FrameId frame);
+    // post: Ok once the attached log is durable up to the page's LSN;
+    //       Corruption when the page carries an LSN the log never issued
+    Status logBeforeData(PageId id, ConstPageSpan page);
     // post: maps id to frame, pins it once and returns the guard for that pin
     PageGuard install(FrameId frame, PageId id, bool dirty);
     void pin(FrameId frame);
@@ -135,6 +148,7 @@ private:
     void markDirty(FrameId frame);
 
     DiskManager& disk_;
+    WriteAheadLog* log_ = nullptr;
     std::vector<std::byte> bytes_;
     std::vector<FrameMeta> frames_;
     std::vector<FrameId> freeFrames_;

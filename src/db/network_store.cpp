@@ -1,44 +1,20 @@
 #include "db/network_store.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
+#include "db/row_convert.h"
 #include "storage/status.h"
 #include "storage/user_store.h"
 
-// Converts between User and storage::UserRow. A non-ok Status becomes -1 and
-// one diag line; after the users are added, an id mismatch adds one line and
-// each dropped unknown friend id adds one line.
+// Saves and loads a Network through storage::UserRow (row_convert.h). A non-ok
+// Status becomes -1 and one diag line; after the users are added, an id
+// mismatch adds one line and each dropped unknown friend id adds one line.
 
 namespace graphstore {
 
 namespace {
-
-// User ids, years, zips and friend ids are std::size_t in the graph and u64
-// in the store.
-static_assert(sizeof(std::size_t) <= sizeof(std::uint64_t),
-              "std::size_t values must fit the store's 64-bit fields");
-
-storage::UserRow toRow(const User& user) {
-    storage::UserRow row;
-    row.id = user.getId();
-    row.name = user.getName();
-    row.birthYear = user.getYear();
-    row.zip = user.getZip();
-    const std::vector<std::size_t> friends = user.getFriends();
-    row.friends.assign(friends.begin(), friends.end());
-    return row;
-}
-
-std::unique_ptr<User> toUser(storage::UserRow& row) {
-    std::vector<std::size_t> friends(row.friends.begin(), row.friends.end());
-    return std::make_unique<User>(static_cast<std::size_t>(row.id), std::move(row.name),
-                                  static_cast<std::size_t>(row.birthYear),
-                                  static_cast<std::size_t>(row.zip), std::move(friends));
-}
 
 // post: removes friend ids >= numUsers() from users firstId and later, writes
 //       one diag line per removed id and returns how many were removed
@@ -65,7 +41,7 @@ int saveUsersToStore(Network& network, const char* fname, std::ostream& diag,
     std::vector<storage::UserRow> rows;
     rows.reserve(network.numUsers());
     for (std::size_t id = 0; id < network.numUsers(); ++id) {
-        rows.push_back(toRow(*network.getUser(id)));
+        rows.push_back(detail::toRow(*network.getUser(id)));
     }
     const storage::Status status = storage::saveUsers(fname, rows, cacheBytes);
     if (!status.ok()) {
@@ -87,7 +63,7 @@ int loadUsersFromStore(Network& network, const char* fname, std::ostream& diag,
     for (storage::UserRow& row : loaded.value()) {
         const std::size_t position = network.numUsers();
         const std::uint64_t id = row.id;
-        if (network.addUser(toUser(row)) != 0) {
+        if (network.addUser(detail::toUser(row)) != 0) {
             diag << fname << ": user id " << id << " does not match position " << position
                  << "\n";
             result = -1;

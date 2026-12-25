@@ -1,16 +1,21 @@
 #ifndef GRAPHSTORE_STORAGE_USER_STORE_H
 #define GRAPHSTORE_STORAGE_USER_STORE_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "storage/page.h"
 #include "storage/slotted_page.h"
 #include "storage/status.h"
 
 namespace graphstore::storage {
+
+class BufferPool;
 
 // One user as the store sees it. Storage knows nothing about Network or User;
 // src/db converts between the two.
@@ -51,19 +56,89 @@ inline constexpr std::size_t kMetaUserCountOffset = kPageHeaderSize + 16;
 inline constexpr std::size_t kMetaFriendCountOffset = kPageHeaderSize + 24;
 
 // post: Ok once every row is written through a BufferPool of cacheBytes and
-//       the file is synced, or the first error. Every record size is checked
-//       before the file is opened, so RecordTooLarge leaves an existing file
-//       at path untouched. Any later failure, and any crash during the save,
-//       leaves the previous file truncated: an atomic replace needs the
-//       write-ahead log.
+//       the store at path is replaced atomically: the rows go to path + ".tmp",
+//       which is synced and renamed over path, and then the directory is
+//       synced. A failure or a crash at any moment leaves path holding either
+//       the complete previous file or the complete new one. Every record size
+//       is checked before anything is written (RecordTooLarge). A symlink or
+//       other non-regular file at path is refused with IoError
+//       "<path>: not a regular file", and an existing <path>.wal with
+//       InvalidArgument naming it: a snapshot written under a live log would
+//       have the log's older images replayed onto it. Both refusals leave path
+//       untouched.
 Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
                  std::size_t cacheBytes);
 
 // post: every row in the store at path, in file order, with friends appended
-//       in file order; no partial result on error. Errors: IoError when the
-//       file cannot be opened, NotAGraphStoreFile, UnsupportedFormat, or
-//       Corruption naming the page; every message starts with path.
+//       in file order; no partial result on error. Errors: NeedsRecovery
+//       naming <path>.wal when that file is longer than kWalHeaderSize, so
+//       confirmed changes in the log are never silently hidden; IoError when
+//       the file cannot be opened, NotAGraphStoreFile, UnsupportedFormat, or
+//       Corruption naming the page; every message starts with the file path.
 Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cacheBytes);
+
+// post: RecordTooLarge "<path>: user <id>: ..." naming the first row whose
+//       user record cannot fit an empty page, otherwise Ok
+Status checkRecordSizes(const std::string& path, const std::vector<UserRow>& rows);
+
+// The two points of an atomic snapshot save after which a crash leaves a
+// distinct file state.
+enum class SnapshotStep {
+    TempSynced,
+    Renamed,
+};
+
+// The atomic save behind saveUsers, without the <path>.wal check, for the
+// durable store that owns that log.
+// pre: every record size passed checkRecordSizes
+// post: as saveUsers; afterStep, when set, is called after each step and a
+//       non-Ok return stops the save there and is returned, leaving the files
+//       as a crash at that step would
+Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRow>& rows,
+                               std::size_t cacheBytes,
+                               const std::function<Status(SnapshotStep)>& afterStep = {});
+
+// Address of one record: the page and slot that hold it.
+struct RecordLocation {
+    PageId page = 0;
+    std::uint16_t slot = 0;
+
+    bool operator==(const RecordLocation&) const = default;
+};
+
+struct FriendRecordLocation {
+    std::uint64_t userId = 0;
+    std::uint64_t friendId = 0;
+    RecordLocation at;
+};
+
+// A decoded store with the address of every record, for the durable store's
+// in-memory index.
+struct StoreContents {
+    std::vector<UserRow> rows;
+    std::vector<RecordLocation> userLocations;
+    std::vector<FriendRecordLocation> friendLocations;
+    std::vector<PageId> userPages;
+    std::vector<PageId> friendPages;
+    // Largest page LSN over every page including page 0, and the page that
+    // carries it.
+    std::uint64_t maxPageLsn = 0;
+    PageId maxPageLsnPage = 0;
+};
+
+// pre: pool reads the store file at path, which has pageCount pages
+// post: as loadUsers, with every record location, the user and friend page
+//       lists in file order and the largest page LSN; the same validation,
+//       error codes and messages as loadUsers
+Result<StoreContents> readStoreContents(BufferPool& pool, PageId pageCount,
+                                        const std::string& path);
+
+// post: the user record bytes of row (28 + name length bytes)
+std::vector<std::byte> encodeUserRecord(const UserRow& row);
+
+// post: the 16 friendship record bytes: userId u64 then friendId u64
+std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t userId,
+                                                             std::uint64_t friendId);
 
 }  // namespace graphstore::storage
 

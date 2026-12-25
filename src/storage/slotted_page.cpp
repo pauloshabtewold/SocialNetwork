@@ -83,6 +83,50 @@ Result<std::span<const std::byte>> SlottedPage::read(std::uint16_t slot) const {
     return std::span<const std::byte>(page_.subspan(extent.offset, extent.length));
 }
 
+Status SlottedPage::overwrite(std::uint16_t slot, std::span<const std::byte> record) {
+    const Result<std::span<const std::byte>> current = read(slot);
+    if (!current.ok()) {
+        return current.status();
+    }
+    if (record.size() != current.value().size()) {
+        return Status(StatusCode::InvalidArgument,
+                      "slot " + std::to_string(slot) + " holds a record of " +
+                          std::to_string(current.value().size()) + " bytes, not " +
+                          std::to_string(record.size()));
+    }
+    const SlotExtent extent = slotExtent(slot);
+    std::copy(record.begin(), record.end(),
+              page_.begin() + static_cast<std::ptrdiff_t>(extent.offset));
+    return Status::okStatus();
+}
+
+Status SlottedPage::popLast() {
+    const std::uint16_t count = slotCount();
+    if (count == 0) {
+        return Status(StatusCode::OutOfRange, "the page has no slots to remove");
+    }
+    const std::uint16_t last = static_cast<std::uint16_t>(count - 1);
+    const Result<std::span<const std::byte>> record = read(last);
+    if (!record.ok()) {
+        return record.status();
+    }
+    const SlotExtent extent = slotExtent(last);
+    const std::size_t freeEnd = getU16(page_, kFreeSpaceEndOffset);
+    if (extent.offset != freeEnd) {
+        return Status(StatusCode::Corruption,
+                      "slot " + std::to_string(last) + ": record starts at " +
+                          std::to_string(extent.offset) + ", not at the free-space end " +
+                          std::to_string(freeEnd));
+    }
+    const auto recordBytes = page_.subspan(extent.offset, extent.length);
+    std::fill(recordBytes.begin(), recordBytes.end(), std::byte{0});
+    const auto slotBytes = page_.subspan(kSlotArrayOffset + kSlotSize * last, kSlotSize);
+    std::fill(slotBytes.begin(), slotBytes.end(), std::byte{0});
+    putU16(page_, kSlotCountOffset, last);
+    putU16(page_, kFreeSpaceEndOffset, static_cast<std::uint16_t>(extent.end()));
+    return Status::okStatus();
+}
+
 Status SlottedPage::validate() const {
     std::vector<SlotExtent> extents;
     extents.reserve(slotCount());

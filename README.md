@@ -54,26 +54,41 @@ so the caller can show the strength of the suggestion, not just the name.
 CMakeLists.txt        top-level build: C++20, options, subdirectories
 cmake/                shared build helpers (warnings, sanitizer flags)
 src/graph/            graph engine library graphstore_graph: Network, User, Post, IncomingPost
-src/storage/          page store library graphstore_storage: pages, buffer pool, records
-src/db/               library graphstore_db: saves and loads a Network through the page store
+src/storage/          page store library graphstore_storage: pages, buffer pool, records,
+                      write-ahead log, recovery and durable store
+src/db/               library graphstore_db: saves and loads a Network through the page store;
+                      DurableNetwork keeps one in a durable store
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list
+tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
 .github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job
 docs/study-guide/     study guide, one file per part
+docs/measurements.md  measured results, with the raw output in docs/measurements/
 ```
 
 Removed and kept in git history: the Qt app (main.cpp, socialnetworkwindow.h, socialnetworkwindow.cpp, socialnetwork.ui), network.pro, network_en_US.ts and the old console program social_network.cpp.
 
 ## Persistence
 
-Only users and friendships are written to disk today, by two paths:
+Only users and friendships are written to disk, by three paths:
 
-- Text: `Network::writeUsers` saves them to a plain text file and `Network::readUsers` loads
-  them back with every field intact.
-- Page store: `graphstore::saveUsersToStore` and `graphstore::loadUsersFromStore` in `src/db`
-  save and load them as checksummed pages ([src/storage/README.md](src/storage/README.md)).
+- Text: `Network::writeUsers` saves them to a plain text file, rewritten in place, and
+  `Network::readUsers` loads them back with every field intact.
+- Snapshot: `graphstore::saveUsersToStore` writes the whole store as checksummed pages to a
+  temporary file, syncs it and renames it over the old one, so the path names either the old
+  store or the new one. `graphstore::loadUsersFromStore` reads it back.
+- Durable: `graphstore::DurableNetwork` (`src/db/durable_network.h`) changes the store one
+  operation at a time through a write-ahead log. `addUser`, `addFriendship` and
+  `removeFriendship` return success only after the log record is synced, and opening the store
+  replays the log. `replaceWith` swaps the whole store for another `Network` as a fresh
+  snapshot.
+
+The durable path is tested by killing a real writer process: `tools/crash/kill9_loop.sh` stops
+`graphstore_crash` with `kill -9` at seeded random moments and then verifies that every
+confirmed change is still there. The change in flight at the kill may be present or absent.
+[src/storage/README.md](src/storage/README.md) describes the on-disk side.
 
 Posts stay on the text path and are not saved: `readPosts`
 loads a posts file, but `addPost` changes memory only and there is no `writePosts`, so a post
@@ -87,14 +102,16 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    behavior, GitHub Actions with AddressSanitizer and UndefinedBehaviorSanitizer.
 2. Storage engine (done): a library with no Qt and no third-party code, fixed-size pages on disk with
    checksums, and a memory cache with a size limit.
-3. Write-ahead log and crash recovery: a change that was confirmed is never lost.
+3. Write-ahead log and crash recovery (done): a change confirmed by the durable store survives a
+   crash of the process.
 4. B+ tree index on disk for looking up users and friendships.
 5. Concurrency: safe use from several threads at once, tested with ThreadSanitizer.
 6. Benchmarks and a command-line tool with an interactive shell to load data, add users and
    friendships, and run shortest path, groups, suggestions and stats. This shell is the demo.
 
-No performance numbers are published yet because none have been measured. Numbers will appear
-here only from saved benchmark runs, next to the machine and the command that produced them.
+No performance numbers are published in this README. Recovery time and the kill -9 loop results,
+with the machine, the commands and the raw output, are in
+[docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
 
 ## Limits
 
@@ -103,14 +120,29 @@ here only from saved benchmark runs, next to the machine and the command that pr
 - no query language: queries are C++ function calls
 - no replication
 - no multi-step transactions
-- a store save is not crash-safe: a save that is interrupted, or fails after opening the file,
-  loses the previous store file until milestone 3
-- the page store has no record update or delete
+- until milestone 3 a save that failed or was interrupted could lose the previous store file;
+  the atomic save fixed that
+- power loss is not tested; durability against it rests on the documented behavior of
+  `F_FULLFSYNC` (macOS) and `fdatasync` (Linux)
+- the guarantee covers a process that crashes (`kill -9`), not damage to the disk. If the log
+  bytes after the last valid record are longer than the largest record, or hold a later record
+  with a valid CRC32 and a higher LSN, the store refuses to open with `Corruption` and leaves the
+  log unchanged; there is no repair tool. Otherwise those bytes count as a torn tail and are cut
+- one process per durable store, with one open handle
+- `saveUsers` and `saveUsersToStore` refuse a store that has a write-ahead log; change it
+  through the durable store
+- after a durable removal the order of a user's friends may differ
+- emptied friend pages are not reused across the file: new friendships go only to the last
+  non-empty friend page or after it, and removals do not shrink the file
+- the durable store adds users and adds or removes friendships; it has no per-user edit or
+  delete, though `replaceWith` replaces the whole store
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
 
 ## More
 
 - [Study guide, part 1: modern base](docs/study-guide/01-modern-base.md)
 - [Study guide, part 2: storage engine](docs/study-guide/02-storage-engine.md)
+- [Study guide, part 3: write-ahead log and crash recovery](docs/study-guide/03-wal-recovery.md)
+- [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)

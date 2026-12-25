@@ -1,10 +1,18 @@
 # src/storage
 
-Page store, built as `graphstore_storage`. Layers, bottom up: `Status`/`Result`, CRC32, the
-page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page cache),
-`SlottedPage` (variable-length records) and `UserStore` (users and friendships in one file).
-`src/db` (`graphstore_db`) adapts `Network` to `UserStore` through `Network`'s public API, so
-`src/graph` has no storage dependency.
+Page store, built as `graphstore_storage`. Layers, bottom up:
+
+- `Status`/`Result`, CRC32 and the page format.
+- `file_util`: hardened open, the one sync helper `syncFile` and atomic replace by rename.
+- `DiskManager` (one file of pages), `BufferPool` (size-limited page cache) and `SlottedPage`
+  (variable-length records).
+- `UserStore`: users and friendships in one file, written as a whole snapshot.
+- `wal`: the write-ahead log of page images.
+- `recovery`: the redo pass over that log.
+- `durable_store`: `DurableStore`, which changes a store one logged operation at a time.
+
+`src/db` (`graphstore_db`) adapts `Network` to `UserStore` and `DurableStore` through
+`Network`'s public API, so `src/graph` has no storage dependency.
 
 ## Invariants
 
@@ -22,6 +30,18 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
 - A dirty eviction victim whose write fails stays resident and dirty.
 - The `BufferPool` destructor writes nothing. Pages reach disk through eviction, `flushPage`
   or `flushAll`.
+- A durable mutation that returns Ok has its log record on stable storage.
+- Log before data: with a log attached, a dirty page is written only after the log is durable
+  up to that page's LSN.
+- One log record per mutation, holding the full image of every page it changes, under one
+  length and one CRC32. It applies as a whole or not at all.
+- A page LSN equals the LSN of the record holding the page's latest image. LSN 0 means never
+  logged.
+- All user pages come before all friendship pages.
+- A snapshot save and a log reset write a temporary file, sync it, rename it over the old file
+  and sync the directory.
+- After an I/O error or failed sync inside a write, the durable store refuses every later write
+  until it is reopened.
 - Includes are spelled `storage/<file>.h` and `db/<file>.h`. No file under `src/graph` includes
   either.
 - Only C++ standard and POSIX headers. `tools/ci/check_std_only.sh` enforces this.
@@ -30,32 +50,62 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
 ## Decisions
 
 - `pread`/`pwrite`, not `mmap`: the engine controls when and in which order pages are written,
-  which the milestone 3 write-ahead log needs.
-- The page LSN is reserved for milestone 3 redo, and the page type field lets milestone 4 keep
-  B+ tree pages in the same file and pool.
+  which the write-ahead log needs.
+- Redo compares page LSNs, and the page type field lets milestone 4 keep B+ tree pages in the
+  same file, pool and log.
+- Full page images, not byte deltas or logical operations: redo is idempotent and repairs torn
+  pages. Deltas would make the log smaller at the price of more recovery rules.
+- No undo and no commit record: there are no multi-step transactions.
+- LSNs are a record counter carried in the log header, so they keep growing when the log is
+  replaced.
+- The log header and each record header are 32 bytes (`wal.h`).
+- A checkpoint runs before a write once the log holds `checkpointRecords` records (default
+  4096, a design default, not a measured optimum). It runs before the write, so Ok means only
+  that this call's record is durable. `close` checkpoints too.
+- Removing a friendship moves the last friendship record into the freed slot, so later friend
+  pages are not rewritten.
+- The store keeps format version 1: after a checkpoint `loadUsers` reads a durable store.
+- One process per store, enforced by `flock` on `<path>.lock`. The lock file is never renamed.
+- Sidecar files are `<path>.lock`, `<path>.wal` and the temporary `<path>.tmp` and
+  `<path>.wal.tmp`. `saveUsers` refuses with `InvalidArgument` when `<path>.wal` exists, and
+  `loadUsers` returns `NeedsRecovery` when the `.wal` is longer than its header.
+- Crash points (`DurableOptions::crashPoint`) stop each protocol at a named step, so tests can
+  reach every step.
 - CRC32, the IEEE variant, with an own lookup table: third-party code is not allowed.
 - LRU eviction among unpinned frames.
 - Slotted pages: each record keeps a stable (page id, slot) address.
 - One record per friend list entry. A list inside the user record would cap a user at
   (4056 - 28) / 8 = 503 friends.
 - Errors are `Status` values: `std::expected` is C++23 and the engine is C++20.
-- `sync` uses `F_FULLFSYNC` on Apple platforms and falls back to `fsync` when that call fails.
+- `syncFile` uses `F_FULLFSYNC` on Apple platforms and falls back to `fsync` when that call fails.
   Apple's fsync(2) says the drive may keep data in its cache after `fsync`; fcntl(2) documents
   `F_FULLFSYNC` as flushing it. Linux uses `fdatasync`, other systems `fsync`.
 
 ## Limits
 
-- A save is not crash-safe. A save that is interrupted, or fails for any reason after the file
-  is opened, loses the previous store file until milestone 3. A record over the size limit is
-  rejected before the file is opened.
-- `sync` flushes the file only, not the directory that holds it.
+- Until milestone 3 a save that failed or was interrupted could lose the previous store file.
+  A save now writes a temporary file and renames it over the old one.
+- Power loss is not tested. Durability against it rests on the documented behavior of
+  `F_FULLFSYNC` (macOS) and `fdatasync` (Linux).
+- The guarantee covers a process that crashes (`kill -9`), not damage to the disk. If the bytes
+  after the last valid log record are longer than the largest record, or hold a later record with
+  a valid CRC32 and a higher LSN, `WriteAheadLog::open` returns `Corruption`, the store does not
+  open and the log is neither truncated nor reset. There is no repair tool.
+- Otherwise those bytes count as a torn tail (the unsynced last record of a crash) and are cut.
+  Damage that fits this description cannot be told from a torn tail, so a damaged confirmed
+  record at the very end of the log is cut too.
 - Symlinked parent directories are followed.
-- A hard link at the store path is not detected: a save truncates the file it shares.
-- No record update or delete.
+- A hard link at the store path is not detected. A save renames a new file into place, so the
+  other link keeps the old bytes. Durable writes change the data file in place, which the link
+  shares until a snapshot replaces it.
+- No record update. `DurableStore` removes friendships only; there is no per-user edit or delete,
+  though `replaceAll` replaces the whole store.
+- Emptied friendship pages are not given back: single removals never shrink the file.
 - Some code has no test:
-  - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
-    page, the zero-byte `pwrite` guard, a failed `fstat`, `fcntl` flag change, `pread` or sync, and
-    the `F_FULLFSYNC` fallback.
+  - `file_util.cpp`: the `EINTR` retry, the short-transfer continuation, the zero-byte `pwrite`
+    guard, a failed `fstat` or `fcntl` flag change, a failed sync, directory open or rename, and
+    the `F_FULLFSYNC` fallback, on a file or a directory.
+  - `disk_manager.cpp`: a failed `pread`.
   - `buffer_pool.cpp`: `flushPage`, `newPage` when no frame can be claimed, a `PageGuard`
     move-assigned to itself, and `isDirty` on a page that is not resident.
   - `slotted_page.cpp`: a free-space end outside its allowed range, and a slot count too large
@@ -65,5 +115,12 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
   - `user_store.cpp`, load: a page 0 that cannot be read or has the wrong type or magic, a user page
     after a friendship page, an unexpected page type, a malformed user record, a friendship of an
     unknown user and a meta friendship count above the records found.
+  - `wal.cpp`: a failed read, write or `ftruncate`, another format version or page size, a record
+    with a matching CRC32 and an inconsistent image, and a record that changes after open.
+  - `recovery.cpp`: a page read that fails with an I/O error.
+  - `durable_store.cpp`: a cache below the minimum, a lock failure other than a held lock, a
+    missing data file beside a log with records, user ids out of order, a duplicate friendship or
+    one naming an unknown user at open, and a real append or sync failure (poisoning is tested
+    through crash points).
   - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
   - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.
