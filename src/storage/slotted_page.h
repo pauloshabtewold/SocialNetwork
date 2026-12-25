@@ -46,13 +46,30 @@ public:
     Result<std::uint16_t> insert(std::span<const std::byte> record);
 
     // post: the record bytes, OutOfRange when slot >= slotCount(), or
-    //       Corruption when the slot array or the slot's bytes fall outside
-    //       [36 + 4 * slotCount, kPageSize); messages name the slot but not
-    //       the file or page, which the caller adds
+    //       Corruption when the slot array does not fit the page, the
+    //       free-space end lies outside [36 + 4 * slotCount, kPageSize], or
+    //       the slot's bytes fall outside the record area [free-space end,
+    //       kPageSize); messages name the slot but not the file or page,
+    //       which the caller adds
     Result<std::span<const std::byte>> read(std::uint16_t slot) const;
 
+    // post: Ok when every slot reads and no two records share a byte, or
+    //       Corruption naming the first bad slot. Without the overlap check
+    //       every slot of a crafted page could name the same bytes, and a
+    //       decoder would copy them once per slot.
+    Status validate() const;
+
 private:
+    struct SlotExtent {
+        std::uint16_t slot;
+        std::size_t offset;
+        std::size_t length;
+
+        std::size_t end() const { return offset + length; }
+    };
+
     std::size_t slotArrayEnd() const;
+    SlotExtent slotExtent(std::uint16_t slot) const;
 
     PageSpan page_;
 };

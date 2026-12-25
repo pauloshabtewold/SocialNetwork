@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 // Slot array and record area arithmetic for the layout in slotted_page.h.
 
@@ -65,16 +66,54 @@ Result<std::span<const std::byte>> SlottedPage::read(std::uint16_t slot) const {
         return Status(StatusCode::Corruption, "slot count " + std::to_string(count) +
                                                   " does not fit in the page");
     }
-    const std::size_t slotPos = kSlotArrayOffset + kSlotSize * slot;
-    const std::size_t offset = getU16(page_, slotPos);
-    const std::size_t length = getU16(page_, slotPos + 2);
-    if (offset < arrayEnd || offset + length > kPageSize) {
-        return Status(StatusCode::Corruption,
-                      "slot " + std::to_string(slot) + ": record bytes [" + std::to_string(offset) +
-                          ", " + std::to_string(offset + length) +
-                          ") fall outside the record area");
+    const std::size_t freeEnd = getU16(page_, kFreeSpaceEndOffset);
+    if (freeEnd < arrayEnd || freeEnd > kPageSize) {
+        return Status(StatusCode::Corruption, "free-space end " + std::to_string(freeEnd) +
+                                                  " lies outside [" + std::to_string(arrayEnd) +
+                                                  ", " + std::to_string(kPageSize) + "]");
     }
-    return std::span<const std::byte>(page_.subspan(offset, length));
+    const SlotExtent extent = slotExtent(slot);
+    if (extent.offset < freeEnd || extent.end() > kPageSize) {
+        return Status(StatusCode::Corruption,
+                      "slot " + std::to_string(slot) + ": record bytes [" +
+                          std::to_string(extent.offset) + ", " + std::to_string(extent.end()) +
+                          ") fall outside the record area [" + std::to_string(freeEnd) + ", " +
+                          std::to_string(kPageSize) + ")");
+    }
+    return std::span<const std::byte>(page_.subspan(extent.offset, extent.length));
+}
+
+Status SlottedPage::validate() const {
+    std::vector<SlotExtent> extents;
+    extents.reserve(slotCount());
+    for (std::uint16_t slot = 0; slot < slotCount(); ++slot) {
+        const Result<std::span<const std::byte>> record = read(slot);
+        if (!record.ok()) {
+            return record.status();
+        }
+        extents.push_back(slotExtent(slot));
+    }
+    std::ranges::sort(extents, [](const SlotExtent& a, const SlotExtent& b) {
+        return a.offset != b.offset ? a.offset < b.offset : a.length < b.length;
+    });
+    for (std::size_t i = 1; i < extents.size(); ++i) {
+        const SlotExtent& before = extents[i - 1];
+        const SlotExtent& after = extents[i];
+        if (before.end() > after.offset) {
+            return Status(StatusCode::Corruption,
+                          "slot " + std::to_string(after.slot) + ": record bytes [" +
+                              std::to_string(after.offset) + ", " + std::to_string(after.end()) +
+                              ") overlap slot " + std::to_string(before.slot) +
+                              "'s record bytes [" + std::to_string(before.offset) + ", " +
+                              std::to_string(before.end()) + ")");
+        }
+    }
+    return Status::okStatus();
+}
+
+SlottedPage::SlotExtent SlottedPage::slotExtent(std::uint16_t slot) const {
+    const std::size_t slotPos = kSlotArrayOffset + kSlotSize * slot;
+    return SlotExtent{slot, getU16(page_, slotPos), getU16(page_, slotPos + 2)};
 }
 
 }  // namespace graphstore::storage

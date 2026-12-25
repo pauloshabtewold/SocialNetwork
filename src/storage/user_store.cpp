@@ -175,7 +175,8 @@ Result<MetaCounts> readMeta(BufferPool& pool, const std::string& path) {
 // Decodes record pages in file order into rows.
 class RecordPageReader {
 public:
-    explicit RecordPageReader(const std::string& path) : path_(path) {}
+    // post: decoding fails as soon as either record total would pass meta
+    RecordPageReader(const std::string& path, const MetaCounts& meta) : path_(path), meta_(meta) {}
 
     // pre: pages are passed in ascending id order, so every user is decoded before
     //      any friendship that names it
@@ -190,6 +191,10 @@ public:
         }
         seenFriendPage_ = seenFriendPage_ || type == PageType::FriendRecords;
         const SlottedPage page(data);
+        const Status layout = page.validate();
+        if (!layout.ok()) {
+            return Status(layout.code(), pageMessage(path_, id, layout.message()));
+        }
         for (std::uint16_t slot = 0; slot < page.slotCount(); ++slot) {
             Result<std::span<const std::byte>> record = page.read(slot);
             if (!record.ok()) {
@@ -207,14 +212,14 @@ public:
     }
 
     // post: Ok when the record totals equal the meta counts
-    Status checkTotals(const MetaCounts& meta) const {
-        if (rows_.size() != meta.users || friendships_ != meta.friendships) {
+    Status checkTotals() const {
+        if (rows_.size() != meta_.users || friendships_ != meta_.friendships) {
             return Status(StatusCode::Corruption,
                           path_ + ": the store holds " + std::to_string(rows_.size()) +
                               " user records and " + std::to_string(friendships_) +
                               " friendship records but its meta page records " +
-                              std::to_string(meta.users) + " and " +
-                              std::to_string(meta.friendships));
+                              std::to_string(meta_.users) + " and " +
+                              std::to_string(meta_.friendships));
         }
         return Status::okStatus();
     }
@@ -231,10 +236,20 @@ private:
                                   std::to_string(slot));
     }
 
+    Status pastMetaCount(PageId id, std::uint16_t slot, const char* kind,
+                         std::uint64_t count) const {
+        return corruption(id, std::string(kind) + " record in slot " + std::to_string(slot) +
+                                  " is past the " + std::to_string(count) + " " + kind +
+                                  " records the meta page records");
+    }
+
     Status decodeUser(PageId id, std::uint16_t slot, std::span<const std::byte> record) {
         if (record.size() < kUserRecordFixedBytes ||
             getU32(record, 24) != record.size() - kUserRecordFixedBytes) {
             return malformed(id, slot, "user");
+        }
+        if (rows_.size() >= meta_.users) {
+            return pastMetaCount(id, slot, "user", meta_.users);
         }
         UserRow row;
         row.id = getU64(record, 0);
@@ -252,6 +267,9 @@ private:
         if (record.size() != kFriendRecordBytes) {
             return malformed(id, slot, "friendship");
         }
+        if (friendships_ >= meta_.friendships) {
+            return pastMetaCount(id, slot, "friendship", meta_.friendships);
+        }
         const std::uint64_t userId = getU64(record, 0);
         const auto it = rowIndex_.find(userId);
         if (it == rowIndex_.end()) {
@@ -263,6 +281,7 @@ private:
     }
 
     const std::string& path_;
+    MetaCounts meta_;
     bool seenFriendPage_ = false;
     std::vector<UserRow> rows_;
     std::unordered_map<std::uint64_t, std::size_t> rowIndex_;
@@ -322,7 +341,7 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
     if (!meta.ok()) {
         return meta.status();
     }
-    RecordPageReader reader(path);
+    RecordPageReader reader(path, meta.value());
     for (PageId id = 1; id < disk.pageCount(); ++id) {
         Result<PageGuard> fetched = pool.fetchPage(id);
         if (!fetched.ok()) {
@@ -333,7 +352,7 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
             return decoded;
         }
     }
-    const Status totals = reader.checkTotals(meta.value());
+    const Status totals = reader.checkTotals();
     if (!totals.ok()) {
         return totals;
     }

@@ -121,16 +121,30 @@ Result<DiskManager> DiskManager::openReadOnly(const std::string& path) {
 }
 
 Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flags) {
-    const int fd = ::open(path.c_str(), flags | O_CLOEXEC, kCreateMode);
+    // O_NOFOLLOW refuses a symlink at path, so a save never truncates the file
+    // it points to. O_NONBLOCK keeps open from waiting for a writer when path
+    // is a FIFO; the type check below then refuses it.
+    const int fd = ::open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, kCreateMode);
     if (fd < 0) {
-        return Status(StatusCode::IoError, path + ": cannot open file: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot open file: " + errnoText(err));
     }
     // From here on the descriptor belongs to manager, which closes it on every
     // early return.
     DiskManager manager(fd, path, 0);
     struct stat info {};
     if (::fstat(fd, &info) != 0) {
-        return Status(StatusCode::IoError, path + ": cannot read file size: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read file size: " + errnoText(err));
+    }
+    if (!S_ISREG(info.st_mode)) {
+        return Status(StatusCode::IoError, path + ": not a regular file");
+    }
+    const int statusFlags = ::fcntl(fd, F_GETFL);
+    if (statusFlags == -1 || ::fcntl(fd, F_SETFL, statusFlags & ~O_NONBLOCK) == -1) {
+        const int err = errno;
+        return Status(StatusCode::IoError,
+                      path + ": cannot clear O_NONBLOCK: " + errnoText(err));
     }
     const auto size = static_cast<std::uint64_t>(info.st_size);
     if (size % kPageSize != 0) {
