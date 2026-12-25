@@ -31,10 +31,11 @@ sh tools/crash/recovery_time.sh build-release/tools/crash/graphstore_crash "$(mk
 Raw output: `docs/measurements/m3-recovery-time.txt`.
 
 Method: in each repeat the harness writer makes 4096 confirmed changes, holds, and is killed with
-`kill -9`; verify then times the reopen (log replay plus log reset) in microseconds. The script
-sets `--checkpoint-records` one above the change count, so no checkpoint runs and the log reaches
-4096 records, the most a default store (`checkpointRecords` 4096) holds before a checkpoint. The
-time is the worst case for default options.
+`kill -9`; verify then times the whole `DurableNetwork::open` (file opens, log replay, log reset,
+index build and `Network` load) in microseconds. The script sets `--checkpoint-records` one above
+the change count, so no checkpoint runs and the log reaches 4096 records, the longest log a default
+store (`checkpointRecords` 4096) replays. The times hold for this harness's op mix: replay cost also
+depends on the page images per record, and these runs applied 8844 to 8912 images each.
 
 Every repeat verified all 4096 confirmed changes, replayed `wal_records=4096` and repaired no
 pages. `recovery_us` per repeat:
