@@ -23,6 +23,7 @@ target_link_libraries(graphstore_tests PRIVATE graphstore_graph GTest::gtest_mai
 target_compile_definitions(graphstore_tests PRIVATE
   GRAPHSTORE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
 )
+graphstore_target_warnings(graphstore_tests)
 
 gtest_discover_tests(graphstore_tests)
 

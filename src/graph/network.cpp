@@ -4,6 +4,7 @@
 #include <iostream>
 #include <cstdlib>
 #include <queue>
+#include <stack>
 
 // Default constructor
 // pre: none
@@ -283,7 +284,7 @@ std::vector<std::size_t> Network::distanceUser(std::size_t from, std::size_t& to
 // pre: who is a valid id
 // post: returns a vector containing the ids of users who have the highest score and sets the score to the maximum score found
 std::vector<std::size_t> Network::suggestFriends(std::size_t who, std::size_t& score) {
-    std::vector<size_t> testdistance(numUsers(), 0);
+    std::vector<std::size_t> testdistance(numUsers(), 0);
     score = -1;
     for (std::size_t i = 0; i < numUsers(); i++) {
         
@@ -298,16 +299,16 @@ std::vector<std::size_t> Network::suggestFriends(std::size_t who, std::size_t& s
         }
     }
 
-    std::vector<size_t> suggestedFriends;
-    size_t max = 0;
+    std::vector<std::size_t> suggestedFriends;
+    std::size_t max = 0;
     for (std::size_t i = 0; i < testdistance.size(); i++) {
         
         if (testdistance[i] == 2) {
-            std::vector<size_t> friends = getUser(i)->getFriends();
-            size_t count = 0;
+            std::vector<std::size_t> friends = getUser(i)->getFriends();
+            std::size_t count = 0;
             
             for (std::size_t element : friends) {
-                std::vector<size_t> friendsWithUser = getUser(element)->getFriends();
+                std::vector<std::size_t> friendsWithUser = getUser(element)->getFriends();
                 
                 for (std::size_t potentialFriend : friendsWithUser) {
                     

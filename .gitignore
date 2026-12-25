@@ -35,6 +35,11 @@ Thumbs.db
 /.qmake.cache
 /.qmake.stash
 
+# CMake build trees and the clangd index cache
+build*/
+cmake-build-*/
+.cache/
+
 # qtcreator generated files
 *.pro.user*
 CMakeLists.txt.user*

@@ -1,0 +1,19 @@
+# CMake is the only build. Engine code lives under src/, which admits only
+# standard-library, OS and project headers; test code lives under tests/.
+cmake_minimum_required(VERSION 3.24)
+project(GraphStore LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# OFF by default so local Apple clang builds stay usable; the CI release job
+# turns it ON where the gcc toolchain is fixed.
+option(GRAPHSTORE_WERROR "Treat compiler warnings as errors" OFF)
+
+include(cmake/GraphStoreBuild.cmake)
+
+enable_testing()
+
+add_subdirectory(src/graph)
+add_subdirectory(tests)

@@ -1,5 +1,9 @@
 #include "post.h"
 #include "user.h"
+#include <algorithm>
+#include <cstdlib>
+#include <ctime>
+#include <string>
 
 // pre: none
 // post: creates a Post object with id = 0, an empty message, zero likes, zero laughs, zero loves, and zero hates

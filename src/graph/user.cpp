@@ -1,5 +1,7 @@
 //user.cpp
 #include "user.h"
+#include <cstddef>
+#include <string>
 #include <vector>
 #include <algorithm>
 	//pre: none
