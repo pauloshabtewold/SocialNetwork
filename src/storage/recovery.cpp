@@ -78,4 +78,8 @@ Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log)
     return report;
 }
 
+Result<RecoveryReport> recoverStore(DiskManager&, DiskManager*, const WriteAheadLog&) {
+    return Status(StatusCode::InvalidArgument, "recoverStore with an index file is not implemented");
+}
+
 }  // namespace graphstore::storage

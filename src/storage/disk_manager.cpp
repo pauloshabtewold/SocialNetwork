@@ -55,23 +55,23 @@ void DiskManager::closeFile() {
     }
 }
 
-Result<DiskManager> DiskManager::create(const std::string& path) {
+Result<DiskManager> DiskManager::create(const std::string& path, PageId /*firstId*/) {
     return openWithFlags(path, O_CREAT | O_TRUNC | O_RDWR, SizeRule::WholePages);
 }
 
-Result<DiskManager> DiskManager::openReadWrite(const std::string& path) {
+Result<DiskManager> DiskManager::openReadWrite(const std::string& path, PageId /*firstId*/) {
     return openWithFlags(path, O_RDWR, SizeRule::WholePages);
 }
 
-Result<DiskManager> DiskManager::openReadOnly(const std::string& path) {
+Result<DiskManager> DiskManager::openReadOnly(const std::string& path, PageId /*firstId*/) {
     return openWithFlags(path, O_RDONLY, SizeRule::WholePages);
 }
 
-Result<DiskManager> DiskManager::createExclusive(const std::string& path) {
+Result<DiskManager> DiskManager::createExclusive(const std::string& path, PageId /*firstId*/) {
     return openWithFlags(path, O_CREAT | O_EXCL | O_RDWR, SizeRule::WholePages);
 }
 
-Result<DiskManager> DiskManager::openForRecovery(const std::string& path) {
+Result<DiskManager> DiskManager::openForRecovery(const std::string& path, PageId /*firstId*/) {
     return openWithFlags(path, O_RDWR, SizeRule::AllowPartialLastPage);
 }
 
@@ -141,6 +141,10 @@ Status DiskManager::writePage(PageId id, PageSpan page) {
 
 PageId DiskManager::allocatePage() {
     return pageCount_++;
+}
+
+PageId DiskManager::firstId() const {
+    return 0;
 }
 
 PageId DiskManager::pageCount() const {

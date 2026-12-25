@@ -26,6 +26,12 @@ struct RecoveryReport {
     std::uint64_t cutOffset = 0;
     std::uint64_t tornBytesCut = 0;
     std::uint64_t recordsCut = 0;
+    // The data counters' meaning, for index images.
+    std::uint64_t indexImagesApplied = 0;
+    std::uint64_t indexImagesSkipped = 0;
+    std::uint64_t indexPagesRepaired = 0;
+    // 1 when DurableStore::open rebuilt the index file, else 0.
+    std::uint64_t indexRebuilt = 0;
 };
 
 // Redo recovery: every image in the log, in LSN order, is written to its page
@@ -36,6 +42,12 @@ struct RecoveryReport {
 // pre: disk was opened with openForRecovery
 // post: the report, with the data file synced; the log is not reset
 Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log);
+
+// Redo over the data file and the index file: an image goes to index when
+// isIndexPageId(image.id), else to data; with index == nullptr index images
+// are skipped and counted nowhere.
+Result<RecoveryReport> recoverStore(DiskManager& data, DiskManager* index,
+                                    const WriteAheadLog& log);
 
 }  // namespace graphstore::storage
 

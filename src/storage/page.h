@@ -30,7 +30,27 @@ enum class PageType : std::uint16_t {
     Meta = 1,
     UserRecords = 2,
     FriendRecords = 3,
+    IndexMeta = 4,
+    IndexInternal = 5,
+    IndexLeaf = 6,
 };
+
+// Index page n of <path>.idx has page id kIndexPageFlag | n, carried in its
+// page header and in its log image, so one WAL record can hold pages of both
+// files.
+inline constexpr PageId kIndexPageFlag = PageId{1} << 63;
+
+constexpr bool isIndexPageId(PageId) {
+    return false;
+}
+
+constexpr PageId indexPageId(std::uint64_t) {
+    return 0;
+}
+
+constexpr std::uint64_t indexPageNumber(PageId) {
+    return 0;
+}
 
 using PageSpan = std::span<std::byte, kPageSize>;
 using ConstPageSpan = std::span<const std::byte, kPageSize>;

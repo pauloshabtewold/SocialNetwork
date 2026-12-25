@@ -21,20 +21,20 @@ public:
     // (symlinked parent directories are followed) and anything that is not a
     // regular file, such as a FIFO or a directory. A hard link is not refused.
     // post: creates path, or truncates it to zero pages when it exists
-    static Result<DiskManager> create(const std::string& path);
+    static Result<DiskManager> create(const std::string& path, PageId firstId = 0);
     // post: opens an existing file and never creates one; IoError when it cannot
     //       be opened, Corruption when its size is not a whole number of pages
-    static Result<DiskManager> openReadWrite(const std::string& path);
+    static Result<DiskManager> openReadWrite(const std::string& path, PageId firstId = 0);
     // post: as openReadWrite, with a descriptor that cannot write
-    static Result<DiskManager> openReadOnly(const std::string& path);
+    static Result<DiskManager> openReadOnly(const std::string& path, PageId firstId = 0);
     // post: creates path and never opens an existing file; IoError when path
     //       exists, including as a symlink
-    static Result<DiskManager> createExclusive(const std::string& path);
+    static Result<DiskManager> createExclusive(const std::string& path, PageId firstId = 0);
     // post: as openReadWrite, but a size that is not a whole number of pages is
     //       accepted: pageCount() is rounded up, so the partial last page reads
     //       as OutOfRange "the file ends inside the page" and recovery can
     //       rewrite it
-    static Result<DiskManager> openForRecovery(const std::string& path);
+    static Result<DiskManager> openForRecovery(const std::string& path, PageId firstId = 0);
 
     DiskManager(const DiskManager&) = delete;
     DiskManager& operator=(const DiskManager&) = delete;
@@ -57,6 +57,9 @@ public:
 
     // post: pages in the file at open plus pages allocated since
     PageId pageCount() const;
+
+    // post: the page id of the file's first page
+    PageId firstId() const;
 
     // post: Ok once the written pages are on stable storage as far as the OS
     //       can promise it (syncFile in file_util.h)
