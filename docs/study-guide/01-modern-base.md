@@ -23,14 +23,16 @@ The Qt desktop app (main.cpp, socialnetworkwindow.h, socialnetworkwindow.cpp,
 socialnetwork.ui), the qmake file network.pro, the translation file network_en_US.ts and the
 old console program social_network.cpp were removed with `git rm`. They are still in git
 history. CMake is now the only build and no target uses Qt. The include check
-`tools/ci/check_std_only.sh` fails when any file under `src` includes a header outside the C++
-standard library, a short list of POSIX headers and the project itself.
+`tools/ci/check_std_only.sh` scans only the `.h` and `.cpp` files under `src`. It fails on an
+angle-bracket include outside the C++ standard library and a short list of POSIX headers, and on
+a quoted include that does not resolve to a file inside the checked root, so a path that climbs
+out with `..` is rejected even when the file exists.
 
 ### Why this way
 
 One build is easier to keep correct than two. With the engine in its own directory, the
-standard-library-only rule can be checked by path: everything under `src` must pass
-`tools/ci/check_std_only.sh`. The Qt app was the only Qt user, and the demo moved to the
+standard-library-only rule can be checked by path: every `.h` and `.cpp` file under `src` must
+pass `tools/ci/check_std_only.sh`. The Qt app was the only Qt user, and the demo moved to the
 command-line shell planned for milestone 6, so dropping Qt removed a large dependency without
 losing a demo. social_network.cpp did not compile as written (social_network.cpp:254 in git
 history), so it was removed rather than added as a broken target. Turning compiler extensions
@@ -65,10 +67,13 @@ with GNU extensions fails early on both clang and gcc.
    `graphstore_tests`. `src/graph/CMakeLists.txt` links nothing, and
    `tools/ci/check_std_only.sh` would reject a GoogleTest include under `src`.
 5. **How do you prove the engine has no Qt or third-party includes?**
-   `tools/ci/check_std_only.sh` reads every include under `src` and fails on anything outside
-   the allow-list, including quoted includes that do not resolve to a project file. The test
-   in `tests/tools/check_std_only_test.cmake` proves the check really fails by adding a Qt
-   header, a Boost header and a quoted Qt include to temporary copies of `src/graph`.
+   `tools/ci/check_std_only.sh` reads the includes of every `.h` and `.cpp` file under `src`
+   and fails on anything outside the allow-list, including quoted includes that do not resolve
+   to a file inside the checked root (`..` escapes included). The test in
+   `tests/tools/check_std_only_test.cmake` proves the check really fails by adding a Qt header,
+   a Boost header and a quoted Qt include to temporary copies of `src/graph`, and
+   `tests/tools/check_std_only_escape_test.cmake` covers the escapes by `..` and by absolute
+   path.
 
 ### Exercises
 
@@ -78,11 +83,10 @@ with GNU extensions fails early on both clang and gcc.
    **Check:** `cmake -S . -B build-notests -G Ninja -DGRAPHSTORE_BUILD_TESTS=OFF && cmake --build build-notests -j2 && ctest --test-dir build-notests -N`
    Done when the build succeeds and ctest lists no tests.
 2. **Goal:** add `-Wshadow` to the shared warning set and fix every warning it reports in the
-   engine and tests.
-   **Files:** `cmake/GraphStoreBuild.cmake` and the files under `src/graph` or `tests/graph`
-   that warn.
-   **Check:** `cmake -S . -B build-werror -G Ninja -DGRAPHSTORE_WERROR=ON && cmake --build build-werror -j2`
-   Done when the build finishes with no errors.
+   engine. Leave the test files alone: several are locked (see Part 3).
+   **Files:** `cmake/GraphStoreBuild.cmake` and the files under `src/graph` that warn.
+   **Check:** `cmake -S . -B build-werror -G Ninja -DGRAPHSTORE_WERROR=ON && cmake --build build-werror -j2 --target graphstore_graph`
+   Done when the engine library builds with no errors.
 3. **Goal:** add a new test source file to the `tests/graph` folder, named
    build_smoke_test.cpp, holding one test named `BuildSmoke.LinksEngine` that creates an empty
    `Network`, and confirm the glob in `tests/CMakeLists.txt` picks it up without editing CMake.
@@ -97,13 +101,22 @@ with GNU extensions fails early on both clang and gcc.
 `Network` in `src/graph/network.h` holds its users as `std::vector<std::unique_ptr<User>>`,
 and `User` in `src/graph/user.h` holds its posts as `std::vector<std::unique_ptr<Post>>`.
 `addUser` and `User::addPost` take a `std::unique_ptr` by value, so the caller hands ownership
-over with `std::move`. `getUser` and `displayPosts` return plain pointers that do not own
+over with `std::move`. `addUser` returns an `int`: it returns 0 and keeps the user when the
+pointer is not null and the user's id equals `numUsers()`, its position in `users_`; otherwise
+it returns -1 and the user is destroyed. `getUser` and `displayPosts` return plain pointers that do not own
 anything; the header comment says the pointer from `getUser` stays valid while the `Network`
 lives and is not reloaded. `Network` and `User` delete their copy constructor and copy
 assignment and default their move operations, so they are move-only. `Post` in
 `src/graph/post.h` has a virtual destructor because `IncomingPost` derives from it and is
-destroyed through a `Post` pointer. `tests/graph/ownership_test.cpp` checks all of this with
-`static_assert` at compile time and again in the `Ownership` test at run time.
+destroyed through a `Post` pointer. `tests/graph/ownership_test.cpp` asserts, with
+`static_assert` and again in the `Ownership` test, that `User` and `Network` are not copy
+constructible or copy assignable but are move constructible, and that `Post` has a virtual
+destructor; the run-time test also asserts this for `IncomingPost`.
+
+The loaders follow one reporting rule. `readUsers` and `readPosts` return 0 and write nothing to
+the diagnostic stream, or return -1 and write one line per problem. `readUsers` stops at a
+record whose id is not its position, so a bad file cannot break the id rule that `addUser`
+enforces.
 
 ### Why this way
 
@@ -154,16 +167,22 @@ must not delete it.
 
 ### Exercises
 
-1. **Goal:** add a `const` overload of `getUser` that returns `const User*`, and a test that
-   calls it on a `const Network&`.
-   **Files:** `src/graph/network.h`, `src/graph/network.cpp`, `tests/graph/ownership_test.cpp`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R Ownership --output-on-failure`
-   Done when every `Ownership` test passes, including yours.
+Put new tests in new files under `tests/graph`. `ownership_test.cpp` and several other existing
+test files there are locked by SHA-256 (see Part 3), so editing one makes the full `ctest` run fail
+even when a filtered `ctest -R` run passes.
+
+1. **Goal:** add a `const` overload of `getUser` that returns `const User*`, and a test named
+   `ConstGetUser.ReadsThroughConstNetwork` that calls it on a `const Network&`.
+   **Files:** `src/graph/network.h`, `src/graph/network.cpp`, a new file
+   `tests/graph/const_get_user_test.cpp`.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R ConstGetUser --output-on-failure`
+   Done when your test passes and a full `ctest --test-dir build` run still passes.
 2. **Goal:** add `static_assert` checks that `User` and `Network` are nothrow move
-   constructible, and write a short comment saying why `std::vector` cares when it grows.
-   **Files:** `tests/graph/ownership_test.cpp`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R Ownership --output-on-failure`
-   Done when the build succeeds and every `Ownership` test passes.
+   constructible, one test named `NothrowMove.UserAndNetwork` that expects the same, and a
+   short comment saying why `std::vector` cares when it grows.
+   **Files:** a new file `tests/graph/nothrow_move_test.cpp`.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R NothrowMove --output-on-failure`
+   Done when the build succeeds and your test passes.
 3. **Goal:** temporarily remove `virtual` from the `Post` destructor, see which check catches
    it, then put it back.
    **Files:** `src/graph/post.h`.
@@ -187,9 +206,17 @@ and
 in `tests/graph/graph_property_test.cpp` generate random graphs from a seeded `std::mt19937`,
 print the seed with `SCOPED_TRACE`, and compare `shortestPath` with an independent reference
 BFS. `tests/graph/roundtrip_property_test.cpp` writes users, reads them back and checks every
-field. The canaries `tests/sanitizer/asan_canary.cpp` (a use after free) and
-`tests/sanitizer/ubsan_canary.cpp` (a signed overflow) are registered `WILL_FAIL` in
-`tests/sanitizer/CMakeLists.txt`.
+field. The canaries `tests/sanitizer/asan_canary.cpp` (a use after free),
+`tests/sanitizer/ubsan_canary.cpp` (a signed overflow) and `tests/sanitizer/lsan_canary.cpp` (a
+deliberate leak, registered in address builds outside Apple platforms) are registered
+`WILL_FAIL` in `tests/sanitizer/CMakeLists.txt`.
+
+Some test files are locked: `graph_behavior_test.cpp`, `graph_property_test.cpp`,
+`defects_test.cpp`, `ownership_test.cpp` and `roundtrip_property_test.cpp`. The
+`M_002_S6_yrcj_m001m003TestFilesUnchanged` test in `tests/CMakeLists.txt` compares each one's
+SHA-256 with a committed value, using `tests/graph/locked_tests_unchanged.cmake`, so their
+assertions cannot be changed to get a pass. New tests go in new files under `tests/graph`,
+which the glob picks up.
 
 ### Why this way
 
@@ -240,22 +267,26 @@ that is silently off looks exactly like clean code.
 
 ### Exercises
 
+The existing test files are locked (see above): a filtered `ctest -R` run would pass after you
+edit one, but the full `ctest` run would fail. Write each exercise in its own new file.
+
 1. **Goal:** add a property test that the path length from a to b equals the path length from
-   b to a for every pair in each random graph.
-   **Files:** `tests/graph/graph_property_test.cpp`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R GraphProperty --output-on-failure`
-   Done when every `GraphProperty` test passes, including yours.
+   b to a for every pair in seeded random graphs, built with the helpers in
+   `tests/support/graph_fixture.h`.
+   **Files:** a new file `tests/graph/symmetry_property_test.cpp`, suite `SymmetryProperty`.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R SymmetryProperty --output-on-failure`
+   Done when every `SymmetryProperty` test passes.
 2. **Goal:** add a property test that every id returned by `suggestFriends` is a friend of a
    friend of the user and never the user or a direct friend, measured with
    `referenceBfsDistance`.
-   **Files:** `tests/graph/graph_property_test.cpp`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R GraphProperty --output-on-failure`
-   Done when every `GraphProperty` test passes, including yours.
+   **Files:** a new file `tests/graph/suggest_property_test.cpp`, suite `SuggestProperty`.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R SuggestProperty --output-on-failure`
+   Done when every `SuggestProperty` test passes.
 3. **Goal:** add a property test that saving, loading and saving again produces a second file
    byte-identical to the first.
-   **Files:** `tests/graph/roundtrip_property_test.cpp`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R RoundtripProperty --output-on-failure`
-   Done when every `RoundtripProperty` test passes, including yours.
+   **Files:** a new file `tests/graph/resave_property_test.cpp`, suite `ResaveProperty`.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R ResaveProperty --output-on-failure`
+   Done when every `ResaveProperty` test passes.
 
 ## Part 4: Sanitizer CI
 
@@ -269,7 +300,9 @@ registered, and finally runs `tools/ci/check_std_only.sh` over `src`. The `relea
 with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. In
 `cmake/GraphStoreBuild.cmake` the sanitizer list is joined into one `-fsanitize=` flag with
 `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, applied as global compile and link
-options so GoogleTest is instrumented too.
+options so GoogleTest is instrumented too. On Linux, an address build also registers the
+LeakSanitizer canary `tests/sanitizer/lsan_canary.cpp` as `WILL_FAIL`, so the `asan-ubsan` job
+fails if leak detection stops working.
 
 ### Why this way
 
@@ -291,8 +324,8 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
 - A ThreadSanitizer job now. Rejected: the code has no threads until milestone 5, so the job
   would test nothing.
 - Branch protection with required status checks and reviews. Rejected: it would block the
-  direct push used to land changes; a ruleset that blocks force-push and deletion of `main`
-  enforces the history rule without that.
+  direct push used to land changes. Instead, a ruleset that blocks force-push and deletion of
+  `main` is added at land, which enforces the history rule without that.
 
 ### Interview questions
 
@@ -300,7 +333,7 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
    ASan finds memory errors such as use after free and buffer overflows, and UBSan finds
    undefined behavior such as signed overflow. ASan and TSan cannot be combined in one binary,
    so TSan needs a build of its own. `.github/workflows/ci.yml` has no TSan job yet because the
-   code starts no threads, and PD-010 adds one in milestone 5.
+   code starts no threads; a TSan job is added in milestone 5, together with the concurrency work.
 2. **Why `-fno-sanitize-recover=all`?**
    By default many UBSan checks print a report and keep running, so a run can pass with
    errors in its log. `cmake/GraphStoreBuild.cmake` adds the flag so the first report stops
@@ -322,10 +355,11 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
 
 ### Exercises
 
-1. **Goal:** add a LeakSanitizer canary, a program that leaks memory on purpose, registered
-   `WILL_FAIL` only when `address` is in `GRAPHSTORE_SANITIZE` and the platform is Linux.
-   **Files:** `tests/sanitizer/CMakeLists.txt` and a new canary source in `tests/sanitizer`.
-   **Check:** on Linux, `cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug "-DGRAPHSTORE_SANITIZE=address;undefined" && cmake --build build-asan -j2 && ctest --test-dir build-asan -R canary --output-on-failure`
+1. **Goal:** add a second UBSan canary for another kind of undefined behavior, a shift by at
+   least the width of the type with a shift count taken from `argc`, registered `WILL_FAIL` as
+   `shift_canary` only when `undefined` is in `GRAPHSTORE_SANITIZE`.
+   **Files:** `tests/sanitizer/CMakeLists.txt` and a new file `tests/sanitizer/shift_canary.cpp`.
+   **Check:** `cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug "-DGRAPHSTORE_SANITIZE=address;undefined" && cmake --build build-asan -j2 && ctest --test-dir build-asan -R canary --output-on-failure`
    Done when ctest lists your new canary next to the other canaries and reports it passed.
 2. **Goal:** add a CI step to the `asan-ubsan` job that checks the full sanitizer build
    registers both `asan_canary` and `ubsan_canary`, mirroring the address-only step.
