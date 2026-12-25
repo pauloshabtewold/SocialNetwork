@@ -82,6 +82,22 @@ std::string trimLeading(const std::string& text) {
     return first == std::string::npos ? std::string() : text.substr(first);
 }
 
+// post: reads the leading count line into count and returns true, or writes one
+//       diag line and returns false when the file cannot be opened or is empty
+bool readCountLine(LineReader& in, const char* fname, std::ostream& diag, std::size_t& count) {
+    if (!in.isOpen()) {
+        diag << fname << ": cannot open file\n";
+        return false;
+    }
+    std::string countLine;
+    if (!in.next(countLine)) {
+        diag << fname << ":1: missing count line\n";
+        return false;
+    }
+    count = parseSize(countLine);
+    return true;
+}
+
 // post: fills record from the next five lines and returns true, or returns
 //       false when the file ends first
 bool readUserRecord(LineReader& in, UserRecord& record) {
@@ -147,16 +163,10 @@ void Network::setRandomSeed(std::uint32_t seed) {
 // post: appends the users in the file; see network.h for the rejection rules
 int Network::readUsers(const char* fname, std::ostream& diag) {
     LineReader in(fname);
-    if (!in.isOpen()) {
-        diag << fname << ": cannot open file\n";
+    std::size_t count = 0;
+    if (!readCountLine(in, fname, diag, count)) {
         return -1;
     }
-    std::string countLine;
-    if (!in.next(countLine)) {
-        diag << fname << ":1: missing count line\n";
-        return -1;
-    }
-    const std::size_t count = parseSize(countLine);
     const std::size_t firstId = users_.size();
     std::vector<std::size_t> friendLines;
     int status = 0;
@@ -545,16 +555,10 @@ std::vector<Post*> Network::displayPosts(std::string name, std::size_t howMany, 
 // Post: stores the posts in the file; see network.h for the rejection rules
 int Network::readPosts(const char* fname, std::ostream& diag) {
     LineReader in(fname);
-    if (!in.isOpen()) {
-        diag << fname << ": cannot open file\n";
+    std::size_t count = 0;
+    if (!readCountLine(in, fname, diag, count)) {
         return -1;
     }
-    std::string countLine;
-    if (!in.next(countLine)) {
-        diag << fname << ":1: missing count line\n";
-        return -1;
-    }
-    const std::size_t count = parseSize(countLine);
     int status = 0;
 
     for (std::size_t i = 0; i < count; i++) {
@@ -606,11 +610,9 @@ bool Network::storeLoadedPost(const PostRecord& record, const char* fname, std::
 }
 
 Post::Reactions Network::randomReactions() {
-    Post::Reactions reactions;
-    reactions.laughed = randomReactorIds();
-    reactions.loved = randomReactorIds();
-    reactions.hated = randomReactorIds();
-    return reactions;
+    // Braced initializers evaluate left to right, so a seed gives the same
+    // laughed, loved and hated lists on every compiler.
+    return {randomReactorIds(), randomReactorIds(), randomReactorIds()};
 }
 
 // Reactor ids are drawn from existing users so none can dangle, and the count
