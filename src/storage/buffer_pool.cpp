@@ -132,7 +132,6 @@ Result<BufferPool::FrameId> BufferPool::claimFrame() {
     }
     lru_.pop_front();
     meta.inLru = false;
-    meta.used = false;
     pageTable_.erase(meta.page);
     ++stats_.evictions;
     return victim;
@@ -152,7 +151,6 @@ Status BufferPool::writeFrame(FrameId frame) {
 PageGuard BufferPool::install(FrameId frame, PageId id, bool dirty) {
     FrameMeta& meta = frames_[frame];
     meta.page = id;
-    meta.used = true;
     meta.dirty = dirty;
     meta.pins = 0;
     meta.inLru = false;

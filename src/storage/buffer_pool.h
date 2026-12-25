@@ -115,7 +115,6 @@ private:
 
     struct FrameMeta {
         PageId page = 0;
-        bool used = false;
         bool dirty = false;
         std::uint32_t pins = 0;
         // Position in lru_, valid while inLru, so touch and evict are O(1).

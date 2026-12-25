@@ -27,7 +27,7 @@ public:
     DiskManager(const DiskManager&) = delete;
     DiskManager& operator=(const DiskManager&) = delete;
     DiskManager(DiskManager&& other) noexcept;
-    DiskManager& operator=(DiskManager&& other) noexcept;
+    DiskManager& operator=(DiskManager&&) = delete;
     ~DiskManager();
 
     // post: Ok with the page bytes in out once the CRC32 and the header page id

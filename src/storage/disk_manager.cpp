@@ -90,16 +90,6 @@ DiskManager::DiskManager(DiskManager&& other) noexcept
       path_(std::move(other.path_)),
       pageCount_(std::exchange(other.pageCount_, 0)) {}
 
-DiskManager& DiskManager::operator=(DiskManager&& other) noexcept {
-    if (this != &other) {
-        closeFile();
-        fd_ = std::exchange(other.fd_, -1);
-        path_ = std::move(other.path_);
-        pageCount_ = std::exchange(other.pageCount_, 0);
-    }
-    return *this;
-}
-
 DiskManager::~DiskManager() {
     closeFile();
 }
