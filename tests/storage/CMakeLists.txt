@@ -27,3 +27,12 @@ gtest_discover_tests(graphstore_storage_tests)
 #   build -R 'graphstore_tests|check_std_only|M_002_S8_yrcj_check_std_only_rejects_root_escape|src_no_new_delete|M_003_S10_yrcj_m001TestFilesUnchanged|M_002_S6_yrcj_m001m003TestFilesUnchanged'`
 #   passes, and `git diff --exit-code <base> -- src/graph tests/graph
 #   tests/tools` shows no change.
+
+# M-003-S4-rzxd: network_store_test.cpp and the locked graph tests run in
+# graphstore_storage_tests and graphstore_tests unchanged; this test checks
+# that src/graph, tests/graph and network_store_test.cpp keep their bytes.
+add_test(NAME M_003_S4_rzxd_graphSourcesUnchanged
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/graph_sources_unchanged.cmake
+)
