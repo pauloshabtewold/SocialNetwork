@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 #include <fcntl.h>
@@ -19,16 +20,21 @@ namespace {
 
 constexpr mode_t kCreateMode = 0644;
 
-std::string errnoText(int err) {
-    return std::strerror(err);
-}
-
 std::string parentDirectory(const std::string& path) {
     const std::filesystem::path parent = std::filesystem::path(path).parent_path();
     return parent.empty() ? std::string(".") : parent.string();
 }
 
 }  // namespace
+
+std::string errnoText(int err) {
+    return std::strerror(err);
+}
+
+bool pathExists(const std::string& path) {
+    std::error_code ignored;
+    return std::filesystem::exists(std::filesystem::symlink_status(path, ignored));
+}
 
 UniqueFd::UniqueFd(int fd) : fd_(fd) {}
 

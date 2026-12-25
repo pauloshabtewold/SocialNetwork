@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
 #include <optional>
 #include <span>
-#include <system_error>
 #include <unordered_map>
 #include <utility>
 
@@ -384,8 +382,7 @@ Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
         return status;
     }
     const std::string walPath = walPathFor(path);
-    std::error_code ignored;
-    if (std::filesystem::exists(std::filesystem::symlink_status(walPath, ignored))) {
+    if (pathExists(walPath)) {
         return Status(StatusCode::InvalidArgument,
                       walPath + ": a write-ahead log exists; write this store through DurableStore");
     }

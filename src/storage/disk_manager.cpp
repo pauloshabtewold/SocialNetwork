@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
-#include <cstring>
 #include <utility>
 
 #include <fcntl.h>
@@ -19,10 +18,6 @@
 namespace graphstore::storage {
 
 namespace {
-
-std::string errnoText(int err) {
-    return std::strerror(err);
-}
 
 std::string pagePrefix(const std::string& path, PageId id) {
     return path + ": page " + std::to_string(id) + ": ";

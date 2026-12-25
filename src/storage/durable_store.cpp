@@ -3,9 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cstring>
-#include <filesystem>
-#include <system_error>
 #include <unordered_set>
 #include <utility>
 
@@ -21,11 +18,6 @@
 namespace graphstore::storage {
 
 namespace {
-
-bool pathExists(const std::string& path) {
-    std::error_code ignored;
-    return std::filesystem::exists(std::filesystem::symlink_status(path, ignored));
-}
 
 FriendRecordLocation decodeFriendRecord(std::span<const std::byte> record, RecordLocation at) {
     return {getU64(record, 0), getU64(record, 8), at};
@@ -169,7 +161,7 @@ Status DurableStore::openFiles() {
             return Status(StatusCode::IoError,
                           path_ + ": the store is open in another handle or process");
         }
-        return Status(StatusCode::IoError, lockPath + ": cannot lock: " + std::strerror(err));
+        return Status(StatusCode::IoError, lockPath + ": cannot lock: " + errnoText(err));
     }
     lock_ = std::move(lock).value();
 

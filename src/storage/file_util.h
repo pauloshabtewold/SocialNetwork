@@ -41,6 +41,12 @@ private:
     int fd_ = -1;
 };
 
+// post: the system message for the errno value err
+std::string errnoText(int err);
+
+// post: true when an entry is named path; a symlink counts and is not followed
+bool pathExists(const std::string& path);
+
 // post: an open descriptor for path opened with flags (O_CREAT creates with
 //       mode 0644), or IoError starting "<path>: " when the open fails, when
 //       the last component of path is a symlink (symlinked parent directories

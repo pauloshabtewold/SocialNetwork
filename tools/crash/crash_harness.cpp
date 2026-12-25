@@ -370,8 +370,7 @@ int writeMode(const WriteArgs& args) {
             return hold(args.dir);
         }
         if (args.maxOps && done == *args.maxOps) {
-            const Status closed = db.close();
-            return closed.ok() ? 0 : fail(kExitStoreError, closed.message());
+            break;
         }
         const Op op = picker.next();
         if (!log.append(formatOp(seq, op))) {

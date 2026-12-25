@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -31,10 +30,6 @@ constexpr std::size_t kRecordLsnOffset = 8;
 constexpr std::size_t kRecordCountOffset = 16;
 
 using HeaderBytes = std::array<std::byte, kWalHeaderSize>;
-
-std::string errnoText(int err) {
-    return std::strerror(err);
-}
 
 std::size_t recordLength(std::size_t imageCount) {
     return kWalRecordHeaderSize + imageCount * kWalImageBytes;
