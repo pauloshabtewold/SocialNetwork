@@ -1,0 +1,11 @@
+{
+  "verify": {
+    "test": ["cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j2 && ctest --test-dir build --output-on-failure"],
+    "analyze": [],
+    "serial": true
+  },
+  "tiers": {
+    "unit": ["cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j2 && ctest --test-dir build --output-on-failure"],
+    "static": ["! git grep -nE '#include <Q|find_package\\(Qt' && { [ ! -f tools/ci/check_std_only.sh ] || sh tools/ci/check_std_only.sh src; }"]
+  }
+}
