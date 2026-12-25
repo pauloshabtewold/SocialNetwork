@@ -229,7 +229,7 @@ rename, and a lock needs a file that keeps its inode.
 2. **Goal:** for each checkpoint crash point, write down which data file and log you expect, then
    assert it after the simulated crash.
    **Files:** `tests/storage/durable_crash_test.cpp`, adding assertions to `M_002_S15` on a branch of
-   your own. GoogleTest allows one fixture class per suite, so a second file cannot join this one.
+   your own. The fixture class lives in this file, so the assertions go here.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R DurableCrash --output-on-failure`
    Done when every `DurableCrash` test passes.
 3. **Goal:** open a store with `checkpointRecords` set to 4, predict the largest
@@ -290,7 +290,7 @@ runs, and a `C` line means exactly that the API confirmed the change.
    Every record on it gets a new location. A stale entry would later overwrite or remove the wrong
    record.
 5. **Why does `DurableNetwork` take ids and not names?**
-   `Network::addConnection` matches a name by the first hit, so a name can be ambiguous.
+   `Network::addConnection` matches a name by the last hit, so a name can be ambiguous.
 
 ### Exercises
 

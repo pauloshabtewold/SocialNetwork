@@ -54,8 +54,10 @@ so the caller can show the strength of the suggestion, not just the name.
 CMakeLists.txt        top-level build: C++20, options, subdirectories
 cmake/                shared build helpers (warnings, sanitizer flags)
 src/graph/            graph engine library graphstore_graph: Network, User, Post, IncomingPost
-src/storage/          page store library graphstore_storage: pages, buffer pool, records
-src/db/               library graphstore_db: saves and loads a Network through the page store
+src/storage/          page store library graphstore_storage: pages, buffer pool, records,
+                      write-ahead log, recovery and durable store
+src/db/               library graphstore_db: saves and loads a Network through the page store;
+                      DurableNetwork keeps one in a durable store
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
@@ -80,7 +82,8 @@ Only users and friendships are written to disk, by three paths:
 - Durable: `graphstore::DurableNetwork` (`src/db/durable_network.h`) changes the store one
   operation at a time through a write-ahead log. `addUser`, `addFriendship` and
   `removeFriendship` return success only after the log record is synced, and opening the store
-  replays the log.
+  replays the log. `replaceWith` swaps the whole store for another `Network` as a fresh
+  snapshot.
 
 The durable path is tested by killing a real writer process: `tools/crash/kill9_loop.sh` stops
 `graphstore_crash` with `kill -9` at seeded random moments and then verifies that every
@@ -131,7 +134,8 @@ with the machine, the commands and the raw output, are in
 - after a durable removal the order of a user's friends may differ
 - emptied friend pages are not reused across the file: new friendships go only to the last
   non-empty friend page or after it, and removals do not shrink the file
-- the durable store adds users and adds or removes friendships; it cannot edit or delete a user
+- the durable store adds users and adds or removes friendships; it has no per-user edit or
+  delete, though `replaceWith` replaces the whole store
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
 
 ## More

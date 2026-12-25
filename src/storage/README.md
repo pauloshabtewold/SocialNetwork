@@ -66,6 +66,9 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   pages are not rewritten.
 - The store keeps format version 1: after a checkpoint `loadUsers` reads a durable store.
 - One process per store, enforced by `flock` on `<path>.lock`. The lock file is never renamed.
+- Sidecar files are `<path>.lock`, `<path>.wal` and the temporary `<path>.tmp` and
+  `<path>.wal.tmp`. `saveUsers` refuses with `InvalidArgument` when `<path>.wal` exists, and
+  `loadUsers` returns `NeedsRecovery` when the `.wal` is longer than its header.
 - Crash points (`DurableOptions::crashPoint`) stop each protocol at a named step, so tests can
   reach every step.
 - CRC32, the IEEE variant, with an own lookup table: third-party code is not allowed.
@@ -95,7 +98,8 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - A hard link at the store path is not detected. A save renames a new file into place, so the
   other link keeps the old bytes. Durable writes change the data file in place, which the link
   shares until a snapshot replaces it.
-- No record update. `DurableStore` removes friendships only; users cannot be changed or removed.
+- No record update. `DurableStore` removes friendships only; there is no per-user edit or delete,
+  though `replaceAll` replaces the whole store.
 - Emptied friendship pages are not given back: single removals never shrink the file.
 - Some code has no test:
   - `file_util.cpp`: the `EINTR` retry, the short-transfer continuation, the zero-byte `pwrite`

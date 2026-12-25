@@ -16,7 +16,7 @@ namespace graphstore {
 // mutation goes to the store first and is applied to the in-memory Network
 // only after the store returned Ok, so Ok means the change survives a crash
 // and an error leaves the Network unchanged. Methods take user ids, not
-// names: Network::addConnection matches names by first hit. Posts are not
+// names: Network::addConnection matches names by last hit. Posts are not
 // stored.
 //
 // Not copyable or movable; held by std::unique_ptr.

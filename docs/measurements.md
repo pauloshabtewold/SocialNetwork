@@ -7,8 +7,10 @@ the scripts' stdout unedited.
 
 ## Machine and build
 
-From the raw files (`uname -srm`, `sysctl -n hw.model machdep.cpu.brand_string hw.memsize`,
-`sw_vers -productVersion` and the harness info lines):
+The machine line comes only from `docs/measurements/m3-recovery-time.txt` (`uname -srm`,
+`sysctl -n hw.model machdep.cpu.brand_string hw.memsize` and `sw_vers -productVersion`).
+`docs/measurements/m3-kill9-loop.txt` records only the arguments and build info; that run was on
+the same machine in the same session. The build line comes from the harness info lines in both:
 
 - Darwin 23.2.0 arm64, model Mac14,7, Apple M2, hw.memsize 8589934592 bytes, macOS 14.2.1
 - compiler Apple LLVM 15.0.0 (clang-1500.3.9.4), build type Release, no sanitizers, NDEBUG set
@@ -35,7 +37,8 @@ Method: in each repeat the harness writer makes 4096 confirmed changes, holds, a
 index build and `Network` load) in microseconds. The script sets `--checkpoint-records` one above
 the change count, so no checkpoint runs and the log reaches 4096 records, the longest log a default
 store (`checkpointRecords` 4096) replays. The times hold for this harness's op mix: replay cost also
-depends on the page images per record, and these runs applied 8844 to 8912 images each.
+grows with the store size and depends on the page images per record, and these runs applied 8844
+to 8912 images each.
 
 Every repeat verified all 4096 confirmed changes, replayed `wal_records=4096` and repaired no
 pages. `recovery_us` per repeat:
@@ -62,7 +65,9 @@ Raw output: `docs/measurements/m3-kill9-loop.txt`.
 
 Method: 100 rounds with seed 20261225 and `checkpointRecords` 64. Each round kills the writer
 with `kill -9` at a seeded random moment, reopens the store and checks that every confirmed
-change is present. The change in flight at the kill may be present or absent.
+change is present. The change in flight at the kill may be present or absent. All rounds share
+one store, which grows, so `confirmed` is cumulative. Verify compares exact state and also fails
+on unconfirmed changes.
 
 Every round verified. The SUMMARY line:
 
