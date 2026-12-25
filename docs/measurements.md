@@ -52,7 +52,7 @@ record pages of that scan and the index pool holding the index pages open read; 
 empty. The OS file cache is warm from the load, since dropping it needs root, so a pool read need
 not reach the drive. Each lookup line gives the pool disk reads of its run (`data_reads`,
 `index_reads`) beside the times. The median is the lower middle value and p99 the value at index
-ceil(0.99*n)-1 of the sorted times. Times are nanoseconds per lookup.
+ceil(99n/100)-1 of the sorted times. Times are nanoseconds per lookup.
 
 | kind      | path  | min_ns   | median_ns | p99_ns   | max_ns    | data_reads | index_reads |
 | --------- | ----- | -------- | --------- | -------- | --------- | ---------- | ----------- |
