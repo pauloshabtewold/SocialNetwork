@@ -571,6 +571,11 @@ Status DurableStore::relocateFirstFriendPage(PendingOp& op, ConstPageSpan first)
         if (!friendship.ok()) {
             return friendship.status();
         }
+        if (friendship.value().size() != kFriendRecordBytes) {
+            return Status(StatusCode::Corruption, path_ + ": page " + std::to_string(movedId) +
+                                                      ": malformed friendship record in slot " +
+                                                      std::to_string(slot));
+        }
         const FriendRecordLocation key = decodeFriendRecord(friendship.value(), {movedId, slot});
         friendIndex_[FriendKey{key.userId, key.friendId}] = key.at;
     }
