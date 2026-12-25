@@ -66,6 +66,8 @@ std::size_t valueWidth(TreeKind kind);
 std::size_t leafCapacity(TreeKind kind);
 // post: separators that fit one internal node: 253 for Users, 168 for Friends
 std::size_t internalCapacity(TreeKind kind);
+// post: the height BTree::bulkBuild gives a tree of keys entries, 1 for none
+std::uint16_t bulkBuildHeight(TreeKind kind, std::size_t keys);
 
 // Where a tree lives: its root page, its number of levels (1 for a lone
 // leaf) and the number of keys it holds.

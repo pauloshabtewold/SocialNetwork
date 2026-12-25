@@ -681,6 +681,18 @@ std::size_t internalCapacity(TreeKind kind) {
     return (kPageSize - kNodeEntriesOffset) / (keyWidth(kind) + 8);
 }
 
+std::uint16_t bulkBuildHeight(TreeKind kind, std::size_t keys) {
+    const std::size_t perLeaf = leafCapacity(kind);
+    const std::size_t perNode = internalCapacity(kind) + 1;
+    std::size_t nodes = std::max<std::size_t>(1, (keys + perLeaf - 1) / perLeaf);
+    std::uint16_t height = 1;
+    while (nodes > 1) {
+        nodes = (nodes + perNode - 1) / perNode;
+        ++height;
+    }
+    return height;
+}
+
 std::string nodeName(PageId id) {
     if (isIndexPageId(id)) {
         return "index page " + std::to_string(indexPageNumber(id)) + " (page id " +

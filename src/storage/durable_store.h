@@ -164,8 +164,9 @@ public:
     // post: the store holds exactly rows, written as a fresh snapshot after a
     //       checkpoint and swapped in by rename; InvalidArgument when the ids
     //       are not 0..n-1, a friend id is unknown, a user lists itself or a
-    //       friend twice, RecordTooLarge for a long name, both before anything
-    //       is written
+    //       friend twice, InvalidArgument naming <path>.idx when the index of
+    //       rows would be taller than indexMaxHeight, RecordTooLarge for a long
+    //       name, all before anything is written
     Status replaceAll(const std::vector<UserRow>& rows);
 
     // post: every dirty page is in the synced data file or the synced index
@@ -244,7 +245,6 @@ private:
     Result<bool> loadOrRebuildIndex(const StoreContents& contents);
     Status rebuildIndexFile(const StoreContents& contents, Lsn dataMetaLsn);
     Status loadIndexMeta();
-    Result<Lsn> dataMetaLsn();
 
     Status refuseWrite() const;
     Status validateUserRow(const UserRow& row) const;
@@ -290,13 +290,6 @@ private:
     // post: visit is called for each friendship record in file order until
     //       it returns false
     Status scanFriendRecords(const std::function<bool(std::uint64_t, std::uint64_t)>& visit);
-    Status verifyIndexAgainst(const StoreContents& contents);
-    Status verifyUsersIndex(NodeAccess& reader, const StoreContents& contents);
-    Status verifyFriendsIndex(NodeAccess& reader, const StoreContents& contents);
-    // post: ok when index page 0 equals the committed meta and its counts,
-    //       bound LSN and digest match the data file
-    Status verifyIndexMeta(const StoreContents& contents);
-    Status indexDiffers(const std::string& what) const;
     Status checkIndexHeights() const;
     // post: cause with "<path>.idx: " in front unless its message already
     //       names a file of this store; tree errors name only the page

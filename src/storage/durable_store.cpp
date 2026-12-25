@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
+#include "storage/index_verify.h"
 #include "storage/slotted_page.h"
 
 // Open, recovery, the log-first mutation protocol, checkpoints and the
@@ -41,21 +42,18 @@ CrashPoint snapshotCrashPoint(SnapshotStep step) {
     return CrashPoint::None;
 }
 
-std::string pairText(std::uint64_t userId, std::uint64_t friendId) {
-    return std::to_string(userId) + "-" + std::to_string(friendId);
-}
-
-// post: true when the record has the user record shape decodeUserRecord
-//       accepts; a scan decodes only the record it looks for and the
-//       malformed ones, so it reports the same errors without building every
-//       name
-bool userRecordShapeOk(std::span<const std::byte> record) {
-    return record.size() >= kUserRecordFixedBytes &&
-           getU32(record, 24) == record.size() - kUserRecordFixedBytes;
-}
-
-Status recordReadError(const std::string& path, PageId page, const Status& cause) {
-    return Status(cause.code(), path + ": page " + std::to_string(page) + ": " + cause.message());
+// post: InvalidArgument naming indexPath when the bulk-built tree of kind
+//       over keys entries is taller than maxHeight
+Status checkBulkHeight(const std::string& indexPath, std::uint16_t maxHeight, TreeKind kind,
+                       std::uint64_t keys) {
+    const std::uint16_t height = bulkBuildHeight(kind, keys);
+    if (height <= maxHeight) {
+        return Status::okStatus();
+    }
+    return Status(StatusCode::InvalidArgument,
+                  indexPath + ": the " + treeName(kind) + " index of " + std::to_string(keys) +
+                      " records needs height " + std::to_string(height) +
+                      ", above indexMaxHeight " + std::to_string(maxHeight));
 }
 
 }  // namespace
@@ -374,7 +372,7 @@ Result<bool> DurableStore::openPoolAndIndex(bool withIndex) {
 // damaged index page or meta is an error: rebuilding over it would hide disk
 // damage the data path reports as Corruption.
 Result<bool> DurableStore::loadOrRebuildIndex(const StoreContents& contents) {
-    Result<Lsn> dataLsn = dataMetaLsn();
+    Result<Lsn> dataLsn = dataMetaLsn(*pool_);
     if (!dataLsn.ok()) {
         return dataLsn.status();
     }
@@ -442,16 +440,6 @@ Status DurableStore::loadIndexMeta() {
     return Status::okStatus();
 }
 
-// post: the LSN of data page 0, which every mutation rewrites, so it is the
-//       LSN of the last mutation the data file holds
-Result<Lsn> DurableStore::dataMetaLsn() {
-    Result<PageGuard> page = pool_->fetchPage(0);
-    if (!page.ok()) {
-        return page.status();
-    }
-    return pageLsn(page.value().constData());
-}
-
 Status DurableStore::checkIndexHeights() const {
     for (const auto& [kind, root] : {std::pair{TreeKind::Users, indexMeta_.users},
                                      std::pair{TreeKind::Friends, indexMeta_.friends}}) {
@@ -466,10 +454,7 @@ Status DurableStore::checkIndexHeights() const {
 }
 
 Status DurableStore::indexError(const Status& cause) const {
-    if (cause.ok() || cause.message().starts_with(path_)) {
-        return cause;
-    }
-    return Status(cause.code(), indexPath_ + ": " + cause.message());
+    return indexFileError(path_, indexPath_, cause);
 }
 
 Status DurableStore::buildIndex(const StoreContents& contents) {
@@ -555,6 +540,7 @@ Status DurableStore::validateRows(const std::vector<UserRow>& rows) const {
     if (!sizes.ok()) {
         return sizes;
     }
+    std::uint64_t friendships = 0;
     for (const UserRow& row : rows) {
         std::unordered_set<std::uint64_t> seen;
         const std::string user = path_ + ": user " + std::to_string(row.id);
@@ -571,8 +557,13 @@ Status DurableStore::validateRows(const std::vector<UserRow>& rows) const {
                               user + " lists friend " + std::to_string(friendId) + " twice");
             }
         }
+        friendships += row.friends.size();
     }
-    return Status::okStatus();
+    const Status users =
+        checkBulkHeight(indexPath_, options_.indexMaxHeight, TreeKind::Users, rows.size());
+    return users.ok() ? checkBulkHeight(indexPath_, options_.indexMaxHeight, TreeKind::Friends,
+                                        friendships)
+                      : users;
 }
 
 Status DurableStore::checkUser(std::uint64_t id) const {
@@ -1175,180 +1166,6 @@ Result<std::vector<UserRow>> DurableStore::readAll() {
     return std::move(contents.value().rows);
 }
 
-Result<std::optional<UserRow>> DurableStore::findUser(std::uint64_t id, LookupPath path) {
-    const Status refused = refuseWrite();
-    if (!refused.ok()) {
-        return refused;
-    }
-    return path == LookupPath::Index ? findUserByIndex(id) : findUserByScan(id);
-}
-
-Result<std::vector<std::uint64_t>> DurableStore::friendsOf(std::uint64_t id, LookupPath path) {
-    const Status refused = refuseWrite();
-    if (!refused.ok()) {
-        return refused;
-    }
-    return path == LookupPath::Index ? friendsOfByIndex(id) : friendsOfByScan(id);
-}
-
-Result<bool> DurableStore::isFriend(std::uint64_t userId, std::uint64_t friendId,
-                                    LookupPath path) {
-    const Status refused = refuseWrite();
-    if (!refused.ok()) {
-        return refused;
-    }
-    return path == LookupPath::Index ? isFriendByIndex(userId, friendId)
-                                     : isFriendByScan(userId, friendId);
-}
-
-Result<std::optional<UserRow>> DurableStore::findUserByIndex(std::uint64_t id) {
-    PoolNodeReader reader(*indexPool_);
-    Result<std::optional<IndexValue>> found =
-        BTree(TreeKind::Users, options_.indexMaxHeight).find(reader, indexMeta_.users, {id, 0});
-    if (!found.ok()) {
-        return indexError(found.status());
-    }
-    if (!found.value()) {
-        return std::optional<UserRow>{};
-    }
-    const RecordLocation at = decodeLocation(*found.value());
-    const std::string points = indexPath_ + ": user " + std::to_string(id) + " points at page " +
-                               std::to_string(at.page) + " slot " + std::to_string(at.slot);
-    if (at.page == 0 || at.page >= disk_->pageCount()) {
-        return Status(StatusCode::Corruption, points + ", past the user pages of " + path_);
-    }
-    Result<PageGuard> page = pool_->fetchPage(at.page);
-    if (!page.ok()) {
-        return page.status();
-    }
-    if (pageType(page.value().constData()) != PageType::UserRecords) {
-        return Status(StatusCode::Corruption, points + ", which is not a user records page");
-    }
-    const SlottedPage view(page.value().data());
-    Result<std::span<const std::byte>> record = view.read(at.slot);
-    if (!record.ok()) {
-        return recordReadError(path_, at.page, record.status());
-    }
-    Result<UserRow> row = decodeUserRecord(record.value(), path_, at.page, at.slot);
-    if (!row.ok()) {
-        return row.status();
-    }
-    if (row.value().id != id) {
-        return Status(StatusCode::Corruption,
-                      points + ", which holds user " + std::to_string(row.value().id));
-    }
-    return std::optional<UserRow>(std::move(row).value());
-}
-
-// The friends of one user are one key range of the friendships tree, in
-// ascending friend id order.
-Result<std::vector<std::uint64_t>> DurableStore::friendsOfByIndex(std::uint64_t id) {
-    std::vector<std::uint64_t> friends;
-    PoolNodeReader reader(*indexPool_);
-    const Status scanned = BTree(TreeKind::Friends, options_.indexMaxHeight)
-                               .scanFrom(reader, indexMeta_.friends, {id, 0},
-                                         [&](IndexKey key, std::span<const std::byte>) {
-                                             if (key.hi != id) {
-                                                 return false;
-                                             }
-                                             friends.push_back(key.lo);
-                                             return true;
-                                         });
-    if (!scanned.ok()) {
-        return indexError(scanned);
-    }
-    return friends;
-}
-
-Result<bool> DurableStore::isFriendByIndex(std::uint64_t userId, std::uint64_t friendId) {
-    PoolNodeReader reader(*indexPool_);
-    Result<std::optional<IndexValue>> found =
-        BTree(TreeKind::Friends, options_.indexMaxHeight)
-            .find(reader, indexMeta_.friends, {userId, friendId});
-    if (!found.ok()) {
-        return indexError(found.status());
-    }
-    return found.value().has_value();
-}
-
-Result<std::optional<UserRow>> DurableStore::findUserByScan(std::uint64_t id) {
-    for (PageId pageId : userPages_) {
-        Result<PageGuard> page = pool_->fetchPage(pageId);
-        if (!page.ok()) {
-            return page.status();
-        }
-        const SlottedPage view(page.value().data());
-        for (std::uint16_t slot = 0; slot < view.slotCount(); ++slot) {
-            Result<std::span<const std::byte>> record = view.read(slot);
-            if (!record.ok()) {
-                return recordReadError(path_, pageId, record.status());
-            }
-            if (userRecordShapeOk(record.value()) && getU64(record.value(), 0) != id) {
-                continue;
-            }
-            Result<UserRow> row = decodeUserRecord(record.value(), path_, pageId, slot);
-            if (!row.ok()) {
-                return row.status();
-            }
-            return std::optional<UserRow>(std::move(row).value());
-        }
-    }
-    return std::optional<UserRow>{};
-}
-
-Status DurableStore::scanFriendRecords(
-    const std::function<bool(std::uint64_t, std::uint64_t)>& visit) {
-    for (const FriendPage& friendPage : friendPages_) {
-        Result<PageGuard> page = pool_->fetchPage(friendPage.id);
-        if (!page.ok()) {
-            return page.status();
-        }
-        const SlottedPage view(page.value().data());
-        for (std::uint16_t slot = 0; slot < view.slotCount(); ++slot) {
-            Result<std::span<const std::byte>> record = view.read(slot);
-            if (!record.ok()) {
-                return recordReadError(path_, friendPage.id, record.status());
-            }
-            if (record.value().size() != kFriendRecordBytes) {
-                return Status(StatusCode::Corruption,
-                              path_ + ": page " + std::to_string(friendPage.id) +
-                                  ": malformed friendship record in slot " + std::to_string(slot));
-            }
-            if (!visit(getU64(record.value(), 0), getU64(record.value(), 8))) {
-                return Status::okStatus();
-            }
-        }
-    }
-    return Status::okStatus();
-}
-
-Result<std::vector<std::uint64_t>> DurableStore::friendsOfByScan(std::uint64_t id) {
-    std::vector<std::uint64_t> friends;
-    const Status scanned = scanFriendRecords([&](std::uint64_t userId, std::uint64_t friendId) {
-        if (userId == id) {
-            friends.push_back(friendId);
-        }
-        return true;
-    });
-    if (!scanned.ok()) {
-        return scanned;
-    }
-    std::ranges::sort(friends);
-    return friends;
-}
-
-Result<bool> DurableStore::isFriendByScan(std::uint64_t userId, std::uint64_t friendId) {
-    bool found = false;
-    const Status scanned = scanFriendRecords([&](std::uint64_t user, std::uint64_t other) {
-        found = user == userId && other == friendId;
-        return !found;
-    });
-    if (!scanned.ok()) {
-        return scanned;
-    }
-    return found;
-}
-
 Status DurableStore::verifyIndex() {
     const Status refused = refuseWrite();
     if (!refused.ok()) {
@@ -1358,139 +1175,9 @@ Status DurableStore::verifyIndex() {
     if (!contents.ok()) {
         return contents.status();
     }
-    return verifyIndexAgainst(contents.value());
-}
-
-// Keys are compared before the tree structure, so a key missing from a leaf
-// is named even though it also breaks the tree's entry total.
-Status DurableStore::verifyIndexAgainst(const StoreContents& contents) {
-    PoolNodeReader reader(*indexPool_);
-    Status status = verifyUsersIndex(reader, contents);
-    if (status.ok()) {
-        status = verifyFriendsIndex(reader, contents);
-    }
-    if (!status.ok()) {
-        return status;
-    }
-    status = BTree(TreeKind::Users, options_.indexMaxHeight).verify(reader, indexMeta_.users);
-    if (status.ok()) {
-        status =
-            BTree(TreeKind::Friends, options_.indexMaxHeight).verify(reader, indexMeta_.friends);
-    }
-    if (!status.ok()) {
-        return indexError(status);
-    }
-    return verifyIndexMeta(contents);
-}
-
-Status DurableStore::indexDiffers(const std::string& what) const {
-    return Status(StatusCode::Corruption, indexPath_ + ": " + what);
-}
-
-Status DurableStore::verifyUsersIndex(NodeAccess& reader, const StoreContents& contents) {
-    std::string difference;
-    std::size_t next = 0;
-    auto missing = [&](std::size_t i) {
-        return "user " + std::to_string(contents.rows[i].id) + " is missing from the users index";
-    };
-    const Status status = BTree(TreeKind::Users, options_.indexMaxHeight).scanFrom(
-        reader, indexMeta_.users, {0, 0}, [&](IndexKey key, std::span<const std::byte> value) {
-            const RecordLocation at = decodeLocation(value);
-            if (next >= contents.rows.size() || key.hi < contents.rows[next].id) {
-                difference = "the users index holds user " + std::to_string(key.hi) +
-                             ", which no record holds";
-            } else if (key.hi > contents.rows[next].id) {
-                difference = missing(next);
-            } else if (at != contents.userLocations[next]) {
-                const RecordLocation real = contents.userLocations[next];
-                difference = "user " + std::to_string(key.hi) + " points at page " +
-                             std::to_string(at.page) + " slot " + std::to_string(at.slot) +
-                             ", but its record is at page " + std::to_string(real.page) +
-                             " slot " + std::to_string(real.slot);
-            }
-            ++next;
-            return difference.empty();
-        });
-    if (!status.ok()) {
-        return indexError(status);
-    }
-    if (difference.empty() && next < contents.rows.size()) {
-        difference = missing(next);
-    }
-    return difference.empty() ? Status::okStatus() : indexDiffers(difference);
-}
-
-Status DurableStore::verifyFriendsIndex(NodeAccess& reader, const StoreContents& contents) {
-    std::vector<IndexKey> expected;
-    expected.reserve(contents.friendLocations.size());
-    for (const FriendRecordLocation& location : contents.friendLocations) {
-        expected.push_back({location.userId, location.friendId});
-    }
-    std::ranges::sort(expected);
-    auto missing = [&](std::size_t i) {
-        return "friendship " + pairText(expected[i].hi, expected[i].lo) +
-               " is missing from the friendships index";
-    };
-    std::string difference;
-    std::size_t next = 0;
-    const Status status = BTree(TreeKind::Friends, options_.indexMaxHeight).scanFrom(
-        reader, indexMeta_.friends, {0, 0}, [&](IndexKey key, std::span<const std::byte>) {
-            if (next >= expected.size() || key < expected[next]) {
-                difference = "the friendships index holds friendship " +
-                             pairText(key.hi, key.lo) + ", which no record holds";
-            } else if (expected[next] < key) {
-                difference = missing(next);
-            }
-            ++next;
-            return difference.empty();
-        });
-    if (!status.ok()) {
-        return indexError(status);
-    }
-    if (difference.empty() && next < expected.size()) {
-        difference = missing(next);
-    }
-    return difference.empty() ? Status::okStatus() : indexDiffers(difference);
-}
-
-// The meta page on file is what the next open trusts, so it must hold what
-// the last mutation committed and match the records.
-Status DurableStore::verifyIndexMeta(const StoreContents& contents) {
-    Result<PageGuard> metaPage = indexPool_->fetchPage(indexPageId(0));
-    if (!metaPage.ok()) {
-        return metaPage.status();
-    }
-    Result<IndexMeta> stored = decodeIndexMeta(metaPage.value().constData(), indexPath_);
-    if (!stored.ok()) {
-        return stored.status();
-    }
-    if (stored.value() != indexMeta_) {
-        return indexDiffers("the meta page differs from the last committed mutation");
-    }
-    if (indexMeta_.userCount != contents.rows.size() ||
-        indexMeta_.friendCount != contents.friendLocations.size()) {
-        return indexDiffers("the meta page records " + std::to_string(indexMeta_.userCount) +
-                            " users and " + std::to_string(indexMeta_.friendCount) +
-                            " friendship records but the store holds " +
-                            std::to_string(contents.rows.size()) + " and " +
-                            std::to_string(contents.friendLocations.size()));
-    }
-    Result<Lsn> dataLsn = dataMetaLsn();
-    if (!dataLsn.ok()) {
-        return dataLsn.status();
-    }
-    if (indexMeta_.boundDataLsn != dataLsn.value()) {
-        return indexDiffers("the meta page is bound to LSN " +
-                            std::to_string(indexMeta_.boundDataLsn) +
-                            " but data page 0 carries LSN " + std::to_string(dataLsn.value()));
-    }
-    const std::uint64_t digest = recordDigest(contents);
-    if (indexMeta_.recordDigest != digest) {
-        return indexDiffers("the meta page records digest " +
-                            std::to_string(indexMeta_.recordDigest) + " but the records give " +
-                            std::to_string(digest));
-    }
-    return Status::okStatus();
+    const IndexCheck check{*pool_, *indexPool_, indexMeta_, options_.indexMaxHeight, path_,
+                           indexPath_};
+    return verifyIndexAgainst(check, contents.value());
 }
 
 DurableStore::PoolStats DurableStore::poolStats() const {
