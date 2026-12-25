@@ -34,3 +34,16 @@ if("undefined" IN_LIST GRAPHSTORE_SANITIZE)
     ENVIRONMENT "${GRAPHSTORE_CANARY_ENV}"
   )
 endif()
+
+# M-002-S9-yrcj: the suite passing under ASAN_OPTIONS=detect_leaks=1 proves
+# zero leaks only while LeakSanitizer is live; lsan_canary leaks one block and
+# must exit non-zero with a leak report. LeakSanitizer does not run on macOS,
+# so the canary is registered only off Apple.
+if("address" IN_LIST GRAPHSTORE_SANITIZE AND NOT APPLE)
+  add_executable(lsan_canary lsan_canary.cpp)
+  add_test(NAME M_002_S9_yrcj_lsan_canary COMMAND lsan_canary)
+  set_tests_properties(M_002_S9_yrcj_lsan_canary PROPERTIES
+    WILL_FAIL TRUE
+    ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0"
+  )
+endif()
