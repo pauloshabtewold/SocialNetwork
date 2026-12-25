@@ -49,8 +49,8 @@ page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page 
 - Some code has no test. A source coverage run of `graphstore_storage_tests` and the test sources
   show these gaps:
   - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
-    page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, the `F_FULLFSYNC`
-    fallback and move assignment.
+    page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, and the `F_FULLFSYNC`
+    fallback.
   - `buffer_pool.cpp`: `flushPage`, `newPage` when no frame can be claimed, a `PageGuard`
     move-assigned to itself, and `isDirty` on a page that is not resident.
   - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
