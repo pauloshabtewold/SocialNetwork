@@ -50,8 +50,9 @@ inline constexpr std::size_t kMaxDataImages = 8;
 inline constexpr std::size_t kMaxIndexImages = 16;
 inline constexpr std::size_t kWalMaxImages = kMaxDataImages + kMaxIndexImages;
 inline constexpr std::string_view kWalMagic = "GRAPHWAL";
-// An image id carrying kIndexPageFlag names a page of the index file; a
-// milestone-3 log never holds one, so the version did not change for it.
+// An image id carrying kIndexPageFlag names a page of the index file.
+// Version 1 covers flagged ids: they reuse the u64 image id field, and a log
+// with no flagged id replays as a data-only log.
 inline constexpr std::uint32_t kWalFormatVersion = 1;
 
 // post: storePath + ".wal", the log that belongs to the store at storePath

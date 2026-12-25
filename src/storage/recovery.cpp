@@ -5,6 +5,8 @@
 #include <span>
 #include <string>
 
+#include "storage/btree.h"
+
 // The per-image redo rule of recovery.h.
 
 namespace graphstore::storage {
@@ -28,8 +30,8 @@ Status applyImage(DiskManager& disk, Lsn lsn, const PageImage& image, PageBuffer
     const PageId end = disk.firstId() + pageCount;
     if (image.id > end) {
         return Status(StatusCode::Corruption,
-                      disk.path() + ": log record " + std::to_string(lsn) + " names page " +
-                          std::to_string(image.id) + " past the end of the file (" +
+                      disk.path() + ": log record " + std::to_string(lsn) + " names " +
+                          nodeName(image.id) + " past the end of the file (" +
                           std::to_string(pageCount) + " pages)");
     }
     bool repair = false;
