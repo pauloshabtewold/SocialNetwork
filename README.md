@@ -168,7 +168,8 @@ in [docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
   delete, though `replaceWith` replaces the whole store
 - index leaves are never merged: a leaf emptied by removals stays in `<store>.idx`
 - the index has a height cap, `kMaxIndexHeight`: an insert that could push a tree past it is
-  refused before anything is written
+  refused before anything is written, as is a `replaceWith` whose index would be taller than the
+  cap
 - opening a store still reads every record, and writes still use an in-memory map of friendship
   record locations
 - an index is matched to its records by the log position, the record counts and a sum of hashes of

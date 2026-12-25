@@ -1,8 +1,9 @@
 # GraphStore study guide, part 4: B+ tree index
 
 This guide covers milestone 4: the B+ tree in `src/storage/btree.h`, the index file in
-`src/storage/index_file.h`, the changes to `DurableStore` and the lookup program in
-`tools/lookup`. Each part says how the code works, why it was built that way, what else was
+`src/storage/index_file.h`, the changes to `DurableStore` (lookups in
+`src/storage/durable_store_lookup.cpp`, the index check in `src/storage/index_verify.h`) and the
+lookup program in `tools/lookup`. Each part says how the code works, why it was built that way, what else was
 considered, likely interview questions with answers, and exercises to code yourself. Read
 [part 3](03-wal-recovery.md) first, and run the quickstart in the README so a configured `build`
 directory exists. Tests you write go in files of your own under `tests/storage`. Measured lookup
@@ -105,6 +106,8 @@ One log record holds at most `kMaxDataImages` = 8 data pages and `kMaxIndexImage
 pages. With `kMaxIndexHeight` = 4, one insert changes at most 7 index pages, so the two inserts of
 a new friendship plus the index meta page need at most 15. `DurableStore` refuses `addUser` or
 `addFriendship` before touching a page when a tree is at the cap and its root has too little room.
+`replaceAll` bulk builds instead of inserting, so it works out the height the build would have
+(`bulkBuildHeight`) and returns `InvalidArgument` before any write when that is above the cap.
 
 ### Why this way
 

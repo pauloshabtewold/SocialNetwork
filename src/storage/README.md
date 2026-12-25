@@ -12,6 +12,9 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - `btree`: `BTree`, a B+ tree of index pages that reaches them only through `NodeAccess`.
 - `index_file`: the index meta page, the record digest and the build of `<path>.idx`.
 - `durable_store`: `DurableStore`, which changes a store one logged operation at a time.
+  Its lookups are in `durable_store_lookup.cpp`.
+- `index_verify`: the check of `<path>.idx` against the records, behind
+  `DurableStore::verifyIndex`.
 
 `src/db` (`graphstore_db`) adapts `Network` to `UserStore` and `DurableStore` through
 `Network`'s public API, so `src/graph` has no storage dependency.
@@ -70,6 +73,8 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   users leaves half empty.
 - Deletes never merge, borrow or free nodes.
 - `kMaxIndexHeight` bounds the levels of a tree and with them the index pages one record holds.
+  `replaceAll` works out the height a bulk build of its rows would have and refuses before any
+  write, not after the snapshot has replaced the data file.
 - A missing index, or one bound to other records, is rebuilt at open. A damaged one is an error,
   because rebuilding over it would hide disk damage.
 - The WAL format version did not change: a flagged page id is a new use of the existing id field.
