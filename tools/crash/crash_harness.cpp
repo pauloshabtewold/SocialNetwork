@@ -253,8 +253,9 @@ std::optional<std::uint64_t> nextSeq(const std::string& text, std::string& probl
     std::string tag;
     std::uint64_t seq = 0;
     last >> tag >> seq;
-    if (tag == "A") {
-        problem = "unresolved attempt " + std::to_string(seq);
+    // An E line leaves its attempt pending just as a bare A line does.
+    if (tag == "A" || tag == "E") {
+        problem = "unresolved attempt " + std::to_string(seq) + "; run verify first";
         return std::nullopt;
     }
     return seq + 1;

@@ -12,15 +12,27 @@
 set -u
 
 me=kill9_loop.sh
-if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
+usage() {
   echo "usage: $me <harness> <workdir> <rounds> [seed] [checkpoint-records]" >&2
   exit 2
+}
+# Decimal digits with no leading zero, so shell arithmetic never reads octal.
+whole() {
+  case $1 in
+    '' | *[!0-9]* | 0?*) return 1 ;;
+  esac
+}
+if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
+  usage
 fi
 harness=$1
 workdir=$2
 rounds=$3
 seed=${4:-1}
 checkpoint=${5:-4096}
+whole "$rounds" && [ "$rounds" != 0 ] || usage
+whole "$seed" || usage
+whole "$checkpoint" && [ "$checkpoint" != 0 ] || usage
 echo "args $*"
 
 # The script never deletes anything, so a workdir holding files is refused
