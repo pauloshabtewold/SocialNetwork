@@ -42,7 +42,7 @@ Raw output: `docs/measurements/m4-lookup-time.txt`.
 The store held 100000 users and 500000 friendships, stored as 1000000 directed friendship
 records (`friend_records=1000000`), on 5967 data pages and 4429 index pages. One `replaceAll`
 loaded it. The `load` line, printed on its own line after the `loaded` line, gives
-`load_us=809860` for the load and `open_us=294301` for the reopen.
+`load_us=637044` for the load and `open_us=267748` for the reopen.
 
 Method: `graphstore_lookup` draws one id sample with seed 20261225 and times 1000 lookups of each
 kind (`findUser`, `friendsOf`, `isFriend`) through each path: `index` descends the B+ tree,
@@ -56,20 +56,20 @@ ceil(99n/100)-1 of the sorted times. Times are nanoseconds per lookup.
 
 | kind      | path  | min_ns   | median_ns | p99_ns   | max_ns    | data_reads | index_reads |
 | --------- | ----- | -------- | --------- | -------- | --------- | ---------- | ----------- |
-| findUser  | index | 750      | 20792     | 25000    | 186209    | 938        | 859         |
-| findUser  | scan  | 7458     | 5403834   | 11095000 | 13075167  | 507758     | 0           |
-| friendsOf | index | 875      | 116875    | 398250   | 1040584   | 0          | 1208        |
-| friendsOf | scan  | 57156584 | 57415375  | 66569667 | 191067708 | 4927000    | 0           |
-| isFriend  | index | 583      | 116250    | 484833   | 1019875   | 0          | 1164        |
-| isFriend  | scan  | 57625    | 57219708  | 64905834 | 71077834  | 3616399    | 0           |
+| findUser  | index | 750      | 20917     | 29458    | 61875     | 938        | 859         |
+| findUser  | scan  | 7458     | 5416542   | 11205500 | 12297792  | 507758     | 0           |
+| friendsOf | index | 833      | 98041     | 339584   | 1450125   | 0          | 1208        |
+| friendsOf | scan  | 57599459 | 61301542  | 72629708 | 195351208 | 4927000    | 0           |
+| isFriend  | index | 583      | 99041     | 334083   | 812167    | 0          | 1164        |
+| isFriend  | scan  | 63500    | 57670208  | 69822292 | 138241292 | 3616399    | 0           |
 
 Total time of the 1000 lookups, in nanoseconds (`total_ns`):
 
 | kind      | index    | scan        |
 | --------- | -------- | ----------- |
-| findUser  | 19285614 | 5502474136  |
-| friendsOf | 93840928 | 58120424400 |
-| isFriend  | 93612913 | 42619863874 |
+| findUser  | 19481456 | 5525046366  |
+| friendsOf | 86817366 | 61713083377 |
+| isFriend  | 86840615 | 44180557419 |
 
 Both paths gave the same answers for every kind: the answer hashes match on each pair of lines
 and the three `agree` lines read `equal=1`.
@@ -90,11 +90,11 @@ with the recovered records key by key (`verifyIndex`). Every round verified and 
 round needed an index rebuild. The SUMMARY line:
 
 ```
-SUMMARY rounds=100 confirmed=7248 inflight_rounds=97 applied=87 absent=10 recovery_us_min=2380 recovery_us_median=32955 recovery_us_max=55481
+SUMMARY rounds=100 confirmed=7040 inflight_rounds=99 applied=82 absent=17 recovery_us_min=1974 recovery_us_median=32561 recovery_us_max=83617
 ```
 
-In 97 of the 100 rounds a change was in flight at the kill; recovery found it applied in 87 and
-absent in 10.
+In 99 of the 100 rounds a change was in flight at the kill; recovery found it applied in 82 and
+absent in 17.
 
 ## Recovery time, milestone 4
 
@@ -114,13 +114,13 @@ index_rebuilt=0`. `recovery_us` per repeat:
 
 | repeat | images_applied | recovery_us |
 | ------ | -------------- | ----------- |
-| 1      | 8882           | 1192210     |
-| 2      | 8898           | 1178141     |
-| 3      | 8892           | 1188058     |
-| 4      | 8844           | 1186202     |
-| 5      | 8912           | 1200753     |
+| 1      | 8882           | 1191559     |
+| 2      | 8898           | 1202895     |
+| 3      | 8892           | 1185005     |
+| 4      | 8844           | 1204827     |
+| 5      | 8912           | 1203765     |
 
-Min 1178141, median 1188058, max 1200753 microseconds.
+Min 1185005, median 1202895, max 1204827 microseconds.
 
 ## Machine and build, milestone 3
 
