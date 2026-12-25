@@ -70,3 +70,5 @@ add_test(NAME M_002_S6_yrcj_m001m003TestFilesUnchanged
 
 add_subdirectory(tools)
 add_subdirectory(sanitizer)
+add_subdirectory(storage)
+add_subdirectory(docs)
