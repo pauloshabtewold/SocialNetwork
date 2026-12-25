@@ -2,6 +2,9 @@
 # Measures recovery time after a crash: per repeat the crash harness writer
 # makes <ops> confirmed changes with no checkpoint, holds, is killed with
 # kill -9, and verify times the reopen (replay plus log reset) in microseconds.
+# With ops 4096 and --checkpoint-records 4097 no checkpoint runs, so the log
+# reaches 4096 records, the most a default store (checkpointRecords 4096)
+# holds before a checkpoint; the time is the worst case for default options.
 #
 # Usage: sh tools/crash/recovery_time.sh <harness> <workdir> <ops> <repeats>
 #   <harness>  the built graphstore_crash program

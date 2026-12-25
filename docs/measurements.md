@@ -1,0 +1,74 @@
+# Measurements
+
+These numbers come from one machine and one run each. They are not a benchmark; benchmarks are
+milestone 6. Every value below is copied digit for digit from the raw output in
+`docs/measurements/m3-recovery-time.txt` and `docs/measurements/m3-kill9-loop.txt`, which hold
+the scripts' stdout unedited.
+
+## Machine and build
+
+From the raw files (`uname -srm`, `sysctl -n hw.model machdep.cpu.brand_string hw.memsize`,
+`sw_vers -productVersion` and the harness info lines):
+
+- Darwin 23.2.0 arm64, model Mac14,7, Apple M2, hw.memsize 8589934592 bytes, macOS 14.2.1
+- compiler Apple LLVM 15.0.0 (clang-1500.3.9.4), build type Release, no sanitizers, NDEBUG set
+
+Build, from the repository root:
+
+```sh
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j2 --target graphstore_crash
+```
+
+## Recovery time
+
+Command:
+
+```sh
+sh tools/crash/recovery_time.sh build-release/tools/crash/graphstore_crash "$(mktemp -d)/rt" 4096 5
+```
+
+Raw output: `docs/measurements/m3-recovery-time.txt`.
+
+Method: in each repeat the harness writer makes 4096 confirmed changes, holds, and is killed with
+`kill -9`; verify then times the reopen (log replay plus log reset) in microseconds. The script
+sets `--checkpoint-records` one above the change count, so no checkpoint runs and the log reaches
+4096 records, the most a default store (`checkpointRecords` 4096) holds before a checkpoint. The
+time is the worst case for default options.
+
+Every repeat verified all 4096 confirmed changes, replayed `wal_records=4096` and repaired no
+pages. `recovery_us` per repeat:
+
+| repeat | images_applied | recovery_us |
+| ------ | -------------- | ----------- |
+| 1      | 8882           | 571715      |
+| 2      | 8898           | 569596      |
+| 3      | 8892           | 561651      |
+| 4      | 8844           | 568235      |
+| 5      | 8912           | 584828      |
+
+Min 561651, median 569596, max 584828 microseconds.
+
+## kill -9 loop
+
+Command:
+
+```sh
+sh tools/crash/kill9_loop.sh build-release/tools/crash/graphstore_crash "$(mktemp -d)/k9" 100 20261225 64
+```
+
+Raw output: `docs/measurements/m3-kill9-loop.txt`.
+
+Method: 100 rounds with seed 20261225 and `checkpointRecords` 64. Each round kills the writer
+with `kill -9` at a seeded random moment, reopens the store and checks that every confirmed
+change is present. The change in flight at the kill may be present or absent.
+
+Every round verified. The SUMMARY line:
+
+```
+SUMMARY rounds=100 confirmed=7485 inflight_rounds=97 applied=83 absent=14 recovery_us_min=1763 recovery_us_median=22473 recovery_us_max=36356
+```
+
+In 97 rounds a change was in flight at the kill; recovery found it applied in 83 and absent in
+14. Recovery here replays a short log, since a checkpoint runs every 64 records, so its times are
+far below the recovery time section.

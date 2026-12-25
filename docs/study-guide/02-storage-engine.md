@@ -12,8 +12,10 @@ you write go in files of your own under `tests/storage`; the glob there picks th
 
 A store file is a sequence of pages of `kPageSize` = 4096 bytes (`src/storage/page.h`). Every
 page starts with a 32-byte header. In order it holds a CRC32 of bytes [4, 4096), the page type,
-the page id and the page LSN, which is always 0 today; the other header bytes are reserved and
-zero. The offset of each field is listed in `page.h`. `putU16`, `putU32`, `putU64` and their getters write integers in
+the page id and the page LSN, which is 0 in a snapshot file; a durable
+store (milestone 3) puts there the LSN of the log record that last changed the page. The other
+header bytes are reserved and zero. The offset of each field is listed in `page.h`. `putU16`,
+`putU32`, `putU64` and their getters write integers in
 little-endian order one byte at a time. `initPage` zeroes a page and sets its type and id,
 `sealChecksum` stores the CRC32 and `checksumMatches` verifies it.
 
