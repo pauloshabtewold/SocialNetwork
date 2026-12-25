@@ -29,10 +29,6 @@ bool isIndexPageType(PageType type) {
            type == PageType::IndexLeaf;
 }
 
-std::string treeName(TreeKind kind) {
-    return kind == TreeKind::Users ? "users" : "friendships";
-}
-
 CrashPoint snapshotCrashPoint(SnapshotStep step) {
     switch (step) {
         case SnapshotStep::TempSynced: return CrashPoint::ReplaceAfterSnapshotTempSync;
@@ -51,7 +47,7 @@ Status checkBulkHeight(const std::string& indexPath, std::uint16_t maxHeight, Tr
         return Status::okStatus();
     }
     return Status(StatusCode::InvalidArgument,
-                  indexPath + ": the " + treeName(kind) + " index of " + std::to_string(keys) +
+                  indexPath + ": the " + kindName(kind) + " index of " + std::to_string(keys) +
                       " records needs height " + std::to_string(height) +
                       ", above indexMaxHeight " + std::to_string(maxHeight));
 }
@@ -445,7 +441,7 @@ Status DurableStore::checkIndexHeights() const {
                                      std::pair{TreeKind::Friends, indexMeta_.friends}}) {
         if (root.height > options_.indexMaxHeight) {
             return Status(StatusCode::InvalidArgument,
-                          indexPath_ + ": the " + treeName(kind) + " index has height " +
+                          indexPath_ + ": the " + kindName(kind) + " index has height " +
                               std::to_string(root.height) + ", above indexMaxHeight " +
                               std::to_string(options_.indexMaxHeight));
         }
@@ -485,15 +481,17 @@ Status DurableStore::buildIndex(const StoreContents& contents) {
     }
     friendIndex_.clear();
     for (const FriendRecordLocation& location : contents.friendLocations) {
-        const std::string pair =
-            std::to_string(location.userId) + "-" + std::to_string(location.friendId);
         if (location.friendId >= users) {
             return Status(StatusCode::Corruption,
-                          path_ + ": friendship " + pair + " names an unknown user");
+                          path_ + ": friendship " +
+                              pairText(location.userId, location.friendId) +
+                              " names an unknown user");
         }
         if (!friendIndex_.emplace(FriendKey{location.userId, location.friendId}, location.at)
                  .second) {
-            return Status(StatusCode::Corruption, path_ + ": friendship " + pair + " appears twice");
+            return Status(StatusCode::Corruption,
+                          path_ + ": friendship " +
+                              pairText(location.userId, location.friendId) + " appears twice");
         }
         ++friendPages_[friendPageIndex.at(location.at.page)].slots;
     }
@@ -594,7 +592,7 @@ Status DurableStore::refuseFullIndex(TreeKind kind, std::uint16_t inserts) {
     }
     if (free.value() < inserts) {
         return Status(StatusCode::InvalidArgument,
-                      indexPath_ + ": the " + treeName(kind) + " index is full");
+                      indexPath_ + ": the " + kindName(kind) + " index is full");
     }
     return Status::okStatus();
 }

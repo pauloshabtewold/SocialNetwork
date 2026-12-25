@@ -56,10 +56,6 @@ PageType nodeType(std::uint16_t level) {
     return level == 0 ? PageType::IndexLeaf : PageType::IndexInternal;
 }
 
-std::string kindName(TreeKind kind) {
-    return kind == TreeKind::Users ? "users" : "friendships";
-}
-
 std::string keyText(TreeKind kind, IndexKey key) {
     if (kind == TreeKind::Users) {
         return "user " + std::to_string(key.hi);
@@ -237,9 +233,14 @@ Status checkRootHeight(TreeKind kind, const TreeRoot& root, std::uint16_t maxHei
     return Status::okStatus();
 }
 
-// post: page holds the leaf whose key range holds key, read through access
-Status descendToLeaf(NodeAccess& access, TreeKind kind, const TreeRoot& root, IndexKey key,
-                     PageBuffer& page, PageId& leafId) {
+// post: page holds the leaf whose key range holds key, read through access;
+//       Corruption for a root height outside 1 to maxHeight
+Status descendToLeaf(NodeAccess& access, TreeKind kind, const TreeRoot& root,
+                     std::uint16_t maxHeight, IndexKey key, PageBuffer& page, PageId& leafId) {
+    const Status height = checkRootHeight(kind, root, maxHeight);
+    if (!height.ok()) {
+        return height;
+    }
     PageId id = root.root;
     for (std::uint16_t level = root.height; level-- > 0;) {
         const Status status = readNode(access, id, kind, level, page);
@@ -665,6 +666,10 @@ struct VerifyWalk {
 
 }  // namespace
 
+std::string kindName(TreeKind kind) {
+    return kind == TreeKind::Users ? "users" : "friendships";
+}
+
 std::size_t keyWidth(TreeKind kind) {
     return kind == TreeKind::Users ? 8 : 16;
 }
@@ -734,13 +739,9 @@ Status BTree::insert(NodeAccess& nodes, TreeRoot& root, IndexKey key,
 }
 
 Result<bool> BTree::erase(NodeAccess& nodes, TreeRoot& root, IndexKey key) const {
-    Status status = checkRootHeight(kind_, root, maxHeight_);
-    if (!status.ok()) {
-        return status;
-    }
     PageBuffer page{};
     PageId leafId = 0;
-    status = descendToLeaf(nodes, kind_, root, key, page, leafId);
+    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, key, page, leafId);
     if (!status.ok()) {
         return status;
     }
@@ -767,13 +768,9 @@ Result<bool> BTree::erase(NodeAccess& nodes, TreeRoot& root, IndexKey key) const
 
 Result<std::optional<IndexValue>> BTree::find(NodeAccess& nodes, const TreeRoot& root,
                                               IndexKey key) const {
-    Status status = checkRootHeight(kind_, root, maxHeight_);
-    if (!status.ok()) {
-        return status;
-    }
     PageBuffer page{};
     PageId leafId = 0;
-    status = descendToLeaf(nodes, kind_, root, key, page, leafId);
+    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, key, page, leafId);
     if (!status.ok()) {
         return status;
     }
@@ -788,13 +785,9 @@ Result<std::optional<IndexValue>> BTree::find(NodeAccess& nodes, const TreeRoot&
 
 Status BTree::scanFrom(NodeAccess& nodes, const TreeRoot& root, IndexKey from,
                        const ScanCallback& callback) const {
-    Status status = checkRootHeight(kind_, root, maxHeight_);
-    if (!status.ok()) {
-        return status;
-    }
     PageBuffer page{};
     PageId leafId = 0;
-    status = descendToLeaf(nodes, kind_, root, from, page, leafId);
+    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, from, page, leafId);
     if (!status.ok()) {
         return status;
     }

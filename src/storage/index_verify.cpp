@@ -1,6 +1,5 @@
 #include "storage/index_verify.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -54,12 +53,7 @@ Status verifyUsersIndex(const IndexCheck& check, NodeAccess& reader,
 
 Status verifyFriendsIndex(const IndexCheck& check, NodeAccess& reader,
                           const StoreContents& contents) {
-    std::vector<IndexKey> expected;
-    expected.reserve(contents.friendLocations.size());
-    for (const FriendRecordLocation& location : contents.friendLocations) {
-        expected.push_back({location.userId, location.friendId});
-    }
-    std::ranges::sort(expected);
+    const std::vector<IndexKey> expected = sortedFriendKeys(contents);
     auto missing = [&](std::size_t i) {
         return "friendship " + pairText(expected[i].hi, expected[i].lo) +
                " is missing from the friendships index";

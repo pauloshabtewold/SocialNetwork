@@ -99,13 +99,8 @@ Status buildTrees(NodeAccess& access, const StoreContents& contents, IndexMeta& 
     if (!status.ok()) {
         return status;
     }
-    std::vector<IndexKey> friendKeys;
-    friendKeys.reserve(contents.friendLocations.size());
-    for (const FriendRecordLocation& location : contents.friendLocations) {
-        friendKeys.push_back({location.userId, location.friendId});
-    }
-    std::ranges::sort(friendKeys);
-    return BTree(TreeKind::Friends, kMaxIndexHeight).bulkBuild(access, meta.friends, friendKeys, {});
+    return BTree(TreeKind::Friends, kMaxIndexHeight)
+        .bulkBuild(access, meta.friends, sortedFriendKeys(contents), {});
 }
 
 // post: path holds the complete index file of contents, synced; the file is
@@ -180,6 +175,16 @@ std::uint64_t recordDigest(const StoreContents& contents) {
         digest += friendDigestTerm(location.userId, location.friendId);
     }
     return digest;
+}
+
+std::vector<IndexKey> sortedFriendKeys(const StoreContents& contents) {
+    std::vector<IndexKey> keys;
+    keys.reserve(contents.friendLocations.size());
+    for (const FriendRecordLocation& location : contents.friendLocations) {
+        keys.push_back({location.userId, location.friendId});
+    }
+    std::ranges::sort(keys);
+    return keys;
 }
 
 IndexValue encodeLocation(RecordLocation at) {

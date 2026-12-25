@@ -55,6 +55,8 @@ inline constexpr std::size_t kNodeLevelOffset = kPageHeaderSize + 4;
 inline constexpr std::size_t kNodeLinkOffset = kPageHeaderSize + 8;
 inline constexpr std::size_t kNodeEntriesOffset = 48;
 
+// post: "users" or "friendships", the tree's name in error messages
+std::string kindName(TreeKind kind);
 // post: 8 for Users, 16 for Friends
 std::size_t keyWidth(TreeKind kind);
 // post: 10 for Users (page u64 + slot u16), 0 for Friends. Friendship keys

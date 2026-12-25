@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "storage/btree.h"
 #include "storage/buffer_pool.h"
@@ -82,6 +83,10 @@ std::uint64_t friendDigestTerm(std::uint64_t userId, std::uint64_t friendId);
 // pre: contents.rows[i] is stored at contents.userLocations[i]
 // post: the digest of every user and friendship record of contents
 std::uint64_t recordDigest(const StoreContents& contents);
+
+// post: the friendships tree keys of every friendship record of contents,
+//       ascending
+std::vector<IndexKey> sortedFriendKeys(const StoreContents& contents);
 
 // post: the users tree value of a record location: page u64 then slot u16
 IndexValue encodeLocation(RecordLocation at);
