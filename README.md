@@ -56,7 +56,7 @@ cmake/                shared build helpers (warnings, sanitizer flags)
 src/graph/            graph engine library graphstore_graph: Network, User, Post, IncomingPost
 src/storage/          page store library graphstore_storage: pages, buffer pool, records
 src/db/               library graphstore_db: saves and loads a Network through the page store
-tests/                GoogleTest suites, test data, sanitizer canaries, include-check test
+tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list
