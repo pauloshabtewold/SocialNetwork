@@ -1,42 +1,410 @@
 #include "storage/wal.h"
 
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "storage/crc32.h"
+
+// Log header and record encoding, the torn-tail scan and append/sync; the byte
+// layout is in wal.h.
+
 namespace graphstore::storage {
 
-std::string walPathFor(const std::string&) {
-    return std::string();
+namespace {
+
+constexpr std::size_t kHeaderVersionOffset = 8;
+constexpr std::size_t kHeaderPageSizeOffset = 12;
+constexpr std::size_t kHeaderStartLsnOffset = 16;
+constexpr std::size_t kHeaderChecksumOffset = 28;
+
+constexpr std::size_t kRecordChecksumBytes = 4;
+constexpr std::size_t kRecordLengthOffset = 4;
+constexpr std::size_t kRecordLsnOffset = 8;
+constexpr std::size_t kRecordCountOffset = 16;
+
+using HeaderBytes = std::array<std::byte, kWalHeaderSize>;
+
+std::string errnoText(int err) {
+    return std::strerror(err);
 }
 
-Status WriteAheadLog::writeFresh(const std::string& path, Lsn) {
-    return Status(StatusCode::IoError, path + ": writeFresh is not implemented");
+std::size_t recordLength(std::size_t imageCount) {
+    return kWalRecordHeaderSize + imageCount * kWalImageBytes;
 }
 
-Status WriteAheadLog::createAtomically(const std::string& path, Lsn) {
-    return Status(StatusCode::IoError, path + ": createAtomically is not implemented");
+std::size_t imageOffset(std::size_t index) {
+    return kWalRecordHeaderSize + index * kWalImageBytes;
+}
+
+HeaderBytes encodeHeader(Lsn startLsn) {
+    HeaderBytes header{};
+    std::ranges::copy(std::as_bytes(std::span(kWalMagic)), header.begin());
+    putU32(header, kHeaderVersionOffset, kWalFormatVersion);
+    putU32(header, kHeaderPageSizeOffset, static_cast<std::uint32_t>(kPageSize));
+    putU64(header, kHeaderStartLsnOffset, startLsn);
+    putU32(header, kHeaderChecksumOffset,
+           crc32(std::span<const std::byte>(header).first(kHeaderChecksumOffset)));
+    return header;
+}
+
+// post: the start LSN of a valid header, or the error open reports for it
+Result<Lsn> decodeHeader(const std::string& path, std::span<const std::byte> header) {
+    const bool magicMatches =
+        header.size() == kWalHeaderSize &&
+        std::ranges::equal(std::as_bytes(std::span(kWalMagic)), header.first(kWalMagic.size()));
+    if (!magicMatches) {
+        return Status(StatusCode::NotAGraphStoreFile,
+                      path + ": not a GraphStore write-ahead log");
+    }
+    if (getU32(header, kHeaderChecksumOffset) != crc32(header.first(kHeaderChecksumOffset))) {
+        return Status(StatusCode::Corruption, path + ": header checksum mismatch");
+    }
+    const std::uint32_t version = getU32(header, kHeaderVersionOffset);
+    if (version != kWalFormatVersion) {
+        return Status(StatusCode::UnsupportedFormat,
+                      path + ": unsupported log format version " + std::to_string(version));
+    }
+    const std::uint32_t pageSize = getU32(header, kHeaderPageSizeOffset);
+    if (pageSize != kPageSize) {
+        return Status(StatusCode::UnsupportedFormat,
+                      path + ": unsupported page size " + std::to_string(pageSize));
+    }
+    return getU64(header, kHeaderStartLsnOffset);
+}
+
+// The bytes of one valid record, or nothing when the record at that offset
+// ends the log (short, bad length or count, bad CRC32 or an unexpected LSN).
+using RecordBytes = std::optional<std::vector<std::byte>>;
+
+// post: the record at offset when it is valid and has LSN expected; nothing
+//       when it ends the log; IoError on a failed read; Corruption naming the
+//       LSN and page when the CRC32 matches but an image is inconsistent,
+//       which only a writer bug or tampering can produce
+Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t offset,
+                                 Lsn expected) {
+    std::array<std::byte, kWalRecordHeaderSize> header{};
+    const std::int64_t gotHeader =
+        readFully(fd, header.data(), header.size(), static_cast<off_t>(offset));
+    if (gotHeader < 0) {
+        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(errno));
+    }
+    if (static_cast<std::size_t>(gotHeader) != header.size()) {
+        return RecordBytes{};
+    }
+    const std::uint32_t length = getU32(header, kRecordLengthOffset);
+    const std::uint32_t count = getU32(header, kRecordCountOffset);
+    if (count < 1 || count > kWalMaxImages || length != recordLength(count)) {
+        return RecordBytes{};
+    }
+    std::vector<std::byte> record(length);
+    const std::int64_t got = readFully(fd, record.data(), record.size(), static_cast<off_t>(offset));
+    if (got < 0) {
+        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(errno));
+    }
+    if (static_cast<std::size_t>(got) != record.size()) {
+        return RecordBytes{};
+    }
+    const std::span<const std::byte> bytes(record);
+    if (getU32(bytes, 0) != crc32(bytes.subspan(kRecordChecksumBytes)) ||
+        getU64(bytes, kRecordLsnOffset) != expected) {
+        return RecordBytes{};
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const PageId id = getU64(bytes, imageOffset(i));
+        const ConstPageSpan image(bytes.subspan(imageOffset(i) + 8, kPageSize).data(), kPageSize);
+        if (pageId(image) != id || !checksumMatches(image)) {
+            return Status(StatusCode::Corruption,
+                          path + ": log record " + std::to_string(expected) +
+                              ": the image of page " + std::to_string(id) +
+                              " is inconsistent with its checksum or page id");
+        }
+    }
+    return RecordBytes(std::move(record));
+}
+
+// The longest record: a header and kWalMaxImages images. A torn tail is at
+// most the one unconfirmed record, so more bytes than this after the last
+// valid record mean damage before later records.
+constexpr std::size_t kWalMaxRecordBytes = kWalRecordHeaderSize + kWalMaxImages * kWalImageBytes;
+
+struct LaterRecord {
+    std::size_t offset = 0;
+    Lsn lsn = 0;
+};
+
+// post: the first whole record in tail at an offset above 0 whose length
+//       matches its image count, whose CRC32 matches and whose LSN is above
+//       after; nothing when there is none
+std::optional<LaterRecord> findLaterRecord(std::span<const std::byte> tail, Lsn after) {
+    for (std::size_t at = 1; at + recordLength(1) <= tail.size(); ++at) {
+        const std::span<const std::byte> rest = tail.subspan(at);
+        const std::uint32_t length = getU32(rest, kRecordLengthOffset);
+        const std::uint32_t count = getU32(rest, kRecordCountOffset);
+        if (count < 1 || count > kWalMaxImages || length != recordLength(count) ||
+            length > rest.size()) {
+            continue;
+        }
+        const std::span<const std::byte> record = rest.first(length);
+        const Lsn lsn = getU64(record, kRecordLsnOffset);
+        if (lsn > after && getU32(record, 0) == crc32(record.subspan(kRecordChecksumBytes))) {
+            return LaterRecord{at, lsn};
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<PageImage> decodeImages(std::span<const std::byte> record) {
+    const std::size_t count = getU32(record, kRecordCountOffset);
+    std::vector<PageImage> images(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        images[i].id = getU64(record, imageOffset(i));
+        const auto page = record.subspan(imageOffset(i) + 8, kPageSize);
+        std::ranges::copy(page, images[i].bytes.begin());
+    }
+    return images;
+}
+
+}  // namespace
+
+std::string walPathFor(const std::string& storePath) {
+    return storePath + ".wal";
+}
+
+bool logFileHasRecords(const std::string& walPath) {
+    struct stat info {};
+    return ::lstat(walPath.c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
+           static_cast<std::uint64_t>(info.st_size) > kWalHeaderSize;
+}
+
+WriteAheadLog::WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn)
+    : fd_(std::move(fd)),
+      path_(std::move(path)),
+      startLsn_(startLsn),
+      nextLsn_(startLsn),
+      durableLsn_(startLsn - 1) {}
+
+Status WriteAheadLog::writeFresh(const std::string& path, Lsn startLsn) {
+    if (startLsn == 0) {
+        return Status(StatusCode::InvalidArgument,
+                      path + ": a log starts at LSN 1 or later; LSN 0 means never logged");
+    }
+    const Status removed = removeFileIfExists(path);
+    if (!removed.ok()) {
+        return removed;
+    }
+    Result<UniqueFd> created = openRegularFile(path, O_CREAT | O_EXCL | O_WRONLY);
+    if (!created.ok()) {
+        return created.status();
+    }
+    const HeaderBytes header = encodeHeader(startLsn);
+    if (!writeFully(created.value().get(), header.data(), header.size(), 0)) {
+        return Status(StatusCode::IoError, path + ": cannot write log header: " + errnoText(errno));
+    }
+    return syncFile(created.value().get(), path);
+}
+
+Status WriteAheadLog::createAtomically(const std::string& path, Lsn startLsn) {
+    const std::string tempPath = path + ".tmp";
+    const Status written = writeFresh(tempPath, startLsn);
+    if (!written.ok()) {
+        return written;
+    }
+    return replaceFileAtomically(tempPath, path);
 }
 
 Result<WriteAheadLog> WriteAheadLog::open(const std::string& path) {
-    return Status(StatusCode::IoError, path + ": open is not implemented");
+    Result<UniqueFd> opened = openRegularFile(path, O_RDWR);
+    if (!opened.ok()) {
+        return opened.status();
+    }
+    HeaderBytes header{};
+    const std::int64_t got = readFully(opened.value().get(), header.data(), header.size(), 0);
+    if (got < 0) {
+        return Status(StatusCode::IoError, path + ": cannot read log header: " + errnoText(errno));
+    }
+    Result<Lsn> start = decodeHeader(
+        path, std::span<const std::byte>(header).first(static_cast<std::size_t>(got)));
+    if (!start.ok()) {
+        return start.status();
+    }
+    WriteAheadLog log(std::move(opened).value(), path, start.value());
+    const Status scanned = log.scanRecords();
+    if (!scanned.ok()) {
+        return scanned;
+    }
+    return log;
 }
 
-Status WriteAheadLog::replay(const std::function<Status(Lsn, std::span<const PageImage>)>&) const {
-    return Status(StatusCode::IoError, path_ + ": replay is not implemented");
+Status WriteAheadLog::scanRecords() {
+    while (true) {
+        Result<RecordBytes> record = readRecordAt(fd_.get(), path_, endOffset_, nextLsn_);
+        if (!record.ok()) {
+            return record.status();
+        }
+        if (!record.value().has_value()) {
+            break;
+        }
+        endOffset_ += record.value()->size();
+        ++nextLsn_;
+    }
+    durableLsn_ = nextLsn_ - 1;
+    struct stat info {};
+    if (::fstat(fd_.get(), &info) != 0) {
+        return Status(StatusCode::IoError, path_ + ": cannot read file size: " + errnoText(errno));
+    }
+    const auto size = static_cast<std::uint64_t>(info.st_size);
+    cutOffset_ = endOffset_;
+    if (size <= endOffset_) {
+        return Status::okStatus();
+    }
+    const std::uint64_t remaining = size - endOffset_;
+    const std::string damaged = path_ + ": log record " + std::to_string(nextLsn_) +
+                                " at offset " + std::to_string(endOffset_) + " is damaged and " +
+                                std::to_string(remaining) +
+                                " bytes remain from that offset to the end of the file";
+    const std::string unchanged = "; the log is left unchanged so no confirmed record is cut";
+    if (remaining > kWalMaxRecordBytes) {
+        return Status(StatusCode::Corruption, damaged + ", more than the " +
+                                                  std::to_string(kWalMaxRecordBytes) +
+                                                  " bytes of one record" + unchanged);
+    }
+    std::vector<std::byte> tail(remaining);
+    const std::int64_t got =
+        readFully(fd_.get(), tail.data(), tail.size(), static_cast<off_t>(endOffset_));
+    if (got < 0) {
+        return Status(StatusCode::IoError, path_ + ": cannot read log tail: " + errnoText(errno));
+    }
+    const std::optional<LaterRecord> later = findLaterRecord(
+        std::span<const std::byte>(tail).first(static_cast<std::size_t>(got)), nextLsn_);
+    if (later.has_value()) {
+        return Status(StatusCode::Corruption,
+                      damaged + ", including a valid record with LSN " +
+                          std::to_string(later->lsn) + " at offset " +
+                          std::to_string(endOffset_ + later->offset) + unchanged);
+    }
+    // Cut the torn tail so a later append never follows garbage.
+    if (::ftruncate(fd_.get(), static_cast<off_t>(endOffset_)) != 0) {
+        return Status(StatusCode::IoError,
+                      path_ + ": cannot cut the torn log tail: " + errnoText(errno));
+    }
+    tornBytesCut_ = remaining;
+    recordsCut_ = 1;
+    return syncFile(fd_.get(), path_);
 }
 
-Result<Lsn> WriteAheadLog::append(std::span<const PageImage>) {
-    return Status(StatusCode::IoError, path_ + ": append is not implemented");
+Status WriteAheadLog::replay(
+    const std::function<Status(Lsn, std::span<const PageImage>)>& apply) const {
+    std::uint64_t offset = kWalHeaderSize;
+    for (Lsn lsn = startLsn_; lsn < nextLsn_; ++lsn) {
+        Result<RecordBytes> record = readRecordAt(fd_.get(), path_, offset, lsn);
+        if (!record.ok()) {
+            return record.status();
+        }
+        if (!record.value().has_value()) {
+            return Status(StatusCode::Corruption,
+                          path_ + ": log record " + std::to_string(lsn) + " changed after open");
+        }
+        const std::vector<std::byte>& bytes = *record.value();
+        offset += bytes.size();
+        const std::vector<PageImage> images = decodeImages(bytes);
+        const Status applied = apply(lsn, images);
+        if (!applied.ok()) {
+            return applied;
+        }
+    }
+    return Status::okStatus();
 }
 
-Status WriteAheadLog::flushTo(Lsn) {
-    return Status(StatusCode::IoError, path_ + ": flushTo is not implemented");
+Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images) {
+    if (images.empty() || images.size() > kWalMaxImages) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": a log record holds 1 to " + std::to_string(kWalMaxImages) +
+                          " page images, not " + std::to_string(images.size()));
+    }
+    const Lsn lsn = nextLsn_;
+    for (const PageImage& image : images) {
+        const ConstPageSpan page(image.bytes);
+        if (pageLsn(page) != lsn || pageId(page) != image.id || !checksumMatches(page)) {
+            return Status(StatusCode::InvalidArgument,
+                          path_ + ": the image of page " + std::to_string(image.id) +
+                              " is not sealed with LSN " + std::to_string(lsn));
+        }
+    }
+    std::vector<std::byte> record(recordLength(images.size()));
+    const std::span<std::byte> bytes(record);
+    putU32(bytes, kRecordLengthOffset, static_cast<std::uint32_t>(record.size()));
+    putU64(bytes, kRecordLsnOffset, lsn);
+    putU32(bytes, kRecordCountOffset, static_cast<std::uint32_t>(images.size()));
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        putU64(bytes, imageOffset(i), images[i].id);
+        std::ranges::copy(images[i].bytes, record.begin() +
+                                               static_cast<std::ptrdiff_t>(imageOffset(i) + 8));
+    }
+    putU32(bytes, 0, crc32(bytes.subspan(kRecordChecksumBytes)));
+    if (!writeFully(fd_.get(), record.data(), record.size(), static_cast<off_t>(endOffset_))) {
+        return Status(StatusCode::IoError, path_ + ": cannot append log record " +
+                                               std::to_string(lsn) + ": " + errnoText(errno));
+    }
+    endOffset_ += record.size();
+    ++nextLsn_;
+    return lsn;
 }
 
-Lsn WriteAheadLog::startLsn() const { return 0; }
-Lsn WriteAheadLog::nextLsn() const { return 0; }
-Lsn WriteAheadLog::durableLsn() const { return 0; }
-std::uint64_t WriteAheadLog::recordCount() const { return 0; }
-std::uint64_t WriteAheadLog::cutOffset() const { return 0; }
-std::uint64_t WriteAheadLog::tornBytesCut() const { return 0; }
-std::uint64_t WriteAheadLog::recordsCut() const { return 0; }
-const std::string& WriteAheadLog::path() const { return path_; }
+Status WriteAheadLog::flushTo(Lsn lsn) {
+    if (lsn >= nextLsn_) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": LSN " + std::to_string(lsn) + " was never issued (next LSN " +
+                          std::to_string(nextLsn_) + ")");
+    }
+    if (lsn <= durableLsn_) {
+        return Status::okStatus();
+    }
+    const Status synced = syncFile(fd_.get(), path_);
+    if (!synced.ok()) {
+        return synced;
+    }
+    durableLsn_ = nextLsn_ - 1;
+    return Status::okStatus();
+}
+
+Lsn WriteAheadLog::startLsn() const {
+    return startLsn_;
+}
+
+Lsn WriteAheadLog::nextLsn() const {
+    return nextLsn_;
+}
+
+Lsn WriteAheadLog::durableLsn() const {
+    return durableLsn_;
+}
+
+std::uint64_t WriteAheadLog::recordCount() const {
+    return nextLsn_ - startLsn_;
+}
+
+std::uint64_t WriteAheadLog::cutOffset() const {
+    return cutOffset_;
+}
+
+std::uint64_t WriteAheadLog::tornBytesCut() const {
+    return tornBytesCut_;
+}
+
+std::uint64_t WriteAheadLog::recordsCut() const {
+    return recordsCut_;
+}
+
+const std::string& WriteAheadLog::path() const {
+    return path_;
+}
 
 }  // namespace graphstore::storage

@@ -11,14 +11,14 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "storage/file_util.h"
+
 // POSIX file I/O for one page file. Reads verify and writes seal the page
 // checksum here, so BufferPool never handles CRC32.
 
 namespace graphstore::storage {
 
 namespace {
-
-constexpr mode_t kCreateMode = 0644;
 
 std::string errnoText(int err) {
     return std::strerror(err);
@@ -35,54 +35,6 @@ std::string pastEndMessage(const std::string& path, PageId id, PageId pageCount)
 
 off_t pageOffset(PageId id) {
     return static_cast<off_t>(id * kPageSize);
-}
-
-// post: returns the number of bytes read, which is less than count only when
-//       the file ends first, or -1 with errno set.
-// The EINTR retry and the short-read continuation are not covered by a test:
-// regular files on APFS and ext4 do not interrupt or shorten a read without
-// fault injection.
-std::int64_t readFully(int fd, std::byte* buffer, std::size_t count, off_t offset) {
-    std::size_t done = 0;
-    while (done < count) {
-        const ssize_t n = ::pread(fd, buffer + done, count - done,
-                                  offset + static_cast<off_t>(done));
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return -1;
-        }
-        if (n == 0) {
-            break;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    return static_cast<std::int64_t>(done);
-}
-
-// post: true once all count bytes are written, or false with errno set.
-// The EINTR retry and the short-write continuation are untested for the same
-// reason as in readFully.
-bool writeFully(int fd, const std::byte* buffer, std::size_t count, off_t offset) {
-    std::size_t done = 0;
-    while (done < count) {
-        const ssize_t n = ::pwrite(fd, buffer + done, count - done,
-                                   offset + static_cast<off_t>(done));
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        if (n == 0) {
-            // A zero-byte pwrite of a non-empty buffer would repeat forever.
-            errno = EIO;
-            return false;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    return true;
 }
 
 }  // namespace
@@ -109,61 +61,54 @@ void DiskManager::closeFile() {
 }
 
 Result<DiskManager> DiskManager::create(const std::string& path) {
-    return openWithFlags(path, O_CREAT | O_TRUNC | O_RDWR);
+    return openWithFlags(path, O_CREAT | O_TRUNC | O_RDWR, SizeRule::WholePages);
 }
 
 Result<DiskManager> DiskManager::openReadWrite(const std::string& path) {
-    return openWithFlags(path, O_RDWR);
+    return openWithFlags(path, O_RDWR, SizeRule::WholePages);
 }
 
 Result<DiskManager> DiskManager::openReadOnly(const std::string& path) {
-    return openWithFlags(path, O_RDONLY);
+    return openWithFlags(path, O_RDONLY, SizeRule::WholePages);
 }
 
-Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flags) {
-    // O_NOFOLLOW refuses a symlink as the last component of path, so a save
-    // does not truncate the file such a link points to. It does not cover
-    // symlinked parent directories, and a hard link is not refused.
-    // O_NONBLOCK keeps open from waiting for a writer when path is a FIFO;
-    // the type check below then refuses it.
-    const int fd = ::open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, kCreateMode);
-    if (fd < 0) {
-        const int err = errno;
-        return Status(StatusCode::IoError, path + ": cannot open file: " + errnoText(err));
+Result<DiskManager> DiskManager::createExclusive(const std::string& path) {
+    return openWithFlags(path, O_CREAT | O_EXCL | O_RDWR, SizeRule::WholePages);
+}
+
+Result<DiskManager> DiskManager::openForRecovery(const std::string& path) {
+    return openWithFlags(path, O_RDWR, SizeRule::AllowPartialLastPage);
+}
+
+Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flags,
+                                               SizeRule rule) {
+    Result<UniqueFd> opened = openRegularFile(path, flags);
+    if (!opened.ok()) {
+        return opened.status();
     }
     // From here on the descriptor belongs to manager, which closes it on every
     // early return.
-    DiskManager manager(fd, path, 0);
+    DiskManager manager(opened.value().release(), path, 0);
     struct stat info {};
-    if (::fstat(fd, &info) != 0) {
+    if (::fstat(manager.fd_, &info) != 0) {
         const int err = errno;
         return Status(StatusCode::IoError, path + ": cannot read file size: " + errnoText(err));
     }
-    if (!S_ISREG(info.st_mode)) {
-        return Status(StatusCode::IoError, path + ": not a regular file");
-    }
-    const int statusFlags = ::fcntl(fd, F_GETFL);
-    if (statusFlags == -1 || ::fcntl(fd, F_SETFL, statusFlags & ~O_NONBLOCK) == -1) {
-        const int err = errno;
-        return Status(StatusCode::IoError,
-                      path + ": cannot clear O_NONBLOCK: " + errnoText(err));
-    }
     const auto size = static_cast<std::uint64_t>(info.st_size);
-    if (size % kPageSize != 0) {
+    if (size % kPageSize != 0 && rule == SizeRule::WholePages) {
         return Status(StatusCode::Corruption,
                       path + ": file size " + std::to_string(size) +
                           " is not a multiple of the " + std::to_string(kPageSize) +
                           "-byte page size");
     }
-    manager.pageCount_ = size / kPageSize;
+    manager.pageCount_ = (size + kPageSize - 1) / kPageSize;
     return manager;
 }
 
 Status DiskManager::readPage(PageId id, PageSpan out) {
-    const auto zeroOut = [out] { std::fill(out.begin(), out.end(), std::byte{0}); };
     // Every failure path leaves out zero-filled.
-    const auto fail = [&zeroOut](StatusCode code, std::string message) {
-        zeroOut();
+    const auto fail = [out](StatusCode code, std::string message) {
+        std::fill(out.begin(), out.end(), std::byte{0});
         return Status(code, std::move(message));
     };
     if (id >= pageCount_) {
@@ -207,35 +152,8 @@ PageId DiskManager::pageCount() const {
     return pageCount_;
 }
 
-// Apple's fsync(2) says fsync moves data to the drive but the drive may keep
-// it in its cache, and points to F_FULLFSYNC, which fcntl(2) documents as
-// flushing the drive's buffered data to permanent storage. fcntl(2) also says
-// F_FULLFSYNC is implemented only on HFS, MS-DOS (FAT), UDF and APFS, so any
-// failure of it falls back to fsync. That fallback branch is untested: on APFS
-// F_FULLFSYNC does not fail without fault injection.
 Status DiskManager::sync() {
-#if defined(__APPLE__)
-    int rc = ::fcntl(fd_, F_FULLFSYNC);
-    if (rc == -1) {
-        rc = ::fsync(fd_);
-    }
-#elif defined(__linux__)
-    const int rc = ::fdatasync(fd_);
-#else
-    const int rc = ::fsync(fd_);
-#endif
-    if (rc != 0) {
-        return Status(StatusCode::IoError, path_ + ": sync failed: " + errnoText(errno));
-    }
-    return Status::okStatus();
-}
-
-Result<DiskManager> DiskManager::createExclusive(const std::string& path) {
-    return Status(StatusCode::IoError, path + ": createExclusive is not implemented");
-}
-
-Result<DiskManager> DiskManager::openForRecovery(const std::string& path) {
-    return Status(StatusCode::IoError, path + ": openForRecovery is not implemented");
+    return syncFile(fd_, path_);
 }
 
 const std::string& DiskManager::path() const {

@@ -4,6 +4,8 @@
 #include <string>
 #include <utility>
 
+#include "storage/wal.h"
+
 // A resident page is in exactly one of two states: pinned (pins > 0, not in
 // lru_) or unpinned (in lru_). pin and unpin move it between them.
 
@@ -65,6 +67,10 @@ BufferPool::BufferPool(DiskManager& disk, std::size_t capacityBytes)
 
 std::size_t BufferPool::frameCount() const {
     return frames_.size();
+}
+
+void BufferPool::attachLog(WriteAheadLog& log) {
+    log_ = &log;
 }
 
 PageSpan BufferPool::frameData(FrameId frame) {
@@ -139,12 +145,31 @@ Result<BufferPool::FrameId> BufferPool::claimFrame() {
 
 Status BufferPool::writeFrame(FrameId frame) {
     FrameMeta& meta = frames_[frame];
+    if (log_ != nullptr) {
+        const Status ordered = logBeforeData(meta.page, frameData(frame));
+        if (!ordered.ok()) {
+            return ordered;
+        }
+    }
     const Status written = disk_.writePage(meta.page, frameData(frame));
     if (!written.ok()) {
         return written;
     }
     meta.dirty = false;
     ++stats_.diskWrites;
+    return Status::okStatus();
+}
+
+Status BufferPool::logBeforeData(PageId id, ConstPageSpan page) {
+    const std::uint64_t lsn = pageLsn(page);
+    if (lsn >= log_->nextLsn()) {
+        return Status(StatusCode::Corruption, "buffer pool: page " + std::to_string(id) +
+                                                  " carries LSN " + std::to_string(lsn) +
+                                                  " that the log never issued");
+    }
+    if (lsn > log_->durableLsn()) {
+        return log_->flushTo(lsn);
+    }
     return Status::okStatus();
 }
 
@@ -222,10 +247,6 @@ bool BufferPool::isDirty(PageId id) const {
 std::uint32_t BufferPool::pinCount(PageId id) const {
     const FrameMeta* meta = residentFrame(id);
     return meta == nullptr ? 0 : meta->pins;
-}
-
-void BufferPool::attachLog(WriteAheadLog& log) {
-    log_ = &log;
 }
 
 const BufferPool::Stats& BufferPool::stats() const {

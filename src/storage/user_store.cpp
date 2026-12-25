@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 
 #include "storage/buffer_pool.h"
 #include "storage/disk_manager.h"
+#include "storage/file_util.h"
 #include "storage/page.h"
+#include "storage/wal.h"
 
 // Record encoding and the save and load passes over a store file; the file and
 // record layouts are in user_store.h.
@@ -21,6 +25,7 @@ namespace {
 struct MetaCounts {
     std::uint64_t users = 0;
     std::uint64_t friendships = 0;
+    std::uint64_t pageLsn = 0;
 };
 
 std::string pageMessage(const std::string& path, PageId id, const std::string& detail) {
@@ -29,25 +34,6 @@ std::string pageMessage(const std::string& path, PageId id, const std::string& d
 
 Status notAGraphStoreFile(const std::string& path) {
     return Status(StatusCode::NotAGraphStoreFile, path + ": not a GraphStore file");
-}
-
-std::vector<std::byte> encodeUser(const UserRow& row) {
-    std::vector<std::byte> record(kUserRecordFixedBytes + row.name.size());
-    putU64(record, 0, row.id);
-    putU64(record, 8, row.birthYear);
-    putU64(record, 16, row.zip);
-    putU32(record, 24, static_cast<std::uint32_t>(row.name.size()));
-    std::ranges::copy(std::as_bytes(std::span(row.name)),
-                      record.begin() + kUserRecordFixedBytes);
-    return record;
-}
-
-std::array<std::byte, kFriendRecordBytes> encodeFriendship(std::uint64_t userId,
-                                                           std::uint64_t friendId) {
-    std::array<std::byte, kFriendRecordBytes> record{};
-    putU64(record, 0, userId);
-    putU64(record, 8, friendId);
-    return record;
 }
 
 // Appends records to pages of one type, starting a new page when the current
@@ -95,20 +81,6 @@ private:
     std::optional<PageGuard> current_;
 };
 
-// post: RecordTooLarge naming the first user whose record cannot fit a page
-Status checkRecordSizes(const std::string& path, const std::vector<UserRow>& rows) {
-    for (const UserRow& row : rows) {
-        if (row.name.size() > kMaxNameBytes) {
-            return Status(StatusCode::RecordTooLarge,
-                          path + ": user " + std::to_string(row.id) + ": record of " +
-                              std::to_string(kUserRecordFixedBytes + row.name.size()) +
-                              " bytes exceeds the " + std::to_string(kMaxRecordSize) +
-                              "-byte record limit");
-        }
-    }
-    return Status::okStatus();
-}
-
 Status writeMeta(BufferPool& pool, std::uint64_t users, std::uint64_t friendships) {
     Result<PageGuard> meta = pool.newPage(PageType::Meta);
     if (!meta.ok()) {
@@ -127,7 +99,7 @@ Status writeMeta(BufferPool& pool, std::uint64_t users, std::uint64_t friendship
 Status writeRecords(BufferPool& pool, const std::vector<UserRow>& rows) {
     RecordPageWriter users(pool, PageType::UserRecords);
     for (const UserRow& row : rows) {
-        const Status status = users.append(encodeUser(row));
+        const Status status = users.append(encodeUserRecord(row));
         if (!status.ok()) {
             return status;
         }
@@ -136,7 +108,7 @@ Status writeRecords(BufferPool& pool, const std::vector<UserRow>& rows) {
     RecordPageWriter friendships(pool, PageType::FriendRecords);
     for (const UserRow& row : rows) {
         for (std::uint64_t friendId : row.friends) {
-            const Status status = friendships.append(encodeFriendship(row.id, friendId));
+            const Status status = friendships.append(encodeFriendRecord(row.id, friendId));
             if (!status.ok()) {
                 return status;
             }
@@ -169,14 +141,18 @@ Result<MetaCounts> readMeta(BufferPool& pool, const std::string& path) {
         return Status(StatusCode::UnsupportedFormat,
                       path + ": unsupported page size " + std::to_string(pageSize));
     }
-    return MetaCounts{getU64(page, kMetaUserCountOffset), getU64(page, kMetaFriendCountOffset)};
+    return MetaCounts{getU64(page, kMetaUserCountOffset), getU64(page, kMetaFriendCountOffset),
+                      pageLsn(page)};
 }
 
-// Decodes record pages in file order into rows.
+// Decodes record pages in file order into rows and records where each record
+// and page lives.
 class RecordPageReader {
 public:
     // post: decoding fails as soon as either record total would pass meta
-    RecordPageReader(const std::string& path, const MetaCounts& meta) : path_(path), meta_(meta) {}
+    RecordPageReader(const std::string& path, const MetaCounts& meta) : path_(path), meta_(meta) {
+        contents_.maxPageLsn = meta.pageLsn;
+    }
 
     // pre: pages are passed in ascending id order, so every user is decoded before
     //      any friendship that names it
@@ -190,6 +166,11 @@ public:
                                       std::to_string(static_cast<std::uint16_t>(type)));
         }
         seenFriendPage_ = seenFriendPage_ || type == PageType::FriendRecords;
+        (type == PageType::UserRecords ? contents_.userPages : contents_.friendPages).push_back(id);
+        if (pageLsn(data) > contents_.maxPageLsn) {
+            contents_.maxPageLsn = pageLsn(data);
+            contents_.maxPageLsnPage = id;
+        }
         const SlottedPage page(data);
         const Status layout = page.validate();
         if (!layout.ok()) {
@@ -213,9 +194,10 @@ public:
 
     // post: Ok when the record totals equal the meta counts
     Status checkTotals() const {
-        if (rows_.size() != meta_.users || friendships_ != meta_.friendships) {
+        const std::size_t users = contents_.rows.size();
+        if (users != meta_.users || friendships_ != meta_.friendships) {
             return Status(StatusCode::Corruption,
-                          path_ + ": the store holds " + std::to_string(rows_.size()) +
+                          path_ + ": the store holds " + std::to_string(users) +
                               " user records and " + std::to_string(friendships_) +
                               " friendship records but its meta page records " +
                               std::to_string(meta_.users) + " and " +
@@ -224,7 +206,7 @@ public:
         return Status::okStatus();
     }
 
-    std::vector<UserRow> takeRows() { return std::move(rows_); }
+    StoreContents takeContents() { return std::move(contents_); }
 
 private:
     Status corruption(PageId id, const std::string& detail) const {
@@ -248,7 +230,8 @@ private:
             getU32(record, 24) != record.size() - kUserRecordFixedBytes) {
             return malformed(id, slot, "user");
         }
-        if (rows_.size() >= meta_.users) {
+        std::vector<UserRow>& rows = contents_.rows;
+        if (rows.size() >= meta_.users) {
             return pastMetaCount(id, slot, "user", meta_.users);
         }
         UserRow row;
@@ -258,8 +241,9 @@ private:
         for (std::byte b : record.subspan(kUserRecordFixedBytes)) {
             row.name.push_back(static_cast<char>(b));
         }
-        rowIndex_.emplace(row.id, rows_.size());
-        rows_.push_back(std::move(row));
+        rowIndex_.emplace(row.id, rows.size());
+        rows.push_back(std::move(row));
+        contents_.userLocations.push_back({id, slot});
         return Status::okStatus();
     }
 
@@ -275,7 +259,9 @@ private:
         if (it == rowIndex_.end()) {
             return corruption(id, "friendship of unknown user " + std::to_string(userId));
         }
-        rows_[it->second].friends.push_back(getU64(record, 8));
+        const std::uint64_t friendId = getU64(record, 8);
+        contents_.rows[it->second].friends.push_back(friendId);
+        contents_.friendLocations.push_back({userId, friendId, {id, slot}});
         ++friendships_;
         return Status::okStatus();
     }
@@ -283,22 +269,16 @@ private:
     const std::string& path_;
     MetaCounts meta_;
     bool seenFriendPage_ = false;
-    std::vector<UserRow> rows_;
+    StoreContents contents_;
     std::unordered_map<std::uint64_t, std::size_t> rowIndex_;
     std::uint64_t friendships_ = 0;
 };
 
-}  // namespace
-
-Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
-                 std::size_t cacheBytes) {
-    // Checked before create() truncates the file, so the one failure the
-    // caller causes by input never destroys the previous store.
-    const Status sizes = checkRecordSizes(path, rows);
-    if (!sizes.ok()) {
-        return sizes;
-    }
-    Result<DiskManager> created = DiskManager::create(path);
+// post: the meta page and every record are written to a fresh file at path
+//       and synced; the file is closed on return
+Status writeSnapshotFile(const std::string& path, const std::vector<UserRow>& rows,
+                         std::size_t cacheBytes) {
+    Result<DiskManager> created = DiskManager::createExclusive(path);
     if (!created.ok()) {
         return created.status();
     }
@@ -322,7 +302,103 @@ Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
     return status;
 }
 
+Status runStep(const std::function<Status(SnapshotStep)>& afterStep, SnapshotStep step) {
+    return afterStep ? afterStep(step) : Status::okStatus();
+}
+
+}  // namespace
+
+std::vector<std::byte> encodeUserRecord(const UserRow& row) {
+    std::vector<std::byte> record(kUserRecordFixedBytes + row.name.size());
+    putU64(record, 0, row.id);
+    putU64(record, 8, row.birthYear);
+    putU64(record, 16, row.zip);
+    putU32(record, 24, static_cast<std::uint32_t>(row.name.size()));
+    std::ranges::copy(std::as_bytes(std::span(row.name)),
+                      record.begin() + kUserRecordFixedBytes);
+    return record;
+}
+
+std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t userId,
+                                                             std::uint64_t friendId) {
+    std::array<std::byte, kFriendRecordBytes> record{};
+    putU64(record, 0, userId);
+    putU64(record, 8, friendId);
+    return record;
+}
+
+Status checkRecordSizes(const std::string& path, const std::vector<UserRow>& rows) {
+    for (const UserRow& row : rows) {
+        if (row.name.size() > kMaxNameBytes) {
+            return Status(StatusCode::RecordTooLarge,
+                          path + ": user " + std::to_string(row.id) + ": record of " +
+                              std::to_string(kUserRecordFixedBytes + row.name.size()) +
+                              " bytes exceeds the " + std::to_string(kMaxRecordSize) +
+                              "-byte record limit");
+        }
+    }
+    return Status::okStatus();
+}
+
+Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRow>& rows,
+                               std::size_t cacheBytes,
+                               const std::function<Status(SnapshotStep)>& afterStep) {
+    const std::string tempPath = path + ".tmp";
+    // A stale temp file, or a symlink planted at its name, is unlinked itself;
+    // createExclusive then refuses anything that appears there before it.
+    Status status = removeFileIfExists(tempPath);
+    if (!status.ok()) {
+        return status;
+    }
+    status = writeSnapshotFile(tempPath, rows, cacheBytes);
+    if (!status.ok()) {
+        // The first error is the one reported; the previous store at path is
+        // untouched either way.
+        static_cast<void>(removeFileIfExists(tempPath));
+        return status;
+    }
+    status = runStep(afterStep, SnapshotStep::TempSynced);
+    if (!status.ok()) {
+        return status;
+    }
+    status = replaceFileAtomically(tempPath, path);
+    if (!status.ok()) {
+        // Removes the temp file when the rename failed; after a rename whose
+        // directory sync failed nothing is left under that name.
+        static_cast<void>(removeFileIfExists(tempPath));
+        return status;
+    }
+    return runStep(afterStep, SnapshotStep::Renamed);
+}
+
+Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
+                 std::size_t cacheBytes) {
+    // Checked before anything is written, so the one failure the caller
+    // causes by input never touches the previous store.
+    Status status = checkRecordSizes(path, rows);
+    if (!status.ok()) {
+        return status;
+    }
+    status = refuseNonRegularPath(path);
+    if (!status.ok()) {
+        return status;
+    }
+    const std::string walPath = walPathFor(path);
+    std::error_code ignored;
+    if (std::filesystem::exists(std::filesystem::symlink_status(walPath, ignored))) {
+        return Status(StatusCode::InvalidArgument,
+                      walPath + ": a write-ahead log exists; write this store through DurableStore");
+    }
+    return writeSnapshotAtomically(path, rows, cacheBytes);
+}
+
 Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cacheBytes) {
+    const std::string walPath = walPathFor(path);
+    if (logFileHasRecords(walPath)) {
+        return Status(StatusCode::NeedsRecovery,
+                      walPath + ": holds write-ahead log records; open the store with "
+                                "DurableStore to recover them");
+    }
     Result<DiskManager> opened = DiskManager::openReadOnly(path);
     if (!opened.ok()) {
         // A size that is not a whole number of pages is the only Corruption
@@ -333,16 +409,25 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
         return opened.status();
     }
     DiskManager& disk = opened.value();
-    if (disk.pageCount() == 0) {
+    BufferPool pool(disk, cacheBytes);
+    Result<StoreContents> contents = readStoreContents(pool, disk.pageCount(), path);
+    if (!contents.ok()) {
+        return contents.status();
+    }
+    return std::move(contents.value().rows);
+}
+
+Result<StoreContents> readStoreContents(BufferPool& pool, PageId pageCount,
+                                        const std::string& path) {
+    if (pageCount == 0) {
         return notAGraphStoreFile(path);
     }
-    BufferPool pool(disk, cacheBytes);
     Result<MetaCounts> meta = readMeta(pool, path);
     if (!meta.ok()) {
         return meta.status();
     }
     RecordPageReader reader(path, meta.value());
-    for (PageId id = 1; id < disk.pageCount(); ++id) {
+    for (PageId id = 1; id < pageCount; ++id) {
         Result<PageGuard> fetched = pool.fetchPage(id);
         if (!fetched.ok()) {
             return fetched.status();
@@ -356,19 +441,7 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
     if (!totals.ok()) {
         return totals;
     }
-    return reader.takeRows();
-}
-
-Result<StoreContents> readStoreContents(BufferPool&, PageId, const std::string& path) {
-    return Status(StatusCode::IoError, path + ": readStoreContents is not implemented");
-}
-
-std::vector<std::byte> encodeUserRecord(const UserRow&) {
-    return {};
-}
-
-std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t, std::uint64_t) {
-    return {};
+    return reader.takeContents();
 }
 
 }  // namespace graphstore::storage

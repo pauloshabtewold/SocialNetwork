@@ -15,16 +15,19 @@ inline constexpr std::size_t kDefaultStoreCacheBytes = 64 * 4096;
 // Saves users and friendships to a page store file. Posts are not stored;
 // they stay on the text path.
 // pre: fname is a valid filename
-// post: overwrites fname and returns 0 with nothing written to diag, or
-//       returns -1 with one diag line:
+// post: replaces fname atomically and returns 0 with nothing written to diag,
+//       or returns -1 with one diag line:
 //       - a user whose record exceeds the page limit (a name longer than 4028
 //         bytes): "<file>: user <id>: record of <n> bytes exceeds the
-//         4056-byte record limit"; an existing file at fname is untouched
-//       - the file cannot be created: "<file>: cannot open file: <reason>"
-//       - a write or sync fails: "<file>: page <id>: <reason>" or
-//         "<file>: sync failed: <reason>"
-//       Any failure after the file is opened, and any crash during the save,
-//       leaves the previous file at fname truncated and lost.
+//         4056-byte record limit"
+//       - a symlink or other non-regular file at fname:
+//         "<file>: not a regular file"
+//       - a write-ahead log next to the store: "<file>.wal: a write-ahead log
+//         exists; write this store through DurableStore"
+//       - the file cannot be created: "<file>.tmp: cannot open file: <reason>"
+//       - a write, sync or rename fails: a line naming the file it concerns
+//       The rows go to <file>.tmp, which is synced and renamed over fname, so
+//       any failure or crash leaves the previous file at fname intact.
 //       cacheBytes bounds the buffer pool; see BufferPool.
 int saveUsersToStore(Network& network, const char* fname, std::ostream& diag = std::cerr,
                      std::size_t cacheBytes = kDefaultStoreCacheBytes);
@@ -32,6 +35,8 @@ int saveUsersToStore(Network& network, const char* fname, std::ostream& diag = s
 // pre: fname is a valid filename
 // post: appends the users in the store and returns 0 with nothing written to
 //       diag, or returns -1 with one diag line per problem:
+//       - unreplayed log records: "<file>.wal: holds write-ahead log
+//         records; open the store with DurableStore to recover them"
 //       - the file cannot be opened: "<file>: cannot open file: <reason>"
 //       - the file is not a store: "<file>: not a GraphStore file"
 //       - an unknown format: "<file>: unsupported format version <v>" or

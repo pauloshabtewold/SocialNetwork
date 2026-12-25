@@ -11,7 +11,8 @@ namespace graphstore::storage {
 // Owns one page file: a sequence of kPageSize pages, page N at byte offset
 // N * kPageSize. I/O goes through pread and pwrite rather than mmap so the
 // engine decides when and in which order every page reaches the file, which
-// write-ahead logging (log record before data page) depends on.
+// write-ahead logging (log record before data page) depends on. DiskManager
+// never sets a page LSN: the durable store stamps it before a page is logged.
 //
 // Move-only: a move hands the file descriptor over and leaves the source closed.
 class DiskManager {
@@ -26,7 +27,13 @@ public:
     static Result<DiskManager> openReadWrite(const std::string& path);
     // post: as openReadWrite, with a descriptor that cannot write
     static Result<DiskManager> openReadOnly(const std::string& path);
+    // post: creates path and never opens an existing file; IoError when path
+    //       exists, including as a symlink
     static Result<DiskManager> createExclusive(const std::string& path);
+    // post: as openReadWrite, but a size that is not a whole number of pages is
+    //       accepted: pageCount() is rounded up, so the partial last page reads
+    //       as OutOfRange "the file ends inside the page" and recovery can
+    //       rewrite it
     static Result<DiskManager> openForRecovery(const std::string& path);
 
     DiskManager(const DiskManager&) = delete;
@@ -51,15 +58,16 @@ public:
     // post: pages in the file at open plus pages allocated since
     PageId pageCount() const;
 
-    // The single durability helper: Ok once the written pages are on stable
-    // storage as far as the OS can promise it.
+    // post: Ok once the written pages are on stable storage as far as the OS
+    //       can promise it (syncFile in file_util.h)
     Status sync();
 
     const std::string& path() const;
 
 private:
     DiskManager(int fd, std::string path, PageId pageCount);
-    static Result<DiskManager> openWithFlags(const std::string& path, int flags);
+    enum class SizeRule { WholePages, AllowPartialLastPage };
+    static Result<DiskManager> openWithFlags(const std::string& path, int flags, SizeRule rule);
     void closeFile();
 
     int fd_ = -1;

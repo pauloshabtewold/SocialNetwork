@@ -18,6 +18,8 @@ enum class StatusCode {
     RecordTooLarge,
     NotAGraphStoreFile,
     UnsupportedFormat,
+    // The store has write-ahead log records that only DurableStore::open
+    // replays; reading the data file alone would hide confirmed changes.
     NeedsRecovery,
 };
 
@@ -65,9 +67,11 @@ public:
     const T& value() const& { return std::get<T>(state_); }
     T&& value() && { return std::get<T>(std::move(state_)); }
 
-    // post: Ok when a value is held, otherwise the stored error
-    Status status() const {
-        return ok() ? Status::okStatus() : std::get<Status>(state_);
+    // post: Ok when a value is held, otherwise the stored error; the reference
+    //       stays valid as long as this Result does
+    const Status& status() const {
+        static const Status okResult = Status::okStatus();
+        return ok() ? okResult : std::get<Status>(state_);
     }
 
 private:
