@@ -5,99 +5,204 @@
 #include <cstdlib>
 #include <queue>
 #include <stack>
+#include <utility>
+
+namespace graphstore::detail {
+
+// One parsed post record of a posts file.
+struct PostRecord {
+    std::size_t id = 0;
+    std::size_t idLine = 0;
+    std::string message;
+    std::size_t ownerId = 0;
+    std::size_t likes = 0;
+    bool incoming = false;
+    std::string accessType;
+    std::size_t accessLine = 0;
+    std::string authorName;
+};
+
+}  // namespace graphstore::detail
+
+namespace {
+
+using graphstore::detail::PostRecord;
+
+// At most 20 reactors per kind; a design constant, not a measured value.
+constexpr std::size_t kMaxReactionsPerKind = 20;
+
+// Reads a file line by line and remembers the 1-based number of the last line
+// read, so load diagnostics can name file:line.
+class LineReader {
+public:
+    explicit LineReader(const char* fname) : in_(fname) {}
+
+    bool isOpen() const { return static_cast<bool>(in_); }
+
+    bool next(std::string& line) {
+        if (!std::getline(in_, line)) {
+            return false;
+        }
+        ++lineNo_;
+        return true;
+    }
+
+    int peek() { return in_.peek(); }
+
+    std::size_t lineNo() const { return lineNo_; }
+
+private:
+    std::ifstream in_;
+    std::size_t lineNo_ = 0;
+};
+
+// One parsed user record of a users file.
+struct UserRecord {
+    std::size_t id = 0;
+    std::size_t idLine = 0;
+    std::string name;
+    std::size_t year = 0;
+    std::size_t zip = 0;
+    std::vector<std::size_t> friends;
+    std::size_t friendsLine = 0;
+};
+
+// post: returns the number at the start of text, or 0 when there is none
+std::size_t parseSize(const std::string& text) {
+    std::stringstream ss(text);
+    std::size_t value = 0;
+    ss >> value;
+    return value;
+}
+
+// writeUsers indents every field with a TAB, so names are trimmed on read to
+// make a save-then-load return the original name.
+std::string trimLeading(const std::string& text) {
+    const std::size_t first = text.find_first_not_of(" \t");
+    return first == std::string::npos ? std::string() : text.substr(first);
+}
+
+// post: fills record from the next five lines and returns true, or returns
+//       false when the file ends first
+bool readUserRecord(LineReader& in, UserRecord& record) {
+    std::string idLine, nameLine, yearLine, zipLine, friendsLine;
+    if (!in.next(idLine)) {
+        return false;
+    }
+    record.idLine = in.lineNo();
+    if (!in.next(nameLine) || !in.next(yearLine) || !in.next(zipLine) || !in.next(friendsLine)) {
+        return false;
+    }
+    record.friendsLine = in.lineNo();
+    record.id = parseSize(idLine);
+    record.name = trimLeading(nameLine);
+    record.year = parseSize(yearLine);
+    record.zip = parseSize(zipLine);
+    std::stringstream fs(friendsLine);
+    std::size_t friendId = 0;
+    while (fs >> friendId) {
+        record.friends.push_back(friendId);
+    }
+    return true;
+}
+
+// post: fills record from the next four lines, plus the access type and author
+//       lines when the next line starts with 'p' (public or private), and
+//       returns true, or returns false when the file ends first
+bool readPostRecord(LineReader& in, PostRecord& record) {
+    std::string idLine, ownerLine, likesLine;
+    if (!in.next(idLine)) {
+        return false;
+    }
+    record.idLine = in.lineNo();
+    if (!in.next(record.message) || !in.next(ownerLine) || !in.next(likesLine)) {
+        return false;
+    }
+    record.id = parseSize(idLine);
+    record.ownerId = parseSize(ownerLine);
+    record.likes = parseSize(likesLine);
+    record.incoming = in.peek() == 'p';
+    if (!record.incoming) {
+        return true;
+    }
+    if (!in.next(record.accessType)) {
+        return false;
+    }
+    record.accessLine = in.lineNo();
+    return in.next(record.authorName);
+}
+
+}  // namespace
 
 // Default constructor
 // pre: none
 // post: creates a Network object with default values
-Network::Network() {}
+Network::Network() : rng_(std::random_device{}()) {}
 
-// Destructor
-// pre: none
-// post: destroys the Network
-Network::~Network() {
-    for (User* user : users_) {
-        delete user;
-    }
+void Network::setRandomSeed(std::uint32_t seed) {
+    rng_.seed(seed);
 }
 
 // pre: fname is a valid filename
-// post: initializes the information from the file
-int Network::readUsers(const char* fname) {
-    std::ifstream myFile(fname);
-    
-    if (!myFile) {
+// post: appends the users in the file; see network.h for the rejection rules
+int Network::readUsers(const char* fname, std::ostream& diag) {
+    LineReader in(fname);
+    if (!in.isOpen()) {
         return -1;
     }
-    std::string numUsersStr;
-
-    if (!std::getline(myFile, numUsersStr)) {
-        myFile.close();
+    std::string countLine;
+    if (!in.next(countLine)) {
         return -1;
     }
+    const std::size_t count = parseSize(countLine);
+    const std::size_t firstId = users_.size();
+    std::vector<std::size_t> friendLines;
+    int status = 0;
 
-    std::stringstream ss(numUsersStr);
-    std::size_t numUsers;
-    ss >> numUsers;
-
-    for (std::size_t i = 0; i < numUsers; i++) {
-        std::string idStr, name_, yearStr, zipStr;
-
-        if (!std::getline(myFile, idStr)) {
-            myFile.close();
-            return -1;
+    for (std::size_t i = 0; i < count; i++) {
+        UserRecord record;
+        if (!readUserRecord(in, record)) {
+            status = -1;
+            break;
         }
-
-        std::stringstream ss(idStr);
-        std::size_t id_;
-        ss >> id_;
-        
-        if (!std::getline(myFile, name_)) {
-            myFile.close();
-            return -1;
+        // Every traversal indexes users_ by id, so a record whose id is not
+        // its position would make later lookups read the wrong user.
+        const std::size_t position = users_.size();
+        if (record.id != position) {
+            diag << fname << ":" << record.idLine << ": user id " << record.id
+                 << " does not match position " << position << "\n";
+            status = -1;
+            break;
         }
-
-        if (!std::getline(myFile, yearStr)) {
-            myFile.close();
-            return -1;
-        }
-
-        std::stringstream ds(yearStr);
-        std::size_t year_;
-        ds >> year_;
-
-        if (!std::getline(myFile, zipStr)) {
-            myFile.close();
-            return -1;
-        }
-
-        std::stringstream xs(zipStr);
-        std::size_t zip_;
-        xs >> zip_;
-
-        std::string friendsIdStr;
-
-        if (!std::getline(myFile, friendsIdStr)) {
-            myFile.close();
-            return -1;
-        }
-
-        std::stringstream fs(friendsIdStr);
-        std::vector<std::size_t> friends_;
-        std::size_t friendId;
-
-        while (fs >> friendId) {
-            
-            friends_.push_back(friendId);  
-        }
-
-        User* user = new User(id_, name_, year_, zip_, friends_); 
-        addUser(user);
+        friendLines.push_back(record.friendsLine);
+        addUser(std::make_unique<User>(record.id, record.name, record.year, record.zip,
+                                       std::move(record.friends)));
     }
 
-    myFile.close();
-    return 0;
+    // Friend ids are checked after the loop because a friend line may name a
+    // user that appears later in the file.
+    if (dropUnknownFriends(fname, firstId, friendLines, diag) > 0) {
+        status = -1;
+    }
+    return status;
 }
 
+std::size_t Network::dropUnknownFriends(const char* fname, std::size_t firstId,
+                                        const std::vector<std::size_t>& friendLines,
+                                        std::ostream& diag) {
+    std::size_t dropped = 0;
+    for (std::size_t i = 0; i < friendLines.size(); i++) {
+        User* user = users_[firstId + i].get();
+        for (std::size_t friendId : user->getFriends()) {
+            if (friendId >= numUsers()) {
+                diag << fname << ":" << friendLines[i] << ": unknown friend id " << friendId << "\n";
+                user->deleteFriend(friendId);
+                dropped++;
+            }
+        }
+    }
+    return dropped;
+}
 
 // pre: fname is a valid filename
 // post: writes the information into the file
@@ -110,7 +215,7 @@ int Network::writeUsers(const char* fname) {
 
     outFile << numUsers() << std::endl;
 
-    for (User* user : users_) {
+    for (const auto& user : users_) {
 
         outFile << user->getId() << ":" << std::endl;
         outFile << "\t" << user->getName() << std::endl;
@@ -131,10 +236,10 @@ int Network::writeUsers(const char* fname) {
     return 0;
 }
 
-// pre: User is a valid pointer to the User object
-// post: adds the User to the network
-void Network::addUser(User* user) {
-    users_.push_back(user);
+// pre: user is not null
+// post: the network owns the User
+void Network::addUser(std::unique_ptr<User> user) {
+    users_.push_back(std::move(user));
 }
 
 // pre: s1 and s2 are valid names
@@ -143,12 +248,12 @@ int Network::addConnection(std::string s1, std::string s2) {
     User* user1 = nullptr;
     User* user2 = nullptr;
 
-    for (User* user : users_) {
+    for (const auto& user : users_) {
         if (user->getName() == s1) {
-            user1 = user;
+            user1 = user.get();
         } 
         else if (user->getName() == s2) {
-            user2 = user;
+            user2 = user.get();
         }
     }
 
@@ -168,12 +273,12 @@ int Network::removeConnection(std::string s1,std::string s2) {
     User* user1 = nullptr;
     User* user2 = nullptr;
 
-    for (User* user : users_) {
+    for (const auto& user : users_) {
         if (user->getName() == s1) {
-            user1 = user;
+            user1 = user.get();
         } 
         else if (user->getName() == s2) {
-            user2 = user;
+            user2 = user.get();
         }
     }
 
@@ -190,7 +295,7 @@ int Network::removeConnection(std::string s1,std::string s2) {
 // pre: name is a valid name
 // post: returns the corresponding ID for the User, or -1 if not found
 std::size_t Network::getId(std::string name) {
-    for (User* user : users_) {
+    for (const auto& user : users_) {
         if (user->getName() == name) {
             return user->getId();
         }
@@ -207,9 +312,9 @@ std::size_t Network::numUsers() {
 // pre: id is a valid ID
 // post: returns a pointer to the corresponding User, or nullptr if not found
 User* Network::getUser(std::size_t id) {
-    for (User* user : users_) {
+    for (const auto& user : users_) {
         if (user->getId() == id) {
-            return user;
+            return user.get();
         }
     }
 
@@ -220,6 +325,11 @@ User* Network::getUser(std::size_t id) {
 // post: returns a vector containing the shortest path of IDs
 std::vector<std::size_t> Network::shortestPath(std::size_t from, std::size_t to) {
     std::vector<std::size_t> shortestpath;
+    // The arrays below are indexed by id, so an out-of-range id is undefined
+    // behavior without this check; distanceUser and suggestFriends check too.
+    if (from >= numUsers() || to >= numUsers()) {
+        return shortestpath;
+    }
     std::vector<std::size_t> prev(numUsers(), -1);
     std::queue<std::size_t> q;
     std::vector<bool> visited(numUsers(), 0);
@@ -265,6 +375,10 @@ std::vector<std::size_t> Network::shortestPath(std::size_t from, std::size_t to)
 // post: if no user is found at the distance, then to is set to -1
 std::vector<std::size_t> Network::distanceUser(std::size_t from, std::size_t& to, std::size_t distance) {
     std::vector<std::size_t> finalpath;
+    if (from >= numUsers()) {
+        to = -1;
+        return finalpath;
+    }
     
     for (std::size_t id_ = 0; id_ < numUsers(); id_++) {
         if (id_ != from) {
@@ -284,6 +398,10 @@ std::vector<std::size_t> Network::distanceUser(std::size_t from, std::size_t& to
 // pre: who is a valid id
 // post: returns a vector containing the ids of users who have the highest score and sets the score to the maximum score found
 std::vector<std::size_t> Network::suggestFriends(std::size_t who, std::size_t& score) {
+    if (who >= numUsers()) {
+        score = 0;
+        return {};
+    }
     std::vector<std::size_t> testdistance(numUsers(), 0);
     score = -1;
     for (std::size_t i = 0; i < numUsers(); i++) {
@@ -380,140 +498,122 @@ std::vector<std::size_t> Network::dfs(std::size_t id_, std::vector<bool>& visite
 }
 
 // pre: ownerId is a valid user ID, incoming is a boolean that specifies whether the post is incoming or not, author is a valid user ID, and isPublic is a boolean that specifies whether the post is public or not
-// post: adds a new user post to the network with the provided parameters
+// post: adds a new user post with the next free post id; adds nothing when the owner, or the author of an incoming post, is unknown
 void Network::addPost(std::size_t ownerId, std::string message, std::size_t likes, bool incoming, std::size_t author, bool isPublic) {
     User* user = getUser(ownerId);
-
-    if (user != nullptr) {
-        Post* newPost;
-
-        if (incoming) {
-            std::string authorName = getUser(author)->getName();
-            newPost = new IncomingPost(user->getId(), message, likes, isPublic, authorName);
-        } 
-
-        else {
-            newPost = new Post(user->getId(), message, likes);
-        }
-
-        user->addPost(newPost);
+    if (user == nullptr) {
+        return;
     }
+
+    std::unique_ptr<Post> newPost;
+    if (incoming) {
+        User* authorUser = getUser(author);
+        if (authorUser == nullptr) {
+            return;
+        }
+        newPost = std::make_unique<IncomingPost>(nextPostId_, message, likes, isPublic,
+                                                 authorUser->getName(), randomReactions());
+    }
+
+    else {
+        newPost = std::make_unique<Post>(nextPostId_, message, likes, randomReactions());
+    }
+
+    nextPostId_++;
+    user->addPost(std::move(newPost));
 }
 
 // pre: name is a valid user name, howMany is a positive integer, showOnlyPublic is a boolean
-// post: returns a string containing the most recent howMany posts for the user with the specified name
+// post: returns non-owning pointers to the first howMany posts in load order, or an empty vector when no user has the name
 std::vector<Post*> Network::displayPosts(std::string name, std::size_t howMany, bool showOnlyPublic) {
-    User* user = nullptr;
-    for (User* curr : users_) {
-        
+    for (const auto& curr : users_) {
         if (curr->getName() == name) {
-            user = curr;
-            break;
+            return curr->displayPosts(howMany, showOnlyPublic);
         }
     }
-
-    if (user != nullptr) {
-        return user->displayPosts(howMany, showOnlyPublic);
-    } 
+    return {};
 }
 
 // Pre: fname is a valid filename
-// Post: reads posts from the file and stores them
-int Network::readPosts(const char* fname) {
-    std::ifstream myFile(fname);
-    
-    if (!myFile) {
+// Post: stores the posts in the file; see network.h for the rejection rules
+int Network::readPosts(const char* fname, std::ostream& diag) {
+    LineReader in(fname);
+    if (!in.isOpen()) {
         return -1;
     }
-    std::string numPostsStr;
-
-    if (!std::getline(myFile, numPostsStr)) {
-        myFile.close();
+    std::string countLine;
+    if (!in.next(countLine)) {
         return -1;
     }
+    const std::size_t count = parseSize(countLine);
+    int status = 0;
 
-    std::stringstream ss(numPostsStr);
-    std::size_t numPosts;
-    ss >> numPosts;
-
-    for (std::size_t i = 0; i < numPosts; i++) {
-        std::string messageidStr, message_, ownerIdStr, num_likesStr, accessType, authorName;
-        bool isPublic=false;
-
-        if (!std::getline(myFile, messageidStr)) {
-            myFile.close();
+    for (std::size_t i = 0; i < count; i++) {
+        PostRecord record;
+        if (!readPostRecord(in, record)) {
             return -1;
         }
-
-        std::stringstream ss(messageidStr);
-        std::size_t messageid_;
-        ss >> messageid_;
-        
-        if (!std::getline(myFile, message_)) {
-            myFile.close();
-            return -1;
-        }
-
-        if (!std::getline(myFile, ownerIdStr)) {
-            myFile.close();
-            return -1;
-        }
-
-        std::stringstream ds(ownerIdStr);
-        std::size_t ownerId;
-        ds >> ownerId;
-
-        if (!std::getline(myFile, num_likesStr)) {
-            myFile.close();
-            return -1;
-        }
-
-        std::stringstream xs(num_likesStr);
-        std::size_t num_likes;
-        xs >> num_likes;
-
-        char nextChar = myFile.peek();
-
-        if (nextChar == 'p') {
-            
-            if (!std::getline(myFile, accessType)) {
-                myFile.close();
-                return -1;
-            }
-
-            if (!std::getline(myFile, authorName)) {
-                myFile.close();
-                return -1;
-            }
-        
-
-            if (accessType == "public") {
-                isPublic = true;
-            } 
-
-            else if (accessType == "private") {
-                isPublic = false;
-            } 
-
-            else {
-                std::cout<< "error" << std::endl;
-            }
-
-            User* user = getUser(ownerId);
-            user->addPost(new IncomingPost(messageid_, message_, num_likes, isPublic, authorName));
-
-            User* newUser = getUser(getId(authorName));
-            newUser->addPost(new Post(messageid_, message_, num_likes));
-
-        }
-        else {
-        User* user = getUser(ownerId);
-        user->addPost(new Post(messageid_, message_, num_likes));
+        if (!storeLoadedPost(record, fname, diag)) {
+            status = -1;
         }
     }
-    return 0;
+    return status;
 }
 
+bool Network::storeLoadedPost(const PostRecord& record, const char* fname, std::ostream& diag) {
+    User* owner = getUser(record.ownerId);
+    if (owner == nullptr) {
+        diag << fname << ":" << record.idLine << ": unknown owner id " << record.ownerId << "\n";
+        return false;
+    }
 
+    if (!record.incoming) {
+        owner->addPost(std::make_unique<Post>(record.id, record.message, record.likes, randomReactions()));
+    }
+    else {
+        User* author = getUser(getId(record.authorName));
+        if (author == nullptr) {
+            diag << fname << ":" << record.idLine << ": unknown author \"" << record.authorName
+                 << "\" for post id " << record.id << "\n";
+            return false;
+        }
+        // An access line other than public or private loads as private and is
+        // reported so the file can be fixed.
+        const bool isPublic = record.accessType == "public";
+        if (!isPublic && record.accessType != "private") {
+            diag << fname << ":" << record.accessLine << ": unknown access type \"" << record.accessType
+                 << "\" for post id " << record.id << "\n";
+        }
+        owner->addPost(std::make_unique<IncomingPost>(record.id, record.message, record.likes, isPublic,
+                                                      record.authorName, randomReactions()));
+        author->addPost(std::make_unique<Post>(record.id, record.message, record.likes, randomReactions()));
+    }
 
+    nextPostId_ = std::max(nextPostId_, record.id + 1);
+    return true;
+}
 
+Post::Reactions Network::randomReactions() {
+    Post::Reactions reactions;
+    reactions.laughed = randomReactorIds();
+    reactions.loved = randomReactorIds();
+    reactions.hated = randomReactorIds();
+    return reactions;
+}
+
+// Reactor ids are drawn from existing users so none can dangle, and the count
+// is capped at numUsers() because more distinct ids than users cannot exist.
+std::vector<std::size_t> Network::randomReactorIds() {
+    const std::size_t users = numUsers();
+    std::uniform_int_distribution<std::size_t> countDist(0, std::min(kMaxReactionsPerKind, users));
+    const std::size_t count = countDist(rng_);
+    std::vector<std::size_t> ids;
+    // Floyd's sampling draws count distinct ids in exactly count steps, so the
+    // loop stays bounded even when count equals the number of users.
+    for (std::size_t j = users - count; j < users; j++) {
+        const std::size_t candidate = std::uniform_int_distribution<std::size_t>(0, j)(rng_);
+        const bool taken = std::find(ids.begin(), ids.end(), candidate) != ids.end();
+        ids.push_back(taken ? j : candidate);
+    }
+    return ids;
+}

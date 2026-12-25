@@ -1,23 +1,33 @@
 #ifndef POST_H
 #define POST_H
 
+#include <cstddef>
 #include <string>
-#include <cstdlib>
 #include <vector>
-#include <ctime>
 #include <algorithm>
 class User;
 
 
 class Post {
 public:
+    // Ids of the users who reacted to a post, one list per reaction kind.
+    struct Reactions {
+        std::vector<std::size_t> laughed;
+        std::vector<std::size_t> loved;
+        std::vector<std::size_t> hated;
+    };
+
     // pre: none
     // post: creates a Post object with id = 0, an empty message, zero likes, zero laughs, zero loves, and zero hates
     Post();
 
     // pre: none
-    // post: creates a Post object with the specified id, message, and likes, as well as a random number up to 20 of laughs, loves, and hates
-    Post(std::size_t id, std::string message, std::size_t likes);
+    // post: creates a Post object with the specified id, message, likes and reactor ids
+    Post(std::size_t id, std::string message, std::size_t likes, Reactions reactions);
+
+    // Users own posts through std::unique_ptr<Post> that may hold an
+    // IncomingPost, so deleting through the base must run the derived destructor.
+    virtual ~Post() = default;
 
     // pre: none
     // post: returns a string containing the post message and the number of likes
@@ -60,35 +70,24 @@ public:
     std::vector<std::size_t>& getUsersWhoHated();
 
     //pre: none
-    //post: returns amount of users who laughed
+    //post: returns the number of users who laughed, the size of getUsersWhoLaughed()
     std::size_t getLaughs();
 
     //pre: none
-    //post: returns amount of users who loved
+    //post: returns the number of users who loved, the size of getUsersWhoLoved()
     std::size_t getLoves();
 
     //pre: none
-    //post: returns amount of users who hated
+    //post: returns the number of users who hated, the size of getUsersWhoHated()
     std::size_t getHates();
 
 private:
     std::size_t id_;
     std::string message_;
     std::size_t likes_;
-    std::size_t laughs_;
-    std::size_t loves_;
-    std::size_t hates_;
     std::vector<std::size_t> usersWhoLaughed_;
     std::vector<std::size_t> usersWhoLoved_;
     std::vector<std::size_t> usersWhoHated_;
-
-    //pre: none
-    //post: creates a random number up to 20
-    std::size_t generateRandomNumberToTwenty();
-
-    //pre:valid number count
-    //post: creates a vector of random numbers that are not repeated up to count
-    std::vector<std::size_t> generateRandomNumbers(std::size_t count);
 };
 
 #endif
