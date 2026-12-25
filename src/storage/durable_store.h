@@ -41,10 +41,22 @@ enum class CrashPoint {
     ReplaceAfterSnapshotRename,
     RecoveryAfterReplay,
     RecoveryAfterDataSync,
+    ReplaceAfterIndexRemove,
+    IndexBuildAfterTempSync,
+    IndexBuildAfterRename,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
 std::string_view crashPointName(CrashPoint point);
+
+// Tallest B+ tree an index may hold.
+inline constexpr std::uint16_t kMaxIndexHeight = 4;
+
+// Which pages a lookup reads: the index trees or every record page.
+enum class LookupPath {
+    Index,
+    Scan,
+};
 
 // Design defaults, not measured optima.
 struct DurableOptions {
@@ -58,6 +70,8 @@ struct DurableOptions {
     // and a later step cannot turn that into an error.
     std::uint64_t checkpointRecords = 4096;
     CrashPoint crashPoint = CrashPoint::None;
+    std::size_t indexCacheBytes = 64 * kPageSize;
+    std::uint16_t indexMaxHeight = kMaxIndexHeight;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
@@ -135,6 +149,20 @@ public:
 
     // post: every row in file order, read through the buffer pool
     Result<std::vector<UserRow>> readAll();
+
+    Result<std::optional<UserRow>> findUser(std::uint64_t id, LookupPath path = LookupPath::Index);
+    Result<std::vector<std::uint64_t>> friendsOf(std::uint64_t id,
+                                                 LookupPath path = LookupPath::Index);
+    Result<bool> isFriend(std::uint64_t userId, std::uint64_t friendId,
+                          LookupPath path = LookupPath::Index);
+    Status verifyIndex();
+
+    struct PoolStats {
+        BufferPool::Stats data;
+        BufferPool::Stats index;
+    };
+    PoolStats poolStats() const;
+    std::uint64_t indexPageCount() const;
 
     std::uint64_t userCount() const;
     std::uint64_t friendRecordCount() const;

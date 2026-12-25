@@ -85,6 +85,7 @@ Status checkRecordSizes(const std::string& path, const std::vector<UserRow>& row
 // distinct file state.
 enum class SnapshotStep {
     TempSynced,
+    IndexRemoved,
     Renamed,
 };
 

@@ -2,8 +2,11 @@
 #define GRAPHSTORE_DB_DURABLE_NETWORK_H
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "graph/network.h"
 #include "storage/durable_store.h"
@@ -62,6 +65,14 @@ public:
 
     // post: what the replay at open did
     const storage::RecoveryReport& recovery() const;
+
+    storage::Result<std::optional<storage::UserRow>> findUser(
+        std::size_t id, storage::LookupPath path = storage::LookupPath::Index);
+    storage::Result<std::vector<std::uint64_t>> friendsOf(
+        std::size_t id, storage::LookupPath path = storage::LookupPath::Index);
+    storage::Result<bool> isFriend(std::size_t a, std::size_t b,
+                                   storage::LookupPath path = storage::LookupPath::Index);
+    storage::Status verifyIndex();
 
 private:
     std::unique_ptr<storage::DurableStore> store_;

@@ -39,6 +39,9 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::ReplaceAfterSnapshotRename: return "ReplaceAfterSnapshotRename";
         case CrashPoint::RecoveryAfterReplay: return "RecoveryAfterReplay";
         case CrashPoint::RecoveryAfterDataSync: return "RecoveryAfterDataSync";
+        case CrashPoint::ReplaceAfterIndexRemove: return "ReplaceAfterIndexRemove";
+        case CrashPoint::IndexBuildAfterTempSync: return "IndexBuildAfterTempSync";
+        case CrashPoint::IndexBuildAfterRename: return "IndexBuildAfterRename";
     }
     return "Unknown";
 }
@@ -836,6 +839,30 @@ Result<std::vector<UserRow>> DurableStore::readAll() {
         return contents.status();
     }
     return std::move(contents.value().rows);
+}
+
+Result<std::optional<UserRow>> DurableStore::findUser(std::uint64_t, LookupPath) {
+    return Status(StatusCode::InvalidArgument, "findUser is not implemented");
+}
+
+Result<std::vector<std::uint64_t>> DurableStore::friendsOf(std::uint64_t, LookupPath) {
+    return Status(StatusCode::InvalidArgument, "friendsOf is not implemented");
+}
+
+Result<bool> DurableStore::isFriend(std::uint64_t, std::uint64_t, LookupPath) {
+    return Status(StatusCode::InvalidArgument, "isFriend is not implemented");
+}
+
+Status DurableStore::verifyIndex() {
+    return Status(StatusCode::InvalidArgument, "verifyIndex is not implemented");
+}
+
+DurableStore::PoolStats DurableStore::poolStats() const {
+    return {};
+}
+
+std::uint64_t DurableStore::indexPageCount() const {
+    return 0;
 }
 
 std::uint64_t DurableStore::userCount() const {

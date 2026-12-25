@@ -98,4 +98,22 @@ const storage::RecoveryReport& DurableNetwork::recovery() const {
     return store_->lastRecovery();
 }
 
+storage::Result<std::optional<storage::UserRow>> DurableNetwork::findUser(std::size_t,
+                                                                         storage::LookupPath) {
+    return storage::Status(storage::StatusCode::InvalidArgument, "findUser is not implemented");
+}
+
+storage::Result<std::vector<std::uint64_t>> DurableNetwork::friendsOf(std::size_t,
+                                                                      storage::LookupPath) {
+    return storage::Status(storage::StatusCode::InvalidArgument, "friendsOf is not implemented");
+}
+
+storage::Result<bool> DurableNetwork::isFriend(std::size_t, std::size_t, storage::LookupPath) {
+    return storage::Status(storage::StatusCode::InvalidArgument, "isFriend is not implemented");
+}
+
+storage::Status DurableNetwork::verifyIndex() {
+    return storage::Status(storage::StatusCode::InvalidArgument, "verifyIndex is not implemented");
+}
+
 }  // namespace graphstore
