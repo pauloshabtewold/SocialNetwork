@@ -14,7 +14,9 @@
 //
 // verify replays the C lines into a model, resolves the one attempt a kill may
 // have left in flight by comparing exact state, appends "R <seq> applied" or
-// "R <seq> absent", and exits 1 on the first difference.
+// "R <seq> absent", then checks the B+ tree index of store.gsdb.idx against
+// the recovered records with verifyIndex, and exits 1 on the first
+// difference.
 //
 // Exit codes: 0 done, 1 mismatch, 2 usage, 3 an unresolved attempt or torn
 // line in ops.log, 4 a store error.
@@ -556,6 +558,12 @@ int verifyMode(const std::string& dir) {
         return kExitMismatch;
     }
 
+    // The index must agree with the records the log recovered, key by key.
+    if (const Status index = db.verifyIndex(); !index.ok()) {
+        std::cout << "MISMATCH index " << index.message() << "\n";
+        return kExitMismatch;
+    }
+
     const auto& report = db.recovery();
     const Status closed = db.close();
     if (!closed.ok()) {
@@ -568,7 +576,7 @@ int verifyMode(const std::string& dir) {
               << " images_applied=" << report.imagesApplied
               << " pages_repaired=" << report.pagesRepaired
               << " torn_bytes_cut=" << report.tornBytesCut << " recovery_us=" << recoveryUs
-              << "\n";
+              << " index=ok index_rebuilt=" << report.indexRebuilt << "\n";
     return 0;
 }
 
