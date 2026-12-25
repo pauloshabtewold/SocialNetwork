@@ -10,6 +10,11 @@ endfunction()
 set(GRAPHSTORE_SANITIZE "" CACHE STRING
   "Sanitizers for every target, as a CMake list such as address;undefined")
 
+# address,undefined (the -fsanitize spelling) is accepted too. Normalised once
+# here so the -fsanitize flags below and the IN_LIST canary registration in
+# tests/sanitizer read the same list.
+string(REPLACE "," ";" GRAPHSTORE_SANITIZE "${GRAPHSTORE_SANITIZE}")
+
 # Applied as global options rather than per target so GoogleTest is built with
 # the same instrumentation: an uninstrumented gtest_main can hide reports that
 # cross the library boundary.
