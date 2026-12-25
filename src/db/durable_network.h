@@ -12,6 +12,7 @@
 #include "storage/durable_store.h"
 #include "storage/recovery.h"
 #include "storage/status.h"
+#include "storage/user_store.h"
 
 namespace graphstore {
 
@@ -20,7 +21,8 @@ namespace graphstore {
 // only after the store returned Ok, so Ok means the change survives a crash
 // and an error leaves the Network unchanged. Methods take user ids, not
 // names: Network::addConnection matches names by last hit. Posts are not
-// stored.
+// stored. The lookups read the store's pages (its index or its record pages),
+// not the in-memory Network.
 //
 // Not copyable or movable; held by std::unique_ptr.
 class DurableNetwork {
@@ -66,6 +68,8 @@ public:
     // post: what the replay at open did
     const storage::RecoveryReport& recovery() const;
 
+    // post: what DurableStore::findUser, friendsOf, isFriend and verifyIndex
+    //       return for the same store
     storage::Result<std::optional<storage::UserRow>> findUser(
         std::size_t id, storage::LookupPath path = storage::LookupPath::Index);
     storage::Result<std::vector<std::uint64_t>> friendsOf(

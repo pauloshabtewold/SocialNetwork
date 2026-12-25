@@ -98,22 +98,23 @@ const storage::RecoveryReport& DurableNetwork::recovery() const {
     return store_->lastRecovery();
 }
 
-storage::Result<std::optional<storage::UserRow>> DurableNetwork::findUser(std::size_t,
-                                                                         storage::LookupPath) {
-    return storage::Status(storage::StatusCode::InvalidArgument, "findUser is not implemented");
+storage::Result<std::optional<storage::UserRow>> DurableNetwork::findUser(
+    std::size_t id, storage::LookupPath path) {
+    return store_->findUser(id, path);
 }
 
-storage::Result<std::vector<std::uint64_t>> DurableNetwork::friendsOf(std::size_t,
-                                                                      storage::LookupPath) {
-    return storage::Status(storage::StatusCode::InvalidArgument, "friendsOf is not implemented");
+storage::Result<std::vector<std::uint64_t>> DurableNetwork::friendsOf(std::size_t id,
+                                                                      storage::LookupPath path) {
+    return store_->friendsOf(id, path);
 }
 
-storage::Result<bool> DurableNetwork::isFriend(std::size_t, std::size_t, storage::LookupPath) {
-    return storage::Status(storage::StatusCode::InvalidArgument, "isFriend is not implemented");
+storage::Result<bool> DurableNetwork::isFriend(std::size_t a, std::size_t b,
+                                               storage::LookupPath path) {
+    return store_->isFriend(a, b, path);
 }
 
 storage::Status DurableNetwork::verifyIndex() {
-    return storage::Status(storage::StatusCode::InvalidArgument, "verifyIndex is not implemented");
+    return store_->verifyIndex();
 }
 
 }  // namespace graphstore
