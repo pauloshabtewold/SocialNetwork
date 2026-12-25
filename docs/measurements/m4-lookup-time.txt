@@ -9,13 +9,13 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000 data_pages=5967 index_pages=4429 index_rebuilt=0
-load load_us=809860 open_us=294301
-lookup kind=findUser path=index n=1000 min_ns=750 median_ns=20792 p99_ns=25000 max_ns=186209 total_ns=19285614 data_reads=938 index_reads=859 hash=15615887247614948031
-lookup kind=findUser path=scan n=1000 min_ns=7458 median_ns=5403834 p99_ns=11095000 max_ns=13075167 total_ns=5502474136 data_reads=507758 index_reads=0 hash=15615887247614948031
-lookup kind=friendsOf path=index n=1000 min_ns=875 median_ns=116875 p99_ns=398250 max_ns=1040584 total_ns=93840928 data_reads=0 index_reads=1208 hash=8447694961630565838
-lookup kind=friendsOf path=scan n=1000 min_ns=57156584 median_ns=57415375 p99_ns=66569667 max_ns=191067708 total_ns=58120424400 data_reads=4927000 index_reads=0 hash=8447694961630565838
-lookup kind=isFriend path=index n=1000 min_ns=583 median_ns=116250 p99_ns=484833 max_ns=1019875 total_ns=93612913 data_reads=0 index_reads=1164 hash=7055057276295054757
-lookup kind=isFriend path=scan n=1000 min_ns=57625 median_ns=57219708 p99_ns=64905834 max_ns=71077834 total_ns=42619863874 data_reads=3616399 index_reads=0 hash=7055057276295054757
+load load_us=637044 open_us=267748
+lookup kind=findUser path=index n=1000 min_ns=750 median_ns=20917 p99_ns=29458 max_ns=61875 total_ns=19481456 data_reads=938 index_reads=859 hash=15615887247614948031
+lookup kind=findUser path=scan n=1000 min_ns=7458 median_ns=5416542 p99_ns=11205500 max_ns=12297792 total_ns=5525046366 data_reads=507758 index_reads=0 hash=15615887247614948031
+lookup kind=friendsOf path=index n=1000 min_ns=833 median_ns=98041 p99_ns=339584 max_ns=1450125 total_ns=86817366 data_reads=0 index_reads=1208 hash=8447694961630565838
+lookup kind=friendsOf path=scan n=1000 min_ns=57599459 median_ns=61301542 p99_ns=72629708 max_ns=195351208 total_ns=61713083377 data_reads=4927000 index_reads=0 hash=8447694961630565838
+lookup kind=isFriend path=index n=1000 min_ns=583 median_ns=99041 p99_ns=334083 max_ns=812167 total_ns=86840615 data_reads=0 index_reads=1164 hash=7055057276295054757
+lookup kind=isFriend path=scan n=1000 min_ns=63500 median_ns=57670208 p99_ns=69822292 max_ns=138241292 total_ns=44180557419 data_reads=3616399 index_reads=0 hash=7055057276295054757
 agree kind=findUser equal=1
 agree kind=friendsOf equal=1
 agree kind=isFriend equal=1
