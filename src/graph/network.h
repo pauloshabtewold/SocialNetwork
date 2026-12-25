@@ -35,20 +35,29 @@ public:
     ~Network() = default;
 
     // pre: fname is a valid filename
-    // post: appends the users in the file and returns 0, or returns -1 when the
-    //       file cannot be read or a record is rejected. A record whose id is
-    //       not its position in the network stops the load; a friend id naming
-    //       no loaded user is dropped. Each rejection writes one
-    //       "<file>:<line>: ..." line to diag.
+    // post: appends the users in the file and returns 0 with nothing written
+    //       to diag, or returns -1 with one diag line per problem:
+    //       - the file cannot be opened: "<file>: cannot open file", no user added
+    //       - the count line is missing: "<file>:1: missing count line"
+    //       - the file ends inside a record: "<file>:<line>: truncated user
+    //         record", where <line> is the first missing line; the load stops
+    //       - a record whose id is not its position in the network:
+    //         "<file>:<line>: user id ..."; the load stops
+    //       - a friend id naming no loaded user is dropped:
+    //         "<file>:<line>: unknown friend id ..."
+    //       Users read before the load stops stay in the network.
     int readUsers(const char* fname, std::ostream& diag = std::cerr);
 
     // pre: fname is a valid filename
     // post: writes the information into the file
     int writeUsers(const char* fname);
 
-    // pre: user is not null
-    // post: the network owns the User
-    void addUser(std::unique_ptr<User> user);
+    // post: returns 0 and the network owns the User when user is not null and
+    //       user->getId() == numUsers(); otherwise returns -1 and the User is
+    //       destroyed. This keeps getUser(i)->getId() == i for every i.
+    //       Friend ids are not checked here, because a friend may be added
+    //       later; queries skip friend ids >= numUsers().
+    int addUser(std::unique_ptr<User> user);
 
     // pre: s1 and s2 are valid names
     // post: creates a connection between the two Users
@@ -66,9 +75,9 @@ public:
     // post: returns the number of Users in the Network
     std::size_t numUsers();
 
-    // pre: id is a valid ID
     // post: returns a non-owning pointer to the corresponding User, or nullptr
-    //       if not found; valid while the Network lives and is not reloaded
+    //       when id >= numUsers(); valid while the Network lives and is not
+    //       reloaded
     User* getUser(std::size_t id);
     
     // pre: from and to are valid IDs
@@ -90,10 +99,17 @@ public:
     std::vector<std::vector<std::size_t>> groups();
 
     // pre: fname is a valid filename
-    // post: stores the posts in the file and returns 0, or returns -1 when the
-    //       file cannot be read or a post was dropped. A post whose owner id or
-    //       author name matches no user is dropped with one
-    //       "<file>:<line>: ..." line written to diag.
+    // post: stores the posts in the file and returns 0 with nothing written to
+    //       diag, or returns -1 with one diag line per problem:
+    //       - the file cannot be opened: "<file>: cannot open file", no post added
+    //       - the count line is missing: "<file>:1: missing count line"
+    //       - the file ends inside a record: "<file>:<line>: truncated post
+    //         record", where <line> is the first missing line; the load stops
+    //       - a post whose owner id or author name matches no user is dropped:
+    //         "<file>:<line>: unknown owner id ..." or "... unknown author ..."
+    //       - an access line other than public or private loads the post as
+    //         private: "<file>:<line>: unknown access type ..."
+    //       Posts read before the load stops stay in the network.
     int readPosts(const char* fname, std::ostream& diag = std::cerr);
 
     // pre: ownerId is a valid ID, incoming is a boolean that specifies whether the post is incoming or not, author is a valid ID, and isPublic is a boolean that specifies whether the post is public or not
@@ -129,7 +145,8 @@ private:
 
     // post: adds the parsed post to its owner (and a plain copy to the author
     //       of an incoming post) and returns true, or writes one diag line and
-    //       returns false when the owner or author is unknown
+    //       returns false when the owner or author is unknown (post dropped) or
+    //       the access type is unknown (post loaded as private)
     bool storeLoadedPost(const graphstore::detail::PostRecord& record, const char* fname,
                          std::ostream& diag);
 

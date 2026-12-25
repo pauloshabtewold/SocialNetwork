@@ -148,10 +148,12 @@ void Network::setRandomSeed(std::uint32_t seed) {
 int Network::readUsers(const char* fname, std::ostream& diag) {
     LineReader in(fname);
     if (!in.isOpen()) {
+        diag << fname << ": cannot open file\n";
         return -1;
     }
     std::string countLine;
     if (!in.next(countLine)) {
+        diag << fname << ":1: missing count line\n";
         return -1;
     }
     const std::size_t count = parseSize(countLine);
@@ -162,21 +164,19 @@ int Network::readUsers(const char* fname, std::ostream& diag) {
     for (std::size_t i = 0; i < count; i++) {
         UserRecord record;
         if (!readUserRecord(in, record)) {
+            diag << fname << ":" << in.lineNo() + 1 << ": truncated user record\n";
             status = -1;
             break;
         }
-        // Every traversal indexes users_ by id, so a record whose id is not
-        // its position would make later lookups read the wrong user.
         const std::size_t position = users_.size();
-        if (record.id != position) {
+        if (addUser(std::make_unique<User>(record.id, record.name, record.year, record.zip,
+                                           std::move(record.friends))) != 0) {
             diag << fname << ":" << record.idLine << ": user id " << record.id
                  << " does not match position " << position << "\n";
             status = -1;
             break;
         }
         friendLines.push_back(record.friendsLine);
-        addUser(std::make_unique<User>(record.id, record.name, record.year, record.zip,
-                                       std::move(record.friends)));
     }
 
     // Friend ids are checked after the loop because a friend line may name a
@@ -236,10 +236,15 @@ int Network::writeUsers(const char* fname) {
     return 0;
 }
 
-// pre: user is not null
-// post: the network owns the User
-void Network::addUser(std::unique_ptr<User> user) {
+// post: see network.h for the acceptance rule
+int Network::addUser(std::unique_ptr<User> user) {
+    // Every traversal indexes users_ by id, so a user whose id is not its
+    // position would make later lookups read the wrong user.
+    if (user == nullptr || user->getId() != users_.size()) {
+        return -1;
+    }
     users_.push_back(std::move(user));
+    return 0;
 }
 
 // pre: s1 and s2 are valid names
@@ -312,13 +317,11 @@ std::size_t Network::numUsers() {
 // pre: id is a valid ID
 // post: returns a pointer to the corresponding User, or nullptr if not found
 User* Network::getUser(std::size_t id) {
-    for (const auto& user : users_) {
-        if (user->getId() == id) {
-            return user.get();
-        }
+    // addUser keeps users_[i]->getId() == i, so the id is the index.
+    if (id >= users_.size()) {
+        return nullptr;
     }
-
-    return nullptr;
+    return users_[id].get();
 }
 
 // pre: from and to are valid IDs
@@ -355,7 +358,7 @@ std::vector<std::size_t> Network::shortestPath(std::size_t from, std::size_t to)
         }      
         for (std::size_t friendId : users_[currentId]->getFriends()) {
             
-            if (!visited[friendId]) {
+            if (friendId < visited.size() && !visited[friendId]) {
                 
                 visited[friendId] = true;
                 prev[friendId] = currentId;
@@ -426,7 +429,11 @@ std::vector<std::size_t> Network::suggestFriends(std::size_t who, std::size_t& s
             std::size_t count = 0;
             
             for (std::size_t element : friends) {
-                std::vector<std::size_t> friendsWithUser = getUser(element)->getFriends();
+                User* friendUser = getUser(element);
+                if (friendUser == nullptr) {
+                    continue;
+                }
+                std::vector<std::size_t> friendsWithUser = friendUser->getFriends();
                 
                 for (std::size_t potentialFriend : friendsWithUser) {
                     
@@ -487,7 +494,7 @@ std::vector<std::size_t> Network::dfs(std::size_t id_, std::vector<bool>& visite
         std::vector<std::size_t> friends = currentUser->getFriends();
 
         for (std::size_t friendId : friends) {
-            if (!visited[friendId]) {
+            if (friendId < visited.size() && !visited[friendId]) {
                 stack.push(friendId);
                 visited[friendId] = true;
             }
@@ -539,10 +546,12 @@ std::vector<Post*> Network::displayPosts(std::string name, std::size_t howMany, 
 int Network::readPosts(const char* fname, std::ostream& diag) {
     LineReader in(fname);
     if (!in.isOpen()) {
+        diag << fname << ": cannot open file\n";
         return -1;
     }
     std::string countLine;
     if (!in.next(countLine)) {
+        diag << fname << ":1: missing count line\n";
         return -1;
     }
     const std::size_t count = parseSize(countLine);
@@ -551,6 +560,7 @@ int Network::readPosts(const char* fname, std::ostream& diag) {
     for (std::size_t i = 0; i < count; i++) {
         PostRecord record;
         if (!readPostRecord(in, record)) {
+            diag << fname << ":" << in.lineNo() + 1 << ": truncated post record\n";
             return -1;
         }
         if (!storeLoadedPost(record, fname, diag)) {
@@ -567,6 +577,7 @@ bool Network::storeLoadedPost(const PostRecord& record, const char* fname, std::
         return false;
     }
 
+    bool clean = true;
     if (!record.incoming) {
         owner->addPost(std::make_unique<Post>(record.id, record.message, record.likes, randomReactions()));
     }
@@ -578,11 +589,12 @@ bool Network::storeLoadedPost(const PostRecord& record, const char* fname, std::
             return false;
         }
         // An access line other than public or private loads as private and is
-        // reported so the file can be fixed.
+        // reported, and fails the load, so the file can be fixed.
         const bool isPublic = record.accessType == "public";
         if (!isPublic && record.accessType != "private") {
             diag << fname << ":" << record.accessLine << ": unknown access type \"" << record.accessType
                  << "\" for post id " << record.id << "\n";
+            clean = false;
         }
         owner->addPost(std::make_unique<IncomingPost>(record.id, record.message, record.likes, isPublic,
                                                       record.authorName, randomReactions()));
@@ -590,7 +602,7 @@ bool Network::storeLoadedPost(const PostRecord& record, const char* fname, std::
     }
 
     nextPostId_ = std::max(nextPostId_, record.id + 1);
-    return true;
+    return clean;
 }
 
 Post::Reactions Network::randomReactions() {
