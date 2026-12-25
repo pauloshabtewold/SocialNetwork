@@ -1,0 +1,21 @@
+4
+0
+First valid
+0
+1
+1
+Bad owner
+9
+2
+2
+Bad author
+1
+0
+public
+Nobody Here
+3
+Last valid
+2
+4
+private
+Ada Quill
