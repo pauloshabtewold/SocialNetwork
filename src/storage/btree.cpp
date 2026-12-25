@@ -703,14 +703,6 @@ std::string nodeName(PageId id) {
 
 BTree::BTree(TreeKind kind, std::uint16_t maxHeight) : kind_(kind), maxHeight_(maxHeight) {}
 
-TreeKind BTree::kind() const {
-    return kind_;
-}
-
-std::uint16_t BTree::maxHeight() const {
-    return maxHeight_;
-}
-
 Status BTree::initEmpty(NodeAccess& nodes, TreeRoot& root) const {
     Node leaf;
     const Status created = createNode(nodes, leaf, kind_);

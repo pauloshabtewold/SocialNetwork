@@ -120,17 +120,14 @@ public:
     // pre: 1 <= maxHeight
     BTree(TreeKind kind, std::uint16_t maxHeight);
 
-    TreeKind kind() const;
-    std::uint16_t maxHeight() const;
-
     // post: root is one empty leaf created through nodes, height 1, entries 0
     Status initEmpty(NodeAccess& nodes, TreeRoot& root) const;
 
-    // pre: value.size() == valueWidth(kind())
+    // pre: value.size() == valueWidth(kind)
     // post: the key is in the tree and root.entries grew by one. InvalidArgument
     //       before any modify or create when the key is already present, when
-    //       root.height exceeds maxHeight(), or when root.height equals
-    //       maxHeight() and every node on the leaf-to-root path is full
+    //       root.height exceeds maxHeight, or when root.height equals
+    //       maxHeight and every node on the leaf-to-root path is full
     //       ("<kind> index is full at height <h>"), so a refused insert changes
     //       no node byte
     Status insert(NodeAccess& nodes, TreeRoot& root, IndexKey key,
@@ -150,12 +147,12 @@ public:
     Status scanFrom(NodeAccess& nodes, const TreeRoot& root, IndexKey from,
                     const ScanCallback& callback) const;
 
-    // pre: keys strictly ascending; values holds keys.size() * valueWidth(kind())
-    //      bytes, entry i at i * valueWidth(kind())
+    // pre: keys strictly ascending; values holds keys.size() * valueWidth(kind)
+    //      bytes, entry i at i * valueWidth(kind)
     // post: leaves filled to capacity left to right and linked, each level above
     //       built from the first key and page id of each child until one root;
     //       0 keys gives initEmpty. InvalidArgument for unsorted keys, a values
-    //       size mismatch or a tree taller than maxHeight()
+    //       size mismatch or a tree taller than maxHeight
     Status bulkBuild(NodeAccess& nodes, TreeRoot& root, std::span<const IndexKey> keys,
                      std::span<const std::byte> values) const;
 

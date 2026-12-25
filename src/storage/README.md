@@ -146,16 +146,16 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   - `btree.cpp`: the rejection of a node with a wrong page id, page type, tree kind, level, entry
     count or height, a next-leaf cycle, a page reached twice and the rejection of bad insert or
     bulk build arguments.
-  - `index_file.cpp`: an index meta with another type, magic, version or page size, a change asked
-    of the read-only reader and the cleanup after a failed build.
-  - `durable_store.cpp`: the checks of the page, slot and record a users tree value points at, a
-    malformed record met by a scan lookup, `verifyIndex` differences other than a missing
-    friendship, a tree taller than `indexMaxHeight` at open, a mutation over an image limit and a
-    removal whose key is not in the friendships tree.
+  - `index_file.cpp`: an index meta page of another page type, a change asked of the read-only
+    reader and the cleanup after a failed build.
+  - `durable_store_lookup.cpp`: the checks of the page, slot and record a users tree value points
+    at, and a malformed record met by a scan lookup.
+  - `index_verify.cpp`: `verifyIndex` differences other than a missing friendship.
+  - `durable_store.cpp`: a tree taller than `indexMaxHeight` at open, a mutation over an image
+    limit, a removal whose key is not in the friendships tree, a lock failure other than a held
+    lock, a missing data file beside a log with records, user ids out of order, a duplicate
+    friendship or one naming an unknown user at open, and a real append or sync failure (poisoning
+    is tested through crash points).
   - `user_store.cpp`, snapshot: a failed removal of `<path>.idx`.
-  - `durable_store.cpp`: a lock failure other than a held lock, a
-    missing data file beside a log with records, user ids out of order, a duplicate friendship or
-    one naming an unknown user at open, and a real append or sync failure (poisoning is tested
-    through crash points).
   - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
   - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.
