@@ -26,5 +26,12 @@ target_compile_definitions(graphstore_tests PRIVATE
 
 gtest_discover_tests(graphstore_tests)
 
+# M-003-S9-yrcj: src/ holds no new-expression or delete-expression.
+add_test(NAME src_no_new_delete
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/graph/no_new_delete_test.cmake
+)
+
 add_subdirectory(tools)
 add_subdirectory(sanitizer)
