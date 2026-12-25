@@ -7,12 +7,12 @@
 class IncomingPost : public Post {
 public:
     // pre: none
-    // post: creates an IncomingPost object with the specified id, message, likes, isPublic, authorName and reactor ids
+    // post: stores message + " From: " + authorName as the message (no separate author field), plus isPublic and the reactor ids
     IncomingPost(std::size_t id, std::string message, std::size_t likes, bool isPublic, std::string authorName,
                  Post::Reactions reactions);
 
     // pre: none
-    // post: creates an IncomingPost object with default values (id = 0, empty message, 0 likes, isPublic = false, empty authorName)
+    // post: creates an IncomingPost object with default values (id = 0, empty message, 0 likes, isPublic = false)
     IncomingPost();
 
     // pre: none

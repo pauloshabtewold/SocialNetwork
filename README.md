@@ -66,7 +66,7 @@ Removed and kept in git history: the Qt app (main.cpp, socialnetworkwindow.h, so
 Only users are written to disk today. `writeUsers` saves users and friendships to a plain text
 file and `readUsers` loads them back with every field intact. Posts are not saved: `readPosts`
 loads a posts file, but `addPost` changes memory only and there is no `writePosts`, so a post
-added during a session is gone after a restart.
+created with `addPost` during a session is gone after a restart.
 
 ## Roadmap
 

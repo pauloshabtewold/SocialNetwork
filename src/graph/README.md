@@ -18,14 +18,23 @@ In-memory graph model, built as `graphstore_graph`. `Network` owns the users, ea
   every generated reactor id names an existing user.
 - Only C++ standard, OS and project headers. `tools/ci/check_std_only.sh` enforces this
   in CI.
+- GoogleTest links only into test targets; `graphstore_graph` never links it.
 
 ## Decisions
 
 - Single ownership uses `unique_ptr`, not `shared_ptr`: nothing shares a user or a post.
 - Load problems go to a `std::ostream&` and the return stays `int` (0 ok, -1 any
   problem); every -1 writes one diag line per problem and a 0 writes none. Loading
-  never aborts the process.
+  never aborts the process. Callers keep the `int` contract, and richer error types can
+  come with the storage engine.
 - `showOnlyPublic` is accepted and ignored. This is a known limit that tests pin.
 - Posts are loaded from a file but never written back; `addPost` changes memory only.
 - These classes stay in the global namespace; engine code outside this directory uses
-  namespace `graphstore`.
+  namespace `graphstore`. Moving them into a namespace would touch every line of these files
+  and every test call, and would muddy `git log --follow` and blame.
+- `getUser` and `displayPosts` return raw observer pointers, not references or ids, so
+  existing call sites stay unchanged; the cost is a pointer that dangles once the `Network`
+  is destroyed or reloaded.
+- Reactions come from one `Network`-owned `std::mt19937`, seeded from `std::random_device`
+  (`setRandomSeed` makes them reproducible). A per-post clock seed repeats values within one
+  second. Each kind gets at most min(20, `numUsers()`) distinct existing user ids.

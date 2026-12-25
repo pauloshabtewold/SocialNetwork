@@ -3,14 +3,14 @@
 #include <utility>
 
 // Pre: none
-// Post: creates an IncomingPost object with the specified id, message, likes, isPublic, authorName and reactor ids
+// Post: stores message + " From: " + authorName as the message (no separate author field), plus isPublic and the reactor ids
 IncomingPost::IncomingPost(std::size_t id, std::string message, std::size_t likes, bool isPublic, std::string authorName,
                            Post::Reactions reactions)
     : Post(id, message + " From: " + authorName, likes, std::move(reactions)), isPublic_(isPublic) {}
 
 
 // Pre: none
-// Post: creates an IncomingPost object with default values (id = 0, empty message, 0 likes, isPublic = false,)
+// Post: creates an IncomingPost object with default values (id = 0, empty message, 0 likes, isPublic = false)
 IncomingPost::IncomingPost() : isPublic_(false){}
 
 // pre: none

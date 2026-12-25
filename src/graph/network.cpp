@@ -324,8 +324,7 @@ std::size_t Network::numUsers() {
     return users_.size();
 }
 
-// pre: id is a valid ID
-// post: returns a pointer to the corresponding User, or nullptr if not found
+// post: see network.h (nullptr when id >= numUsers())
 User* Network::getUser(std::size_t id) {
     // addUser keeps users_[i]->getId() == i, so the id is the index.
     if (id >= users_.size()) {

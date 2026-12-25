@@ -36,7 +36,7 @@ pass `tools/ci/check_std_only.sh`. The Qt app was the only Qt user, and the demo
 command-line shell planned for milestone 6, so dropping Qt removed a large dependency without
 losing a demo. social_network.cpp did not compile as written (social_network.cpp:254 in git
 history), so it was removed rather than added as a broken target. Turning compiler extensions
-off makes the build use `-std=c++20` instead of `-std=gnu++20`, so code that only compiles
+off makes the build use `-std=c++20`, not `-std=gnu++20`, so code that only compiles
 with GNU extensions fails early on both clang and gcc.
 
 ### Alternatives considered
@@ -49,7 +49,7 @@ with GNU extensions fails early on both clang and gcc.
 
 ### Interview questions
 
-1. **Why did you remove the Qt app instead of porting it to CMake?**
+1. **Why did you remove the Qt app and not port it to CMake?**
    The project's goal is a storage engine and its tests, and the Qt window was the only code
    that needed Qt. Removing it with `git rm` keeps the history, leaves `src/graph` with no
    third-party dependency, and lets the milestone 6 shell serve as the demo.
@@ -125,7 +125,7 @@ Ownership in this code is single: the network owns its users and each user owns 
 time beyond a raw pointer. Before this change `Post` objects were never freed, and the Qt
 window copied `User` objects shallowly (socialnetworkwindow.cpp:158 in git history), so just
 adding a `delete` to the `User` destructor would have freed the same posts twice. Deleting the
-copy operations turns any accidental copy into a compile error instead of a double free.
+copy operations makes any accidental copy a compile error, so it cannot cause a double free.
 Callers that only look at a user or post get a non-owning pointer, which makes it clear they
 must not delete it.
 
@@ -159,7 +159,7 @@ must not delete it.
    object, so `src/graph/network.h` and `src/graph/user.h` default the moves, and
    `tests/graph/ownership_test.cpp` asserts both types are move constructible but not
    copyable.
-5. **Why does the test helper return `std::unique_ptr<Network>` instead of a `Network`?**
+5. **Why does the test helper return `std::unique_ptr<Network>` and not a `Network`?**
    When the tests were first written, `Network` deleted its users in its destructor and had no
    copy rules, so a returned copy that the compiler did not elide would delete every user
    twice. `loadNetwork` in `tests/support/graph_fixture.h` keeps the `Network` on the heap, so
@@ -173,14 +173,14 @@ even when a filtered `ctest -R` run passes.
 
 1. **Goal:** add a `const` overload of `getUser` that returns `const User*`, and a test named
    `ConstGetUser.ReadsThroughConstNetwork` that calls it on a `const Network&`.
-   **Files:** `src/graph/network.h`, `src/graph/network.cpp`, a new file
-   `tests/graph/const_get_user_test.cpp`.
+   **Files:** `src/graph/network.h`, `src/graph/network.cpp`, and a test file of your own in the
+   `tests/graph` directory.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R ConstGetUser --output-on-failure`
    Done when your test passes and a full `ctest --test-dir build` run still passes.
 2. **Goal:** add `static_assert` checks that `User` and `Network` are nothrow move
    constructible, one test named `NothrowMove.UserAndNetwork` that expects the same, and a
    short comment saying why `std::vector` cares when it grows.
-   **Files:** a new file `tests/graph/nothrow_move_test.cpp`.
+   **Files:** a test file of your own in the `tests/graph` directory.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R NothrowMove --output-on-failure`
    Done when the build succeeds and your test passes.
 3. **Goal:** temporarily remove `virtual` from the `Post` destructor, see which check catches
@@ -215,8 +215,8 @@ Some test files are locked: `graph_behavior_test.cpp`, `graph_property_test.cpp`
 `defects_test.cpp`, `ownership_test.cpp` and `roundtrip_property_test.cpp`. The
 `M_002_S6_yrcj_m001m003TestFilesUnchanged` test in `tests/CMakeLists.txt` compares each one's
 SHA-256 with a committed value, using `tests/graph/locked_tests_unchanged.cmake`, so their
-assertions cannot be changed to get a pass. New tests go in new files under `tests/graph`,
-which the glob picks up.
+assertions cannot be edited to get a pass. The glob picks up every test file under
+`tests/graph`, so your own tests belong in separate files there.
 
 ### Why this way
 
@@ -243,11 +243,11 @@ that is silently off looks exactly like clean code.
 
 1. **What is a property test, and how do you make a random failure reproducible?**
    A property test checks a rule that must hold for every input, here over many random
-   graphs instead of a few hand-written ones. `tests/graph/graph_property_test.cpp` loops over
+   graphs, not only a few hand-written ones. `tests/graph/graph_property_test.cpp` loops over
    the fixed seed list `kSeeds`, derives each graph from a `std::mt19937` seeded with that
    value, and prints the seed with `SCOPED_TRACE`, so a failure names the exact seed that
    rebuilds the same graph.
-2. **Why compare `shortestPath` with a separate BFS instead of checking it on known graphs?**
+2. **Why compare `shortestPath` with a separate BFS and not only check it on known graphs?**
    Hand-picked graphs only cover the cases you thought of. `referenceBfsDistance` in
    `tests/support/graph_fixture.h` is written independently of `Network`, so the property test
    compares two implementations on graphs nobody chose.
@@ -259,10 +259,10 @@ that is silently off looks exactly like clean code.
 4. **Why do the canaries set `abort_on_error=0`?**
    ctest counts a process killed by a signal as failed even when the test is marked
    `WILL_FAIL`. `tests/sanitizer/CMakeLists.txt` sets `abort_on_error=0` for the canaries so
-   the sanitizer exits with an error status instead of calling abort.
+   the sanitizer exits with an error status and does not call abort.
 5. **How did you find the save and load bug, and how is it guarded now?**
-   `writeUsers` wrote a TAB before each name and `readUsers` kept it, so every save and load
-   changed the names. `tests/graph/roundtrip_property_test.cpp` writes random users, reads
+   `writeUsers` indents every field with a TAB, so a loader that keeps it alters each name on
+   every save and load; `readUsers` trims it. `tests/graph/roundtrip_property_test.cpp` writes random users, reads
    them back and compares every field, so the bug fails the test and cannot come back unseen.
 
 ### Exercises
@@ -273,18 +273,18 @@ edit one, but the full `ctest` run would fail. Write each exercise in its own ne
 1. **Goal:** add a property test that the path length from a to b equals the path length from
    b to a for every pair in seeded random graphs, built with the helpers in
    `tests/support/graph_fixture.h`.
-   **Files:** a new file `tests/graph/symmetry_property_test.cpp`, suite `SymmetryProperty`.
+   **Files:** a test file of your own in the `tests/graph` directory, suite `SymmetryProperty`.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R SymmetryProperty --output-on-failure`
    Done when every `SymmetryProperty` test passes.
 2. **Goal:** add a property test that every id returned by `suggestFriends` is a friend of a
    friend of the user and never the user or a direct friend, measured with
    `referenceBfsDistance`.
-   **Files:** a new file `tests/graph/suggest_property_test.cpp`, suite `SuggestProperty`.
+   **Files:** a test file of your own in the `tests/graph` directory, suite `SuggestProperty`.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R SuggestProperty --output-on-failure`
    Done when every `SuggestProperty` test passes.
 3. **Goal:** add a property test that saving, loading and saving again produces a second file
    byte-identical to the first.
-   **Files:** a new file `tests/graph/resave_property_test.cpp`, suite `ResaveProperty`.
+   **Files:** a test file of your own in the `tests/graph` directory, suite `ResaveProperty`.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R ResaveProperty --output-on-failure`
    Done when every `ResaveProperty` test passes.
 
@@ -308,7 +308,7 @@ fails if leak detection stops working.
 
 `main` stays green only if CI checks what matters: memory errors, undefined behavior, leaks,
 warnings on a second compiler, and the standard-library-only rule. `-fno-sanitize-recover=all`
-makes every UBSan report fatal, so a report fails the run instead of scrolling past in the log.
+makes every UBSan report fatal, so a report fails the run and cannot scroll past unnoticed in the log.
 Sanitizer flags are global because an uninstrumented `gtest_main` can hide reports that cross
 the library boundary, while warnings stay per target. LeakSanitizer runs on Linux but not with
 Apple clang on this arm64 Mac, so the Linux job is the leak proof. There are no threads yet,
@@ -358,7 +358,8 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
 1. **Goal:** add a second UBSan canary for another kind of undefined behavior, a shift by at
    least the width of the type with a shift count taken from `argc`, registered `WILL_FAIL` as
    `shift_canary` only when `undefined` is in `GRAPHSTORE_SANITIZE`.
-   **Files:** `tests/sanitizer/CMakeLists.txt` and a new file `tests/sanitizer/shift_canary.cpp`.
+   **Files:** `tests/sanitizer/CMakeLists.txt` and a canary source file of your own in the
+   `tests/sanitizer` directory.
    **Check:** `cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug "-DGRAPHSTORE_SANITIZE=address;undefined" && cmake --build build-asan -j2 && ctest --test-dir build-asan -R canary --output-on-failure`
    Done when ctest lists your new canary next to the other canaries and reports it passed.
 2. **Goal:** add a CI step to the `asan-ubsan` job that checks the full sanitizer build

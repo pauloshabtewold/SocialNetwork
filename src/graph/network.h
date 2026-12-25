@@ -80,18 +80,18 @@ public:
     //       reloaded
     User* getUser(std::size_t id);
     
-    // pre: from and to are valid IDs
-    // post: returns a vector containing the shortest path of IDs
+    // post: returns a vector containing the shortest path of IDs, or an empty
+    //       vector when from or to >= numUsers()
     std::vector<std::size_t> shortestPath(std::size_t from, std::size_t to);
 
-    // pre: from and to are valid ids within the network
     // pre: distance is a non-negative integer
     // post: if a user is found at the distance, then to is set to the found id
-    // post: if no user is found at the distance, then to is set to -1
+    // post: when from >= numUsers() or no user is at the distance, returns an
+    //       empty vector and sets to to std::size_t(-1) (SIZE_MAX)
     std::vector<std::size_t> distanceUser(std::size_t from, std::size_t& to, std::size_t distance);
 
-    // pre: who is a valid id
     // post: returns a vector containing the ids of users who have the highest score and sets the score to the maximum score found
+    // post: returns an empty vector and sets score to 0 when who >= numUsers()
     std::vector<std::size_t> suggestFriends(std::size_t who, std::size_t& score);
 
     // pre: the network is initialized with users and friend connections
