@@ -6,9 +6,8 @@ add_executable(graphstore_storage_tests
 )
 target_include_directories(graphstore_storage_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(graphstore_storage_tests PRIVATE
-  graphstore_storage
-  graphstore_graph
   graphstore_db
+  graphstore_storage
   GTest::gtest_main
 )
 target_compile_definitions(graphstore_storage_tests PRIVATE
