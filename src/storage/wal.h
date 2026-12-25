@@ -41,10 +41,18 @@ using Lsn = std::uint64_t;
 inline constexpr std::size_t kWalHeaderSize = 32;
 inline constexpr std::size_t kWalRecordHeaderSize = 32;
 inline constexpr std::size_t kWalImageBytes = 8 + kPageSize;
-// A design default, not a measured optimum: the largest mutation touches 5
-// pages, and 3 spare images leave room for B+ tree page splits.
-inline constexpr std::size_t kWalMaxImages = 8;
+// Design defaults, not measured optima. The largest data change
+// (removeFriendship) touches 5 data pages; the largest index change
+// (addFriendship at the height cap) touches 15 index pages. A record of
+// kWalMaxImages images, 32 + 24 * 4104 bytes, stays under the torn-tail bound
+// the log tests rely on.
+inline constexpr std::size_t kMaxDataImages = 8;
+inline constexpr std::size_t kMaxIndexImages = 16;
+inline constexpr std::size_t kWalMaxImages = kMaxDataImages + kMaxIndexImages;
 inline constexpr std::string_view kWalMagic = "GRAPHWAL";
+// An image id carrying kIndexPageFlag names a page of the index file.
+// Version 1 covers flagged ids: they reuse the u64 image id field, and a log
+// with no flagged id replays as a data-only log.
 inline constexpr std::uint32_t kWalFormatVersion = 1;
 
 // post: storePath + ".wal", the log that belongs to the store at storePath

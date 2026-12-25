@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -81,17 +82,23 @@ Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cach
 //       user record cannot fit an empty page, otherwise Ok
 Status checkRecordSizes(const std::string& path, const std::vector<UserRow>& rows);
 
-// The two points of an atomic snapshot save after which a crash leaves a
+// The points of an atomic snapshot save after which a crash leaves a
 // distinct file state.
 enum class SnapshotStep {
     TempSynced,
+    IndexRemoved,
     Renamed,
 };
 
 // The atomic save behind saveUsers, without the <path>.wal check, for the
 // durable store that owns that log.
 // pre: every record size passed checkRecordSizes
-// post: as saveUsers; afterStep, when set, is called after each step and a
+// post: as saveUsers; after the temp file is synced and before it is renamed
+//       over path, <path>.idx is removed (when present) and the directory
+//       synced, so no index of other records ever sits beside the new file:
+//       every crash state is the old file with its index, the old file with
+//       no index, or the new file with no index, and a missing index is
+//       rebuilt at open. afterStep, when set, is called after each step and a
 //       non-Ok return stops the save there and is returned, leaving the files
 //       as a crash at that step would
 Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRow>& rows,
@@ -135,6 +142,12 @@ Result<StoreContents> readStoreContents(BufferPool& pool, PageId pageCount,
 
 // post: the user record bytes of row (28 + name length bytes)
 std::vector<std::byte> encodeUserRecord(const UserRow& row);
+
+// post: the row of a user record with friends empty, or Corruption
+//       "<path>: page <page>: malformed user record in slot <slot>", the
+//       loader's message, so the loader and the lookups decode one way
+Result<UserRow> decodeUserRecord(std::span<const std::byte> record, const std::string& path,
+                                 PageId page, std::uint16_t slot);
 
 // post: the 16 friendship record bytes: userId u64 then friendId u64
 std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t userId,

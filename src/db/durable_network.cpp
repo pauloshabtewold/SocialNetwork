@@ -98,4 +98,23 @@ const storage::RecoveryReport& DurableNetwork::recovery() const {
     return store_->lastRecovery();
 }
 
+storage::Result<std::optional<storage::UserRow>> DurableNetwork::findUser(
+    std::size_t id, storage::LookupPath path) {
+    return store_->findUser(id, path);
+}
+
+storage::Result<std::vector<std::uint64_t>> DurableNetwork::friendsOf(std::size_t id,
+                                                                      storage::LookupPath path) {
+    return store_->friendsOf(id, path);
+}
+
+storage::Result<bool> DurableNetwork::isFriend(std::size_t a, std::size_t b,
+                                               storage::LookupPath path) {
+    return store_->isFriend(a, b, path);
+}
+
+storage::Status DurableNetwork::verifyIndex() {
+    return store_->verifyIndex();
+}
+
 }  // namespace graphstore

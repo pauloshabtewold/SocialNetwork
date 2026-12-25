@@ -2,10 +2,127 @@
 
 These numbers come from one machine and one run each. They are not a benchmark; benchmarks are
 milestone 6. Every value below is copied digit for digit from the raw output in
-`docs/measurements/m3-recovery-time.txt` and `docs/measurements/m3-kill9-loop.txt`, which hold
-the scripts' stdout unedited.
+`docs/measurements/m4-lookup-time.txt`, `docs/measurements/m4-kill9-loop.txt`,
+`docs/measurements/m4-recovery-time.txt`, `docs/measurements/m3-recovery-time.txt` and
+`docs/measurements/m3-kill9-loop.txt`, which hold the scripts' stdout unedited. The first three
+were measured on milestone 4 code, the last two on milestone 3 code.
 
-## Machine and build
+## Machine and build, milestone 4
+
+The machine lines come from `docs/measurements/m4-lookup-time.txt` and
+`docs/measurements/m4-recovery-time.txt` (`uname -srm`,
+`sysctl -n hw.model machdep.cpu.brand_string hw.memsize` and `sw_vers -productVersion`), which
+agree. `docs/measurements/m4-kill9-loop.txt` records only the arguments and build info; that run
+was on the same machine and build in the same session. The build line comes from the program info
+lines in all three:
+
+- Darwin 23.2.0 arm64, model Mac14,7, Apple M2, hw.memsize 8589934592 bytes, macOS 14.2.1
+- compiler Apple LLVM 15.0.0 (clang-1500.3.9.4), build type Release, no sanitizers, NDEBUG set
+
+Build, from the repository root:
+
+```sh
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j2 --target graphstore_lookup graphstore_crash
+```
+
+The machine is shared with another project's builds, so other work may have run during the
+measurements.
+
+## Lookup time
+
+Command:
+
+```sh
+sh tools/lookup/lookup_time.sh build-release/tools/lookup/graphstore_lookup build-release/m4meas/lk 100000 500000 1000 20261225
+```
+
+Raw output: `docs/measurements/m4-lookup-time.txt`.
+
+The store held 100000 users and 500000 friendships, stored as 1000000 directed friendship
+records (`friend_records=1000000`), on 5967 data pages and 4429 index pages. One `replaceAll`
+loaded it. The `load` line, printed on its own line after the `loaded` line, gives
+`load_us=637044` for the load and `open_us=267748` for the reopen.
+
+Method: `graphstore_lookup` draws one id sample with seed 20261225 and times 1000 lookups of each
+kind (`findUser`, `friendsOf`, `isFriend`) through each path: `index` descends the B+ tree,
+`scan` reads the record pages. Each path runs on a freshly reopened store. Open reads every
+record page through the data buffer pool, so a run starts with the data pool holding the last
+record pages of that scan and the index pool holding the index pages open read; the pools are not
+empty. The OS file cache is warm from the load, since dropping it needs root, so a pool read need
+not reach the drive. Each lookup line gives the pool disk reads of its run (`data_reads`,
+`index_reads`) beside the times. The median is the lower middle value and p99 the value at index
+ceil(99n/100)-1 of the sorted times. Times are nanoseconds per lookup.
+
+| kind      | path  | min_ns   | median_ns | p99_ns   | max_ns    | data_reads | index_reads |
+| --------- | ----- | -------- | --------- | -------- | --------- | ---------- | ----------- |
+| findUser  | index | 750      | 20917     | 29458    | 61875     | 938        | 859         |
+| findUser  | scan  | 7458     | 5416542   | 11205500 | 12297792  | 507758     | 0           |
+| friendsOf | index | 833      | 98041     | 339584   | 1450125   | 0          | 1208        |
+| friendsOf | scan  | 57599459 | 61301542  | 72629708 | 195351208 | 4927000    | 0           |
+| isFriend  | index | 583      | 99041     | 334083   | 812167    | 0          | 1164        |
+| isFriend  | scan  | 63500    | 57670208  | 69822292 | 138241292 | 3616399    | 0           |
+
+Total time of the 1000 lookups, in nanoseconds (`total_ns`):
+
+| kind      | index    | scan        |
+| --------- | -------- | ----------- |
+| findUser  | 19481456 | 5525046366  |
+| friendsOf | 86817366 | 61713083377 |
+| isFriend  | 86840615 | 44180557419 |
+
+Both paths gave the same answers for every kind: the answer hashes match on each pair of lines
+and the three `agree` lines read `equal=1`.
+
+## kill -9 loop, milestone 4
+
+Command:
+
+```sh
+sh tools/crash/kill9_loop.sh build-release/tools/crash/graphstore_crash build-release/m4meas/k9 100 20261225 64
+```
+
+Raw output: `docs/measurements/m4-kill9-loop.txt`.
+
+Method: as in the milestone 3 loop below, 100 rounds with seed 20261225 and `checkpointRecords`
+64, all sharing one store. After the state check, verify in this build also compares the index
+with the recovered records key by key (`verifyIndex`). Every round verified and every round line ends with `index=ok index_rebuilt=0`, so no
+round needed an index rebuild. The SUMMARY line:
+
+```
+SUMMARY rounds=100 confirmed=7040 inflight_rounds=99 applied=82 absent=17 recovery_us_min=1974 recovery_us_median=32561 recovery_us_max=83617
+```
+
+In 99 of the 100 rounds a change was in flight at the kill; recovery found it applied in 82 and
+absent in 17.
+
+## Recovery time, milestone 4
+
+Command:
+
+```sh
+sh tools/crash/recovery_time.sh build-release/tools/crash/graphstore_crash build-release/m4meas/rt 4096 5
+```
+
+Raw output: `docs/measurements/m4-recovery-time.txt`.
+
+Method: as in the milestone 3 recovery time section below. Verify times the whole
+`DurableNetwork::open`, which on this build also matches the index to the records; the key by key
+`verifyIndex` check runs after the timed open. Every repeat verified all 4096
+confirmed changes, replayed `wal_records=4096`, repaired no pages and ended with `index=ok
+index_rebuilt=0`. `recovery_us` per repeat:
+
+| repeat | images_applied | recovery_us |
+| ------ | -------------- | ----------- |
+| 1      | 8882           | 1191559     |
+| 2      | 8898           | 1202895     |
+| 3      | 8892           | 1185005     |
+| 4      | 8844           | 1204827     |
+| 5      | 8912           | 1203765     |
+
+Min 1185005, median 1202895, max 1204827 microseconds.
+
+## Machine and build, milestone 3
 
 The machine line comes only from `docs/measurements/m3-recovery-time.txt` (`uname -srm`,
 `sysctl -n hw.model machdep.cpu.brand_string hw.memsize` and `sw_vers -productVersion`).
@@ -22,7 +139,7 @@ cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j2 --target graphstore_crash
 ```
 
-## Recovery time
+## Recovery time, milestone 3
 
 Command:
 
@@ -53,7 +170,7 @@ pages. `recovery_us` per repeat:
 
 Min 575141, median 581674, max 616727 microseconds.
 
-## kill -9 loop
+## kill -9 loop, milestone 3
 
 Command:
 

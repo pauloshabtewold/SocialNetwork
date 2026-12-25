@@ -10,6 +10,7 @@
 #include "storage/buffer_pool.h"
 #include "storage/disk_manager.h"
 #include "storage/file_util.h"
+#include "storage/index_file.h"
 #include "storage/page.h"
 #include "storage/wal.h"
 
@@ -224,21 +225,15 @@ private:
     }
 
     Status decodeUser(PageId id, std::uint16_t slot, std::span<const std::byte> record) {
-        if (record.size() < kUserRecordFixedBytes ||
-            getU32(record, 24) != record.size() - kUserRecordFixedBytes) {
-            return malformed(id, slot, "user");
+        Result<UserRow> decoded = decodeUserRecord(record, path_, id, slot);
+        if (!decoded.ok()) {
+            return decoded.status();
         }
         std::vector<UserRow>& rows = contents_.rows;
         if (rows.size() >= meta_.users) {
             return pastMetaCount(id, slot, "user", meta_.users);
         }
-        UserRow row;
-        row.id = getU64(record, 0);
-        row.birthYear = getU64(record, 8);
-        row.zip = getU64(record, 16);
-        for (std::byte b : record.subspan(kUserRecordFixedBytes)) {
-            row.name.push_back(static_cast<char>(b));
-        }
+        UserRow row = std::move(decoded).value();
         rowIndex_.emplace(row.id, rows.size());
         rows.push_back(std::move(row));
         contents_.userLocations.push_back({id, slot});
@@ -317,6 +312,24 @@ std::vector<std::byte> encodeUserRecord(const UserRow& row) {
     return record;
 }
 
+Result<UserRow> decodeUserRecord(std::span<const std::byte> record, const std::string& path,
+                                 PageId page, std::uint16_t slot) {
+    if (record.size() < kUserRecordFixedBytes ||
+        getU32(record, 24) != record.size() - kUserRecordFixedBytes) {
+        return Status(StatusCode::Corruption,
+                      pageMessage(path, page, "malformed user record in slot " +
+                                                  std::to_string(slot)));
+    }
+    UserRow row;
+    row.id = getU64(record, 0);
+    row.birthYear = getU64(record, 8);
+    row.zip = getU64(record, 16);
+    for (std::byte b : record.subspan(kUserRecordFixedBytes)) {
+        row.name.push_back(static_cast<char>(b));
+    }
+    return row;
+}
+
 std::array<std::byte, kFriendRecordBytes> encodeFriendRecord(std::uint64_t userId,
                                                              std::uint64_t friendId) {
     std::array<std::byte, kFriendRecordBytes> record{};
@@ -356,6 +369,23 @@ Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRo
         return status;
     }
     status = runStep(afterStep, SnapshotStep::TempSynced);
+    if (!status.ok()) {
+        return status;
+    }
+    // The index describes the records being replaced, so it goes before the
+    // temp file can be renamed to path.
+    const std::string indexPath = indexPathFor(path);
+    if (pathExists(indexPath)) {
+        status = removeFileIfExists(indexPath);
+        if (status.ok()) {
+            status = syncParentDirectory(indexPath);
+        }
+        if (!status.ok()) {
+            static_cast<void>(removeFileIfExists(tempPath));
+            return status;
+        }
+    }
+    status = runStep(afterStep, SnapshotStep::IndexRemoved);
     if (!status.ok()) {
         return status;
     }

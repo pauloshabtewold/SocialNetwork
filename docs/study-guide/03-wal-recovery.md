@@ -14,11 +14,11 @@ under `tests/storage`. Measured results are in [measurements.md](../measurements
 `WriteAheadLog` (`src/storage/wal.h`) owns the file `<store>.wal`. It starts with a 32-byte
 header: the magic `GRAPHWAL`, a format version, the page size, a start LSN and a CRC32. Records
 follow. Each has a 32-byte header (CRC32, length, LSN, image count) and then 1 to
-`kWalMaxImages` = 8 images (a design default: the largest mutation touches 5 pages, and 3 spare
-images leave room for B+ tree page splits), each a page id and the 4096 bytes of that page.
-Record number i in
-the file, counting from zero, has LSN start + i. One length and one CRC32 cover the whole
-record.
+`kWalMaxImages` images, each a page id and the 4096 bytes of that page. The limit is a design
+default: 8 in milestone 3, and `kWalMaxImages = kMaxDataImages + kMaxIndexImages` (24) in
+milestone 4, where index pages join the record (see [part 4](04-btree-index.md)).
+Record number i in the file, counting from zero, has LSN start + i.
+One length and one CRC32 cover the whole record.
 
 A mutation builds its changed pages in scratch buffers, stamps them with the next LSN, seals
 their checksums and calls `append` and then `flushTo`. `flushTo` calls `syncFile`
@@ -105,7 +105,8 @@ reads the page. When the read succeeds and the page LSN is at least the record L
 skipped. Otherwise, including a checksum failure, a hole of zeros or a short page, the image is
 written. An image for the page just past the end extends the file; a larger page id is
 `Corruption`. The data file is synced, and the log is then replaced by an empty one that starts at
-the next LSN.
+the next LSN. Since milestone 4 an image of an index page goes to `<store>.idx` by the same rule,
+and that file is synced too (see [part 4](04-btree-index.md)).
 
 After that the store reads every page through the buffer pool to build its in-memory index. A page
 that still fails its checksum, or carries an LSN at or above the log's next LSN, makes `open`
@@ -169,7 +170,8 @@ pass.
 
 ### How it works here
 
-A checkpoint flushes every dirty page, syncs the data file, writes an empty log to
+A checkpoint flushes every dirty page, syncs the data file (and, since milestone 4, the index
+file), writes an empty log to
 `<store>.wal.tmp`, syncs it, renames it over the log and syncs the directory. It runs before a
 write when the log already holds `checkpointRecords` records (default 4096), on `close`, and at
 the start of `replaceAll`.

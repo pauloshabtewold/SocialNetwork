@@ -23,14 +23,36 @@ inline constexpr std::size_t kPageHeaderSize = 32;
 
 using PageId = std::uint64_t;
 
-// The type field lets index pages share the file and the buffer pool with
+// The type field lets index pages share the buffer pool and the log with
 // record pages and still be told apart.
 enum class PageType : std::uint16_t {
     Invalid = 0,
     Meta = 1,
     UserRecords = 2,
     FriendRecords = 3,
+    IndexMeta = 4,
+    IndexInternal = 5,
+    IndexLeaf = 6,
 };
+
+// Index page n of <path>.idx has page id kIndexPageFlag | n, carried in its
+// page header and in its log image, so one WAL record can hold pages of both
+// files and redo can tell which file an image belongs to.
+inline constexpr PageId kIndexPageFlag = PageId{1} << 63;
+
+constexpr bool isIndexPageId(PageId id) {
+    return (id & kIndexPageFlag) != 0;
+}
+
+// pre: n < kIndexPageFlag
+constexpr PageId indexPageId(std::uint64_t n) {
+    return kIndexPageFlag | n;
+}
+
+// pre: isIndexPageId(id)
+constexpr std::uint64_t indexPageNumber(PageId id) {
+    return id & ~kIndexPageFlag;
+}
 
 using PageSpan = std::span<std::byte, kPageSize>;
 using ConstPageSpan = std::span<const std::byte, kPageSize>;

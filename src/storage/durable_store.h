@@ -12,9 +12,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "storage/btree.h"
 #include "storage/buffer_pool.h"
 #include "storage/disk_manager.h"
 #include "storage/file_util.h"
+#include "storage/index_file.h"
 #include "storage/page.h"
 #include "storage/recovery.h"
 #include "storage/status.h"
@@ -41,17 +43,36 @@ enum class CrashPoint {
     ReplaceAfterSnapshotRename,
     RecoveryAfterReplay,
     RecoveryAfterDataSync,
+    ReplaceAfterIndexRemove,
+    IndexBuildAfterTempSync,
+    IndexBuildAfterRename,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
 std::string_view crashPointName(CrashPoint point);
 
+// How a lookup finds its answer: Index descends the B+ trees of <path>.idx
+// through the index buffer pool; Scan reads the record pages in file order
+// through the data buffer pool. Both return identical results, so one program
+// can time the same question with and without the index.
+enum class LookupPath {
+    Index,
+    Scan,
+};
+
 // Design defaults, not measured optima.
 struct DurableOptions {
-    // Buffer pool size: 64 pages, the size the snapshot path uses
+    // Data buffer pool size: 64 pages, the size the snapshot path uses
     // (kDefaultStoreCacheBytes in src/db/network_store.h). At least
-    // kWalMaxImages pages, because a mutation pins every page it touches.
+    // kMaxDataImages pages, because a mutation pins every data page it touches.
     std::size_t cacheBytes = 64 * kPageSize;
+    // Index buffer pool size: 64 pages. At least kMaxIndexImages pages,
+    // because a mutation pins every index page it touches in this pool.
+    std::size_t indexCacheBytes = 64 * kPageSize;
+    // Levels either tree may grow to, 1 to kMaxIndexHeight. The cap bounds
+    // the index images of one mutation; lower values exist so tests can reach
+    // the full-index refusal with few keys.
+    std::uint16_t indexMaxHeight = kMaxIndexHeight;
     // A write first runs a checkpoint when the log holds this many records,
     // which bounds the log size and the recovery work. It runs before the
     // write, not after it, so a call returns Ok once its own record is durable
@@ -76,6 +97,16 @@ struct DurableOptions {
 // lock, so dropping a handle leaves the files as a crash would and the next
 // open recovers them.
 //
+// <path>.idx is part of the store: an index file whose B+ trees map user ids
+// to record locations and hold every friendship key. Its pages are logged in
+// the same record as the data pages of each mutation, so a mutation stays one
+// atomic record. It is derived data: open rebuilds it from the records when it
+// is missing or bound to other records, and a snapshot removes it before the
+// snapshot is renamed over the data file. Damage to it is reported, never
+// rebuilt over.
+// Lookups read the trees or the record pages and never the in-memory
+// friendship -> location map, which only the write path uses.
+//
 // Not copyable or movable: the buffer pool points at the members.
 class DurableStore {
     struct OpenKey {
@@ -86,12 +117,20 @@ public:
     // post: the open store at path. A missing path is created empty with a
     //       fresh log; a store written by saveUsers gets a log starting after
     //       its largest page LSN; log records are replayed and the log reset.
-    //       Errors: InvalidArgument for a cache below kWalMaxImages pages,
+    //       Errors: InvalidArgument for a cache below kMaxDataImages pages,
+    //       InvalidArgument for indexCacheBytes below kMaxIndexImages pages,
+    //       for indexMaxHeight outside 1 to kMaxIndexHeight, or for a tree in
+    //       <path>.idx taller than indexMaxHeight,
     //       IoError "<path>: the store is open in another handle or process",
+    //       IoError "<path>.idx: not a regular file" for a symlink or other
+    //       non-regular index file,
     //       Corruption naming the file and page for a page that is still bad
     //       after replay, a page LSN at or above the log's next LSN, user ids
     //       that are not 0..n-1 in file order, or a friendship that names an
-    //       unknown user or appears twice; and every loadUsers error
+    //       unknown user or appears twice; Corruption or UnsupportedFormat
+    //       naming <path>.idx for a damaged index page or index meta; and
+    //       every loadUsers error. lastRecovery().indexRebuilt is 1 when
+    //       <path>.idx was rebuilt from the records
     static Result<std::unique_ptr<DurableStore>> open(const std::string& path,
                                                       DurableOptions options = {});
 
@@ -104,12 +143,17 @@ public:
 
     // pre: row.id == userCount() and row.friends is empty
     // post: Ok once the user's record is durable; InvalidArgument or
-    //       RecordTooLarge before anything is written
+    //       RecordTooLarge before anything is written, including
+    //       InvalidArgument "<path>.idx: the users index is full" when the
+    //       users tree is at indexMaxHeight with no free root entry
     Status addUser(const UserRow& row);
 
     // post: Ok once the missing directions of the friendship (a, b) and (b, a)
     //       are durable; InvalidArgument for an unknown id, a == b or a
-    //       friendship whose two directions both exist
+    //       friendship whose two directions both exist, and InvalidArgument
+    //       "<path>.idx: the friendships index is full" when that tree is at
+    //       indexMaxHeight with fewer free root entries than the directions
+    //       to insert, all before anything is written
     Status addFriendship(std::uint64_t a, std::uint64_t b);
 
     // post: Ok once the removal of the present directions is durable;
@@ -121,12 +165,14 @@ public:
     // post: the store holds exactly rows, written as a fresh snapshot after a
     //       checkpoint and swapped in by rename; InvalidArgument when the ids
     //       are not 0..n-1, a friend id is unknown, a user lists itself or a
-    //       friend twice, RecordTooLarge for a long name, both before anything
-    //       is written
+    //       friend twice, InvalidArgument naming <path>.idx when the index of
+    //       rows would be taller than indexMaxHeight, RecordTooLarge for a long
+    //       name, all before anything is written
     Status replaceAll(const std::vector<UserRow>& rows);
 
-    // post: every dirty page is in the synced data file and the log is reset
-    //       by an atomic replace to start at the next LSN
+    // post: every dirty page is in the synced data file or the synced index
+    //       file and the log is reset by an atomic replace to start at the
+    //       next LSN
     Status checkpoint();
 
     // post: checkpoints, then releases the files and the lock; later calls
@@ -136,10 +182,42 @@ public:
     // post: every row in file order, read through the buffer pool
     Result<std::vector<UserRow>> readAll();
 
+    // Lookups. A closed or poisoned store returns the error readAll returns.
+    // post: the user with its fields and friends left empty, or nothing for
+    //       an unknown id; an Index lookup reads at most one data page
+    Result<std::optional<UserRow>> findUser(std::uint64_t id, LookupPath path = LookupPath::Index);
+    // post: the friend ids of id in ascending order, empty for an unknown id
+    Result<std::vector<std::uint64_t>> friendsOf(std::uint64_t id,
+                                                 LookupPath path = LookupPath::Index);
+    // post: whether the directed friendship record (userId, friendId) exists
+    Result<bool> isFriend(std::uint64_t userId, std::uint64_t friendId,
+                          LookupPath path = LookupPath::Index);
+
+    // post: Ok when both trees pass BTree::verify and hold exactly the
+    //       records read through the data pool (users id -> location, every
+    //       friendship key) and the index meta holds the data meta counts,
+    //       data page 0's LSN and the record digest of the records; a
+    //       difference is Corruption naming <path>.idx and the first key or
+    //       page that differs. A meta page of another format version or page
+    //       size is UnsupportedFormat. A refused handle and a failed read
+    //       return their own status, which need not be Corruption or name
+    //       <path>.idx
+    Status verifyIndex();
+
+    struct PoolStats {
+        BufferPool::Stats data;
+        BufferPool::Stats index;
+    };
+    // post: the counters of both pools; zero while the store is closed
+    PoolStats poolStats() const;
+    // post: pages in <path>.idx, 0 while the store is closed
+    std::uint64_t indexPageCount() const;
+
     std::uint64_t userCount() const;
     std::uint64_t friendRecordCount() const;
     std::uint64_t logRecordCount() const;
-    // post: what the replay at open did; all zero when the log held nothing
+    // post: what the replay at open did, all counters zero when the log held
+    //       nothing, and whether open rebuilt <path>.idx
     const RecoveryReport& lastRecovery() const;
     const std::string& path() const;
 
@@ -161,15 +239,25 @@ private:
 
     Status openFiles();
     Status prepareFiles();
+    Status openIndexFile();
     Status recoverIfNeeded();
-    Status openPoolAndIndex();
+    // post: the data pool and the in-memory map are built; with withIndex the
+    //       index file is loaded, or rebuilt when missing or bound to other
+    //       records, and the result says whether it was rebuilt
+    Result<bool> openPoolAndIndex(bool withIndex);
     Status buildIndex(const StoreContents& contents);
+    Result<bool> loadOrRebuildIndex(const StoreContents& contents);
+    Status rebuildIndexFile(const StoreContents& contents, Lsn dataMetaLsn);
+    Status loadIndexMeta();
 
     Status refuseWrite() const;
     Status validateUserRow(const UserRow& row) const;
     Status validateRows(const std::vector<UserRow>& rows) const;
     Status checkUser(std::uint64_t id) const;
     bool hasFriendship(std::uint64_t userId, std::uint64_t friendId) const;
+    // post: InvalidArgument "<path>.idx: the <kind> index is full" when the
+    //       tree is at indexMaxHeight with fewer than inserts free root entries
+    Status refuseFullIndex(TreeKind kind, std::uint16_t inserts);
     Status checkpointIfDue();
 
     // post: build changes scratch copies only; the op is committed when build
@@ -177,32 +265,57 @@ private:
     Status runMutation(const std::function<Status(PendingOp&)>& build);
     Result<bool> recordFits(PendingOp& op, PageId id, std::size_t recordBytes);
     Status writeUser(PendingOp& op, const UserRow& row);
-    Status insertIntoNewUserPage(PendingOp& op, std::span<const std::byte> record);
+    Result<RecordLocation> insertIntoNewUserPage(PendingOp& op, std::span<const std::byte> record);
     // pre: first is the scratch copy of the first friend page
     // post: its records are on a new page at the end of the file and indexed
     //       there; an empty first friend page is just dropped from the list
     Status relocateFirstFriendPage(PendingOp& op, ConstPageSpan first);
     Status appendFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status removeFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
+    Status eraseFriendFromIndex(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status writeMetaCounts(PendingOp& op);
+    // post: index page 0 of the op holds the op's tree roots and digest,
+    //       bound to the LSN its record gets and to the data meta counts
+    Status writeIndexMeta(PendingOp& op);
     std::optional<std::size_t> tailFriendPage() const;
     Status commit(PendingOp& op);
 
     Status runCheckpoint();
     Status resetLog();
-    Status reopenData();
+    Status reopenData(bool withIndex);
+    void releaseFiles();
+
+    Result<std::optional<UserRow>> findUserByIndex(std::uint64_t id);
+    Result<std::optional<UserRow>> findUserByScan(std::uint64_t id);
+    Result<std::vector<std::uint64_t>> friendsOfByIndex(std::uint64_t id);
+    Result<bool> isFriendByIndex(std::uint64_t userId, std::uint64_t friendId);
+    Result<std::vector<std::uint64_t>> friendsOfByScan(std::uint64_t id);
+    Result<bool> isFriendByScan(std::uint64_t userId, std::uint64_t friendId);
+    // post: visit is called for each friendship record in file order until
+    //       it returns false
+    Status scanFriendRecords(const std::function<bool(std::uint64_t, std::uint64_t)>& visit);
+    Status checkIndexHeights() const;
+    // post: cause with "<path>.idx: " in front unless its message already
+    //       names a file of this store; tree errors name only the page
+    Status indexError(const Status& cause) const;
     Status crashAt(CrashPoint point) const;
     Status poison(Status cause);
 
     std::string path_;
     std::string walPath_;
+    std::string indexPath_;
     DurableOptions options_;
     RecoveryReport lastRecovery_;
     UniqueFd lock_;
-    // Declared before pool_ so the pool, which points at both, goes first.
+    // Declared before the pools so each pool, which points at its file and
+    // the log, goes first. indexDisk_ has first id kIndexPageFlag.
     std::optional<DiskManager> disk_;
+    std::optional<DiskManager> indexDisk_;
     std::optional<WriteAheadLog> log_;
     std::optional<BufferPool> pool_;
+    std::optional<BufferPool> indexPool_;
+    // The meta of <path>.idx as the last committed mutation left it.
+    IndexMeta indexMeta_;
 
     // In-memory index of the data file, enough to validate a mutation and to
     // find every page it touches without a scan.

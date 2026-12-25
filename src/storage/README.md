@@ -9,7 +9,12 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - `UserStore`: users and friendships in one file, written as a whole snapshot.
 - `wal`: the write-ahead log of page images.
 - `recovery`: the redo pass over that log.
+- `btree`: `BTree`, a B+ tree of index pages that reaches them only through `NodeAccess`.
+- `index_file`: the index meta page, the record digest and the build of `<path>.idx`.
 - `durable_store`: `DurableStore`, which changes a store one logged operation at a time.
+  Its lookups are in `durable_store_lookup.cpp`.
+- `index_verify`: the check of `<path>.idx` against the records, behind
+  `DurableStore::verifyIndex`.
 
 `src/db` (`graphstore_db`) adapts `Network` to `UserStore` and `DurableStore` through
 `Network`'s public API, so `src/graph` has no storage dependency.
@@ -38,6 +43,13 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - A page LSN equals the LSN of the record holding the page's latest image. LSN 0 means never
   logged.
 - All user pages come before all friendship pages.
+- Index pages live in `<path>.idx` and carry `kIndexPageFlag` in their page id, in the page header
+  and in the log image, which is how redo picks the file.
+- The one record of a mutation holds its data and index pages, at most `kMaxDataImages` and
+  `kMaxIndexImages` of them.
+- After every mutation the index meta holds data page 0's LSN, the data meta counts and the record
+  digest of the records.
+- A snapshot removes `<path>.idx` and syncs the directory before it renames the new data file in.
 - A snapshot save and a log reset write a temporary file, sync it, rename it over the old file
   and sync the directory.
 - After an I/O error or failed sync inside a write, the durable store refuses every later write
@@ -51,8 +63,24 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 
 - `pread`/`pwrite`, not `mmap`: the engine controls when and in which order pages are written,
   which the write-ahead log needs.
-- Redo compares page LSNs, and the page type field lets milestone 4 keep B+ tree pages in the
-  same file, pool and log.
+- Redo compares page LSNs. B+ tree pages share the log with record pages and have their own file
+  and buffer pool, so the data file keeps format version 1 and `loadUsers` still reads it.
+- The friendships tree holds keys only. Friendship records move (first friend page relocation,
+  swap-remove), and a tree of their locations would log a leaf image for each moved record. The
+  write path finds locations in an in-memory map that lookups never read.
+- A full node splits in half, except the rightmost node of a level taking a key above all its keys.
+  That node stays full: a leaf's sibling gets only that key, and an internal node moves the key up
+  and its sibling gets only the inserted child. User ids arrive in order, so half splits would leave
+  the users leaves half empty.
+- Deletes never merge, borrow or free nodes.
+- `kMaxIndexHeight` bounds the levels of a tree and with them the index pages one record holds.
+  `replaceAll` works out the height a bulk build of its rows would have and refuses before any
+  write, not after the snapshot has replaced the data file.
+- A missing index, or one bound to other records, is rebuilt at open. A damaged one is an error,
+  because rebuilding over it would hide disk damage.
+- The WAL format version did not change: a flagged page id is a new use of the existing id field.
+- `kMaxDataImages`, `kMaxIndexImages`, `kMaxIndexHeight` and `indexCacheBytes` are design
+  defaults, not measured optima.
 - Full page images, not byte deltas or logical operations: redo is idempotent and repairs torn
   pages. Deltas would make the log smaller at the price of more recovery rules.
 - No undo and no commit record: there are no multi-step transactions.
@@ -67,7 +95,8 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - The store keeps format version 1: after a checkpoint `loadUsers` reads a durable store.
 - One process per store, enforced by `flock` on `<path>.lock`. The lock file is never renamed.
 - Sidecar files are `<path>.lock`, `<path>.wal` and the temporary `<path>.tmp` and
-  `<path>.wal.tmp`. `saveUsers` refuses with `InvalidArgument` when `<path>.wal` exists, and
+  `<path>.wal.tmp`, plus `<path>.idx` and `<path>.idx.tmp` of the index. `saveUsers` refuses
+  with `InvalidArgument` when `<path>.wal` exists, and
   `loadUsers` returns `NeedsRecovery` when the `.wal` is longer than its header.
 - Crash points (`DurableOptions::crashPoint`) stop each protocol at a named step, so tests can
   reach every step.
@@ -101,6 +130,8 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - No record update. `DurableStore` removes friendships only; there is no per-user edit or delete,
   though `replaceAll` replaces the whole store.
 - Emptied friendship pages are not given back: single removals never shrink the file.
+- The record digest is a sum of hashes. An index built for other records with the same digest,
+  counts and bound LSN would be accepted at open; `verifyIndex` still finds it.
 - Some code has no test:
   - `file_util.cpp`: the `EINTR` retry, the short-transfer continuation, the zero-byte `pwrite`
     guard, a failed `fstat` or `fcntl` flag change, a failed sync, directory open or rename, and
@@ -118,9 +149,19 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   - `wal.cpp`: a failed read, write or `ftruncate`, another format version or page size, a record
     with a matching CRC32 and an inconsistent image, and a record that changes after open.
   - `recovery.cpp`: a page read that fails with an I/O error.
-  - `durable_store.cpp`: a cache below the minimum, a lock failure other than a held lock, a
-    missing data file beside a log with records, user ids out of order, a duplicate friendship or
-    one naming an unknown user at open, and a real append or sync failure (poisoning is tested
-    through crash points).
+  - `btree.cpp`: the rejection of a node with a wrong page id, page type, tree kind, level, entry
+    count or height, a next-leaf cycle, a page reached twice and the rejection of bad insert or
+    bulk build arguments.
+  - `index_file.cpp`: an index meta page of another page type, a change asked of the read-only
+    reader and the cleanup after a failed build.
+  - `durable_store_lookup.cpp`: the checks of the page, slot and record a users tree value points
+    at, and a malformed record met by a scan lookup.
+  - `index_verify.cpp`: `verifyIndex` differences other than a missing friendship.
+  - `durable_store.cpp`: a tree taller than `indexMaxHeight` at open, a mutation over an image
+    limit, a removal whose key is not in the friendships tree, a lock failure other than a held
+    lock, a missing data file beside a log with records, user ids out of order, a duplicate
+    friendship or one naming an unknown user at open, and a real append or sync failure (poisoning
+    is tested through crash points).
+  - `user_store.cpp`, snapshot: a failed removal of `<path>.idx`.
   - `network_store.cpp`: a failed save and the dropping of an unknown friend id.
   - `status.cpp` and `status.h`: `codeName`, and a `Result` built from an ok status.

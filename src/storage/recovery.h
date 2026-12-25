@@ -26,15 +26,33 @@ struct RecoveryReport {
     std::uint64_t cutOffset = 0;
     std::uint64_t tornBytesCut = 0;
     std::uint64_t recordsCut = 0;
+    // The same three counters for images of index pages (kIndexPageFlag ids),
+    // kept apart so the data counters count data images only.
+    std::uint64_t indexImagesApplied = 0;
+    std::uint64_t indexImagesSkipped = 0;
+    std::uint64_t indexPagesRepaired = 0;
+    // 1 when DurableStore::open rebuilt <path>.idx from the records, else 0.
+    // Set by the store, never by recoverStore.
+    std::uint64_t indexRebuilt = 0;
 };
 
 // Redo recovery: every image in the log, in LSN order, is written to its page
 // unless the page reads Ok with a page LSN at or above the record's LSN, so a
-// second pass over the same files writes nothing. An image for page id ==
-// pageCount() extends the file; a larger id is Corruption naming the record
-// and the page. No buffer pool is used, so nothing is cached across the pass.
-// pre: disk was opened with openForRecovery
-// post: the report, with the data file synced; the log is not reset
+// second pass over the same files writes nothing. An image goes to index when
+// its id carries kIndexPageFlag and to data otherwise, and the rule applies
+// per file: an image for page id firstId() + pageCount() extends that file; a
+// larger id is Corruption naming that file, the record and the page. With
+// index == nullptr index images are skipped and counted nowhere. No buffer
+// pool is used, so nothing is cached across the pass.
+// pre: data and index (when set) were opened with openForRecovery, index with
+//      first id kIndexPageFlag
+// post: the report, with the data file and the index file synced; the log is
+//       not reset
+Result<RecoveryReport> recoverStore(DiskManager& data, DiskManager* index,
+                                    const WriteAheadLog& log);
+
+// Data-only redo for a store whose index file is absent: recoverStore(disk,
+// nullptr, log).
 Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log);
 
 }  // namespace graphstore::storage

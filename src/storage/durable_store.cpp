@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
+#include "storage/index_verify.h"
 #include "storage/slotted_page.h"
 
 // Open, recovery, the log-first mutation protocol, checkpoints and the
@@ -21,6 +22,34 @@ namespace {
 
 FriendRecordLocation decodeFriendRecord(std::span<const std::byte> record, RecordLocation at) {
     return {getU64(record, 0), getU64(record, 8), at};
+}
+
+bool isIndexPageType(PageType type) {
+    return type == PageType::IndexMeta || type == PageType::IndexInternal ||
+           type == PageType::IndexLeaf;
+}
+
+CrashPoint snapshotCrashPoint(SnapshotStep step) {
+    switch (step) {
+        case SnapshotStep::TempSynced: return CrashPoint::ReplaceAfterSnapshotTempSync;
+        case SnapshotStep::IndexRemoved: return CrashPoint::ReplaceAfterIndexRemove;
+        case SnapshotStep::Renamed: return CrashPoint::ReplaceAfterSnapshotRename;
+    }
+    return CrashPoint::None;
+}
+
+// post: InvalidArgument naming indexPath when the bulk-built tree of kind
+//       over keys entries is taller than maxHeight
+Status checkBulkHeight(const std::string& indexPath, std::uint16_t maxHeight, TreeKind kind,
+                       std::uint64_t keys) {
+    const std::uint16_t height = bulkBuildHeight(kind, keys);
+    if (height <= maxHeight) {
+        return Status::okStatus();
+    }
+    return Status(StatusCode::InvalidArgument,
+                  indexPath + ": the " + kindName(kind) + " index of " + std::to_string(keys) +
+                      " records needs height " + std::to_string(height) +
+                      ", above indexMaxHeight " + std::to_string(maxHeight));
 }
 
 }  // namespace
@@ -39,50 +68,61 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::ReplaceAfterSnapshotRename: return "ReplaceAfterSnapshotRename";
         case CrashPoint::RecoveryAfterReplay: return "RecoveryAfterReplay";
         case CrashPoint::RecoveryAfterDataSync: return "RecoveryAfterDataSync";
+        case CrashPoint::ReplaceAfterIndexRemove: return "ReplaceAfterIndexRemove";
+        case CrashPoint::IndexBuildAfterTempSync: return "IndexBuildAfterTempSync";
+        case CrashPoint::IndexBuildAfterRename: return "IndexBuildAfterRename";
     }
     return "Unknown";
 }
 
-// The pages one mutation touches: each is pinned in the pool and changed only
-// in a scratch copy, so a failed append or sync leaves the pool untouched. At
-// most kWalMaxImages pages, reserved up front so the scratch spans handed out
-// stay valid for the whole mutation.
-class DurableStore::PendingOp {
+// The pages one mutation touches: each is pinned in its pool (data pages in
+// the data pool, index pages in the index pool) and changed only in a scratch
+// copy, so a failed append or sync leaves both pools untouched. Data and index
+// pages are counted against their own caps, reserved up front so the scratch
+// spans handed out stay valid for the whole mutation. As the NodeAccess of
+// the B+ tree it lets a tree change see its own earlier node changes, and it
+// carries the index meta the mutation builds.
+class DurableStore::PendingOp : public NodeAccess {
 public:
     struct Touched {
         PageGuard guard;
         PageImage image;
     };
 
-    explicit PendingOp(BufferPool& pool) : pool_(pool) { pages_.reserve(kWalMaxImages); }
+    PendingOp(BufferPool& data, BufferPool& index, const IndexMeta& meta)
+        : data_(data), index_(index), meta_(meta) {
+        pages_.reserve(kWalMaxImages);
+    }
 
     // post: the scratch copy of page id, the same one when id is touched again
     Result<PageSpan> touch(PageId id) {
         if (std::optional<PageSpan> found = find(id)) {
             return *found;
         }
-        const Status room = checkRoom();
+        const bool indexPage = isIndexPageId(id);
+        const Status room = checkRoom(indexPage);
         if (!room.ok()) {
             return room;
         }
-        Result<PageGuard> fetched = pool_.fetchPage(id);
+        Result<PageGuard> fetched = poolFor(indexPage).fetchPage(id);
         if (!fetched.ok()) {
             return fetched.status();
         }
-        return keep(std::move(fetched).value());
+        return keep(std::move(fetched).value(), indexPage);
     }
 
-    // post: the scratch copy of a fresh page of type at the end of the file
+    // post: the scratch copy of a fresh page of type at the end of its file
     Result<PageSpan> touchNew(PageType type) {
-        const Status room = checkRoom();
+        const bool indexPage = isIndexPageType(type);
+        const Status room = checkRoom(indexPage);
         if (!room.ok()) {
             return room;
         }
-        Result<PageGuard> created = pool_.newPage(type);
+        Result<PageGuard> created = poolFor(indexPage).newPage(type);
         if (!created.ok()) {
             return created.status();
         }
-        return keep(std::move(created).value());
+        return keep(std::move(created).value(), indexPage);
     }
 
     std::optional<PageSpan> find(PageId id) {
@@ -95,18 +135,41 @@ public:
     }
 
     std::vector<Touched>& pages() { return pages_; }
+    IndexMeta& meta() { return meta_; }
+
+    Status read(PageId id, PageSpan out) override {
+        if (std::optional<PageSpan> found = find(id)) {
+            std::ranges::copy(*found, out.begin());
+            return Status::okStatus();
+        }
+        Result<PageGuard> fetched = poolFor(isIndexPageId(id)).fetchPage(id);
+        if (!fetched.ok()) {
+            return fetched.status();
+        }
+        std::ranges::copy(fetched.value().constData(), out.begin());
+        return Status::okStatus();
+    }
+
+    Result<PageSpan> modify(PageId id) override { return touch(id); }
+
+    Result<PageSpan> create(PageType type) override { return touchNew(type); }
 
 private:
-    Status checkRoom() const {
-        if (pages_.size() == kWalMaxImages) {
+    BufferPool& poolFor(bool indexPage) { return indexPage ? index_ : data_; }
+
+    Status checkRoom(bool indexPage) const {
+        const std::size_t used = indexPage ? indexPages_ : dataPages_;
+        const std::size_t cap = indexPage ? kMaxIndexImages : kMaxDataImages;
+        if (used == cap) {
             return Status(StatusCode::InvalidArgument,
-                          "a mutation touches more than " + std::to_string(kWalMaxImages) +
-                              " pages");
+                          "a mutation touches more than " + std::to_string(cap) +
+                              (indexPage ? " index pages" : " data pages"));
         }
         return Status::okStatus();
     }
 
-    PageSpan keep(PageGuard guard) {
+    PageSpan keep(PageGuard guard, bool indexPage) {
+        ++(indexPage ? indexPages_ : dataPages_);
         PageImage image;
         image.id = guard.pageId();
         std::ranges::copy(guard.constData(), image.bytes.begin());
@@ -114,8 +177,12 @@ private:
         return PageSpan(pages_.back().image.bytes);
     }
 
-    BufferPool& pool_;
+    BufferPool& data_;
+    BufferPool& index_;
+    IndexMeta meta_;
     std::vector<Touched> pages_;
+    std::size_t dataPages_ = 0;
+    std::size_t indexPages_ = 0;
 };
 
 std::size_t DurableStore::FriendKeyHash::operator()(const FriendKey& key) const {
@@ -126,17 +193,31 @@ std::size_t DurableStore::FriendKeyHash::operator()(const FriendKey& key) const 
 }
 
 DurableStore::DurableStore(OpenKey, std::string path, DurableOptions options)
-    : path_(std::move(path)), walPath_(walPathFor(path_)), options_(options) {}
+    : path_(std::move(path)),
+      walPath_(walPathFor(path_)),
+      indexPath_(indexPathFor(path_)),
+      options_(options) {}
 
 Result<std::unique_ptr<DurableStore>> DurableStore::open(const std::string& path,
                                                          DurableOptions options) {
     // A mutation pins every page it touches at once, so a pool with fewer
     // frames than the largest record could fail a pin halfway.
-    if (options.cacheBytes / kPageSize < kWalMaxImages) {
+    if (options.cacheBytes / kPageSize < kMaxDataImages) {
         return Status(StatusCode::InvalidArgument,
                       path + ": a durable store needs a cache of at least " +
-                          std::to_string(kWalMaxImages) + " pages, not " +
+                          std::to_string(kMaxDataImages) + " pages, not " +
                           std::to_string(options.cacheBytes) + " bytes");
+    }
+    if (options.indexCacheBytes / kPageSize < kMaxIndexImages) {
+        return Status(StatusCode::InvalidArgument,
+                      path + ": a durable store needs an index cache of at least " +
+                          std::to_string(kMaxIndexImages) + " pages, not " +
+                          std::to_string(options.indexCacheBytes) + " bytes");
+    }
+    if (options.indexMaxHeight == 0 || options.indexMaxHeight > kMaxIndexHeight) {
+        return Status(StatusCode::InvalidArgument,
+                      path + ": indexMaxHeight must be 1 to " + std::to_string(kMaxIndexHeight) +
+                          ", not " + std::to_string(options.indexMaxHeight));
     }
     auto store = std::make_unique<DurableStore>(OpenKey{}, path, options);
     const Status opened = store->openFiles();
@@ -179,11 +260,34 @@ Status DurableStore::openFiles() {
         return log.status();
     }
     log_.emplace(std::move(log).value());
-    status = recoverIfNeeded();
+    status = openIndexFile();
+    if (status.ok()) {
+        status = recoverIfNeeded();
+    }
     if (!status.ok()) {
         return status;
     }
-    return openPoolAndIndex();
+    Result<bool> opened = openPoolAndIndex(true);
+    if (!opened.ok()) {
+        return opened.status();
+    }
+    lastRecovery_.indexRebuilt = opened.value() ? 1 : 0;
+    return Status::okStatus();
+}
+
+// A missing index file is not an error: redo then skips index images and the
+// index is rebuilt from the records after replay.
+Status DurableStore::openIndexFile() {
+    const Status regular = refuseNonRegularPath(indexPath_);
+    if (!regular.ok() || !pathExists(indexPath_)) {
+        return regular;
+    }
+    Result<DiskManager> index = DiskManager::openForRecovery(indexPath_, kIndexPageFlag);
+    if (!index.ok()) {
+        return index.status();
+    }
+    indexDisk_.emplace(std::move(index).value());
+    return Status::okStatus();
 }
 
 Status DurableStore::prepareFiles() {
@@ -223,7 +327,8 @@ Status DurableStore::recoverIfNeeded() {
     if (log_->recordCount() == 0 && log_->tornBytesCut() == 0) {
         return Status::okStatus();
     }
-    Result<RecoveryReport> report = recoverStore(*disk_, *log_);
+    Result<RecoveryReport> report =
+        recoverStore(*disk_, indexDisk_ ? &*indexDisk_ : nullptr, *log_);
     if (!report.ok()) {
         return report.status();
     }
@@ -240,14 +345,112 @@ Status DurableStore::recoverIfNeeded() {
     return resetLog();
 }
 
-Status DurableStore::openPoolAndIndex() {
+Result<bool> DurableStore::openPoolAndIndex(bool withIndex) {
     pool_.emplace(*disk_, options_.cacheBytes);
     pool_->attachLog(*log_);
     Result<StoreContents> contents = readStoreContents(*pool_, disk_->pageCount(), path_);
     if (!contents.ok()) {
         return contents.status();
     }
-    return buildIndex(contents.value());
+    const Status built = buildIndex(contents.value());
+    if (!built.ok()) {
+        return built;
+    }
+    if (!withIndex) {
+        return false;
+    }
+    return loadOrRebuildIndex(contents.value());
+}
+
+// The records are authoritative and the index is derived, so an index that
+// is absent or bound to other records (an old store, a copied data file, a
+// write by a binary that keeps no index) is rebuilt with no data loss. A
+// damaged index page or meta is an error: rebuilding over it would hide disk
+// damage the data path reports as Corruption.
+Result<bool> DurableStore::loadOrRebuildIndex(const StoreContents& contents) {
+    Result<Lsn> dataLsn = dataMetaLsn(*pool_);
+    if (!dataLsn.ok()) {
+        return dataLsn.status();
+    }
+    if (indexDisk_) {
+        indexPool_.emplace(*indexDisk_, options_.indexCacheBytes);
+        indexPool_->attachLog(*log_);
+        const Status loaded = loadIndexMeta();
+        if (!loaded.ok()) {
+            return loaded;
+        }
+        const bool bound = indexMeta_.boundDataLsn == dataLsn.value() &&
+                           indexMeta_.userCount == contents.rows.size() &&
+                           indexMeta_.friendCount == contents.friendLocations.size() &&
+                           indexMeta_.recordDigest == recordDigest(contents);
+        if (bound) {
+            const Status heights = checkIndexHeights();
+            if (!heights.ok()) {
+                return heights;
+            }
+            return false;
+        }
+    }
+    Status status = rebuildIndexFile(contents, dataLsn.value());
+    if (status.ok()) {
+        status = checkIndexHeights();
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    return true;
+}
+
+Status DurableStore::rebuildIndexFile(const StoreContents& contents, Lsn dataMetaLsn) {
+    indexPool_.reset();
+    indexDisk_.reset();
+    Status status = buildIndexFile(path_, contents, dataMetaLsn, options_.indexCacheBytes,
+                                   [this](IndexBuildStep step) {
+                                       return crashAt(step == IndexBuildStep::TempSynced
+                                                          ? CrashPoint::IndexBuildAfterTempSync
+                                                          : CrashPoint::IndexBuildAfterRename);
+                                   });
+    if (!status.ok()) {
+        return status;
+    }
+    Result<DiskManager> index = DiskManager::openReadWrite(indexPath_, kIndexPageFlag);
+    if (!index.ok()) {
+        return index.status();
+    }
+    indexDisk_.emplace(std::move(index).value());
+    indexPool_.emplace(*indexDisk_, options_.indexCacheBytes);
+    indexPool_->attachLog(*log_);
+    return loadIndexMeta();
+}
+
+Status DurableStore::loadIndexMeta() {
+    Result<PageGuard> page = indexPool_->fetchPage(indexPageId(0));
+    if (!page.ok()) {
+        return page.status();
+    }
+    Result<IndexMeta> meta = decodeIndexMeta(page.value().constData(), indexPath_);
+    if (!meta.ok()) {
+        return meta.status();
+    }
+    indexMeta_ = meta.value();
+    return Status::okStatus();
+}
+
+Status DurableStore::checkIndexHeights() const {
+    for (const auto& [kind, root] : {std::pair{TreeKind::Users, indexMeta_.users},
+                                     std::pair{TreeKind::Friends, indexMeta_.friends}}) {
+        if (root.height > options_.indexMaxHeight) {
+            return Status(StatusCode::InvalidArgument,
+                          indexPath_ + ": the " + kindName(kind) + " index has height " +
+                              std::to_string(root.height) + ", above indexMaxHeight " +
+                              std::to_string(options_.indexMaxHeight));
+        }
+    }
+    return Status::okStatus();
+}
+
+Status DurableStore::indexError(const Status& cause) const {
+    return indexFileError(path_, indexPath_, cause);
 }
 
 Status DurableStore::buildIndex(const StoreContents& contents) {
@@ -278,15 +481,17 @@ Status DurableStore::buildIndex(const StoreContents& contents) {
     }
     friendIndex_.clear();
     for (const FriendRecordLocation& location : contents.friendLocations) {
-        const std::string pair =
-            std::to_string(location.userId) + "-" + std::to_string(location.friendId);
         if (location.friendId >= users) {
             return Status(StatusCode::Corruption,
-                          path_ + ": friendship " + pair + " names an unknown user");
+                          path_ + ": friendship " +
+                              pairText(location.userId, location.friendId) +
+                              " names an unknown user");
         }
         if (!friendIndex_.emplace(FriendKey{location.userId, location.friendId}, location.at)
                  .second) {
-            return Status(StatusCode::Corruption, path_ + ": friendship " + pair + " appears twice");
+            return Status(StatusCode::Corruption,
+                          path_ + ": friendship " +
+                              pairText(location.userId, location.friendId) + " appears twice");
         }
         ++friendPages_[friendPageIndex.at(location.at.page)].slots;
     }
@@ -333,6 +538,7 @@ Status DurableStore::validateRows(const std::vector<UserRow>& rows) const {
     if (!sizes.ok()) {
         return sizes;
     }
+    std::uint64_t friendships = 0;
     for (const UserRow& row : rows) {
         std::unordered_set<std::uint64_t> seen;
         const std::string user = path_ + ": user " + std::to_string(row.id);
@@ -349,8 +555,13 @@ Status DurableStore::validateRows(const std::vector<UserRow>& rows) const {
                               user + " lists friend " + std::to_string(friendId) + " twice");
             }
         }
+        friendships += row.friends.size();
     }
-    return Status::okStatus();
+    const Status users =
+        checkBulkHeight(indexPath_, options_.indexMaxHeight, TreeKind::Users, rows.size());
+    return users.ok() ? checkBulkHeight(indexPath_, options_.indexMaxHeight, TreeKind::Friends,
+                                        friendships)
+                      : users;
 }
 
 Status DurableStore::checkUser(std::uint64_t id) const {
@@ -362,6 +573,28 @@ Status DurableStore::checkUser(std::uint64_t id) const {
 
 bool DurableStore::hasFriendship(std::uint64_t userId, std::uint64_t friendId) const {
     return friendIndex_.contains(FriendKey{userId, friendId});
+}
+
+// Refused before anything is touched: with the root not full at the height
+// cap, no insert of the mutation can split it, which keeps every mutation
+// within kMaxIndexImages index pages and avoids a failure halfway through a
+// mutation, which would poison the store.
+Status DurableStore::refuseFullIndex(TreeKind kind, std::uint16_t inserts) {
+    const TreeRoot& root = kind == TreeKind::Users ? indexMeta_.users : indexMeta_.friends;
+    if (inserts == 0 || root.height < options_.indexMaxHeight) {
+        return Status::okStatus();
+    }
+    PoolNodeReader reader(*indexPool_);
+    Result<std::uint16_t> free =
+        BTree(kind, options_.indexMaxHeight).freeRootEntries(reader, root);
+    if (!free.ok()) {
+        return indexError(free.status());
+    }
+    if (free.value() < inserts) {
+        return Status(StatusCode::InvalidArgument,
+                      indexPath_ + ": the " + kindName(kind) + " index is full");
+    }
+    return Status::okStatus();
 }
 
 Status DurableStore::checkpointIfDue() {
@@ -376,6 +609,9 @@ Status DurableStore::addUser(const UserRow& row) {
     Status status = refuseWrite();
     if (status.ok()) {
         status = validateUserRow(row);
+    }
+    if (status.ok()) {
+        status = refuseFullIndex(TreeKind::Users, 1);
     }
     if (status.ok()) {
         status = checkpointIfDue();
@@ -402,6 +638,11 @@ Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
         status = Status(StatusCode::InvalidArgument, path_ + ": friendship " + std::to_string(a) +
                                                          "-" + std::to_string(b) +
                                                          " already exists");
+    }
+    if (status.ok()) {
+        const auto missing = static_cast<std::uint16_t>((hasFriendship(a, b) ? 0 : 1) +
+                                                        (hasFriendship(b, a) ? 0 : 1));
+        status = refuseFullIndex(TreeKind::Friends, missing);
     }
     if (status.ok()) {
         status = checkpointIfDue();
@@ -461,13 +702,20 @@ Status DurableStore::runMutation(const std::function<Status(PendingOp&)>& build)
     // The index is updated while the scratch pages are built; a failure from
     // here on poisons the store, so a half-applied index is never used for a
     // later write.
-    PendingOp op(*pool_);
-    const Status built = build(op);
+    PendingOp op(*pool_, *indexPool_, indexMeta_);
+    Status built = build(op);
+    if (built.ok()) {
+        built = writeIndexMeta(op);
+    }
     if (!built.ok()) {
         return poison(built);
     }
     const Status committed = commit(op);
-    return committed.ok() ? committed : poison(committed);
+    if (!committed.ok()) {
+        return poison(committed);
+    }
+    indexMeta_ = op.meta();
+    return committed;
 }
 
 Result<bool> DurableStore::recordFits(PendingOp& op, PageId id, std::size_t recordBytes) {
@@ -485,8 +733,7 @@ Result<bool> DurableStore::recordFits(PendingOp& op, PageId id, std::size_t reco
 
 Status DurableStore::writeUser(PendingOp& op, const UserRow& row) {
     const std::vector<std::byte> record = encodeUserRecord(row);
-    Status status = Status::okStatus();
-    bool inserted = false;
+    std::optional<RecordLocation> at;
     if (!userPages_.empty()) {
         Result<bool> fits = recordFits(op, userPages_.back(), record.size());
         if (!fits.ok()) {
@@ -497,17 +744,29 @@ Status DurableStore::writeUser(PendingOp& op, const UserRow& row) {
             if (!last.ok()) {
                 return last.status();
             }
-            status = SlottedPage(last.value()).insert(record).status();
-            inserted = true;
+            Result<std::uint16_t> slot = SlottedPage(last.value()).insert(record);
+            if (!slot.ok()) {
+                return slot.status();
+            }
+            at = RecordLocation{userPages_.back(), slot.value()};
         }
     }
-    if (!inserted) {
-        status = insertIntoNewUserPage(op, record);
-    }
-    if (!status.ok()) {
-        return status;
+    if (!at) {
+        Result<RecordLocation> placed = insertIntoNewUserPage(op, record);
+        if (!placed.ok()) {
+            return placed.status();
+        }
+        at = placed.value();
     }
     ++userCount_;
+    // User records never move, so the users tree can hold their locations.
+    IndexMeta& meta = op.meta();
+    const Status indexed = BTree(TreeKind::Users, options_.indexMaxHeight)
+                               .insert(op, meta.users, {row.id, 0}, encodeLocation(*at));
+    if (!indexed.ok()) {
+        return indexError(indexed);
+    }
+    meta.recordDigest += userDigestTerm(row.id, *at);
     return writeMetaCounts(op);
 }
 
@@ -515,7 +774,8 @@ Status DurableStore::writeUser(PendingOp& op, const UserRow& row) {
 // id right after the last user page: the first friend page is copied to a new
 // page at the end of the file and its slot is reformatted (an empty one is
 // reformatted in place). One extra image keeps the version-1 page order.
-Status DurableStore::insertIntoNewUserPage(PendingOp& op, std::span<const std::byte> record) {
+Result<RecordLocation> DurableStore::insertIntoNewUserPage(PendingOp& op,
+                                                           std::span<const std::byte> record) {
     const PageId newId = userPages_.empty() ? 1 : userPages_.back() + 1;
     Result<PageSpan> target = friendPages_.empty() ? op.touchNew(PageType::UserRecords)
                                                    : op.touch(friendPages_.front().id);
@@ -536,12 +796,12 @@ Status DurableStore::insertIntoNewUserPage(PendingOp& op, std::span<const std::b
     }
     initPage(target.value(), newId, PageType::UserRecords);
     SlottedPage::format(target.value());
-    const Status inserted = SlottedPage(target.value()).insert(record).status();
-    if (!inserted.ok()) {
-        return inserted;
+    Result<std::uint16_t> slot = SlottedPage(target.value()).insert(record);
+    if (!slot.ok()) {
+        return slot.status();
     }
     userPages_.push_back(newId);
-    return Status::okStatus();
+    return RecordLocation{newId, slot.value()};
 }
 
 Status DurableStore::relocateFirstFriendPage(PendingOp& op, ConstPageSpan first) {
@@ -606,6 +866,13 @@ Status DurableStore::appendFriendRecord(PendingOp& op, std::uint64_t userId,
     ++page.slots;
     friendIndex_[FriendKey{userId, friendId}] = RecordLocation{page.id, slot.value()};
     ++friendRecordCount_;
+    IndexMeta& meta = op.meta();
+    const Status indexed = BTree(TreeKind::Friends, options_.indexMaxHeight)
+                               .insert(op, meta.friends, {userId, friendId}, {});
+    if (!indexed.ok()) {
+        return indexError(indexed);
+    }
+    meta.recordDigest += friendDigestTerm(userId, friendId);
     return Status::okStatus();
 }
 
@@ -658,6 +925,26 @@ Status DurableStore::removeFriendRecord(PendingOp& op, std::uint64_t userId,
     --tailPage.slots;
     friendIndex_.erase(removed);
     --friendRecordCount_;
+    return eraseFriendFromIndex(op, userId, friendId);
+}
+
+Status DurableStore::eraseFriendFromIndex(PendingOp& op, std::uint64_t userId,
+                                          std::uint64_t friendId) {
+    // The friendships tree holds keys only, so the swap-move in
+    // removeFriendRecord changes no index page; only the removed key leaves
+    // the tree.
+    IndexMeta& meta = op.meta();
+    Result<bool> erased = BTree(TreeKind::Friends, options_.indexMaxHeight)
+                              .erase(op, meta.friends, {userId, friendId});
+    if (!erased.ok()) {
+        return indexError(erased.status());
+    }
+    if (!erased.value()) {
+        return Status(StatusCode::Corruption, indexPath_ + ": friendship " +
+                                                  pairText(userId, friendId) +
+                                                  " is missing from the friendships index");
+    }
+    meta.recordDigest -= friendDigestTerm(userId, friendId);
     return Status::okStatus();
 }
 
@@ -668,6 +955,22 @@ Status DurableStore::writeMetaCounts(PendingOp& op) {
     }
     putU64(meta.value(), kMetaUserCountOffset, userCount_);
     putU64(meta.value(), kMetaFriendCountOffset, friendRecordCount_);
+    return Status::okStatus();
+}
+
+// Data page 0 is in every mutation's record, so after the record is applied
+// its LSN equals the bound LSN written here; open compares the two to tell
+// an index of these records from one left beside other records.
+Status DurableStore::writeIndexMeta(PendingOp& op) {
+    Result<PageSpan> page = op.touch(indexPageId(0));
+    if (!page.ok()) {
+        return page.status();
+    }
+    IndexMeta& meta = op.meta();
+    meta.boundDataLsn = log_->nextLsn();
+    meta.userCount = userCount_;
+    meta.friendCount = friendRecordCount_;
+    encodeIndexMeta(page.value(), meta);
     return Status::okStatus();
 }
 
@@ -692,7 +995,8 @@ Status DurableStore::commit(PendingOp& op) {
         sealChecksum(page.image.bytes);
         images.push_back(page.image);
     }
-    // Ascending page ids, so replay extends the file one page at a time.
+    // Ascending page ids, so replay extends each file one page at a time;
+    // flagged index ids sort after every data id.
     std::ranges::sort(images, {}, &PageImage::id);
     Result<Lsn> appended = log_->append(images);
     if (!appended.ok()) {
@@ -725,14 +1029,21 @@ Status DurableStore::checkpoint() {
 }
 
 // The old log stays valid until the rename, and it is fully redundant once
-// the data file is synced, so a crash at any step still recovers.
+// the data file and the index file are synced, so a crash at any step still
+// recovers.
 Status DurableStore::runCheckpoint() {
     Status status = pool_->flushAll();
+    if (status.ok() && indexPool_) {
+        status = indexPool_->flushAll();
+    }
     if (status.ok()) {
         status = crashAt(CrashPoint::CheckpointAfterFlush);
     }
     if (status.ok()) {
         status = disk_->sync();
+    }
+    if (status.ok() && indexDisk_) {
+        status = indexDisk_->sync();
     }
     if (status.ok()) {
         status = crashAt(CrashPoint::CheckpointAfterDataSync);
@@ -769,6 +1080,9 @@ Status DurableStore::resetLog() {
     if (pool_) {
         pool_->attachLog(*log_);
     }
+    if (indexPool_) {
+        indexPool_->attachLog(*log_);
+    }
     return Status::okStatus();
 }
 
@@ -787,30 +1101,43 @@ Status DurableStore::replaceAll(const std::vector<UserRow>& rows) {
     if (!status.ok()) {
         return poison(status);
     }
-    // The checkpoint left the pool clean and the log empty, so the snapshot
-    // needs neither; both are reopened on whichever file the rename left.
-    pool_.reset();
-    disk_.reset();
+    // The checkpoint left both pools clean and the log empty, so the snapshot
+    // needs none of them; the data file is reopened on whichever file the
+    // rename left, and the index, which the snapshot removed, is rebuilt from
+    // the new records. After a failed save the index is left as the crash left
+    // it, so the files stay exactly as a kill -9 at that step would.
+    releaseFiles();
     const Status written =
         writeSnapshotAtomically(path_, rows, options_.cacheBytes, [this](SnapshotStep step) {
-            return crashAt(step == SnapshotStep::TempSynced
-                               ? CrashPoint::ReplaceAfterSnapshotTempSync
-                               : CrashPoint::ReplaceAfterSnapshotRename);
+            return crashAt(snapshotCrashPoint(step));
         });
-    const Status reopened = reopenData();
+    const Status reopened = reopenData(written.ok());
     if (!written.ok()) {
         return poison(written);
     }
     return reopened.ok() ? reopened : poison(reopened);
 }
 
-Status DurableStore::reopenData() {
+Status DurableStore::reopenData(bool withIndex) {
     Result<DiskManager> disk = DiskManager::openForRecovery(path_);
     if (!disk.ok()) {
         return disk.status();
     }
     disk_.emplace(std::move(disk).value());
-    return openPoolAndIndex();
+    if (withIndex) {
+        const Status index = openIndexFile();
+        if (!index.ok()) {
+            return index;
+        }
+    }
+    return openPoolAndIndex(withIndex).status();
+}
+
+void DurableStore::releaseFiles() {
+    pool_.reset();
+    indexPool_.reset();
+    disk_.reset();
+    indexDisk_.reset();
 }
 
 Status DurableStore::close() {
@@ -818,8 +1145,7 @@ Status DurableStore::close() {
         return Status(StatusCode::InvalidArgument, path_ + ": the store is closed");
     }
     const Status checkpointed = checkpoint();
-    pool_.reset();
-    disk_.reset();
+    releaseFiles();
     log_.reset();
     lock_.reset();
     closed_ = true;
@@ -836,6 +1162,35 @@ Result<std::vector<UserRow>> DurableStore::readAll() {
         return contents.status();
     }
     return std::move(contents.value().rows);
+}
+
+Status DurableStore::verifyIndex() {
+    const Status refused = refuseWrite();
+    if (!refused.ok()) {
+        return refused;
+    }
+    Result<StoreContents> contents = readStoreContents(*pool_, disk_->pageCount(), path_);
+    if (!contents.ok()) {
+        return contents.status();
+    }
+    const IndexCheck check{*pool_, *indexPool_, indexMeta_, options_.indexMaxHeight, path_,
+                           indexPath_};
+    return verifyIndexAgainst(check, contents.value());
+}
+
+DurableStore::PoolStats DurableStore::poolStats() const {
+    PoolStats stats;
+    if (pool_) {
+        stats.data = pool_->stats();
+    }
+    if (indexPool_) {
+        stats.index = indexPool_->stats();
+    }
+    return stats;
+}
+
+std::uint64_t DurableStore::indexPageCount() const {
+    return indexDisk_ ? indexDisk_->pageCount() : 0;
 }
 
 std::uint64_t DurableStore::userCount() const {

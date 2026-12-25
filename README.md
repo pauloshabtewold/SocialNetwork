@@ -55,7 +55,7 @@ CMakeLists.txt        top-level build: C++20, options, subdirectories
 cmake/                shared build helpers (warnings, sanitizer flags)
 src/graph/            graph engine library graphstore_graph: Network, User, Post, IncomingPost
 src/storage/          page store library graphstore_storage: pages, buffer pool, records,
-                      write-ahead log, recovery and durable store
+                      write-ahead log, recovery, B+ tree index and durable store
 src/db/               library graphstore_db: saves and loads a Network through the page store;
                       DurableNetwork keeps one in a durable store
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
@@ -63,6 +63,7 @@ tests/storage/        GoogleTest suites for the page store (graphstore_storage_t
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
+tools/lookup/         graphstore_lookup, which times lookups with and without the index
 .github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
@@ -87,12 +88,40 @@ Only users and friendships are written to disk, by three paths:
 
 The durable path is tested by killing a real writer process: `tools/crash/kill9_loop.sh` stops
 `graphstore_crash` with `kill -9` at seeded random moments and then verifies that every
-confirmed change is still there. The change in flight at the kill may be present or absent.
+confirmed change is still there and that the index agrees with the records. The change in flight
+at the kill may be present or absent.
 [src/storage/README.md](src/storage/README.md) describes the on-disk side.
 
 Posts stay on the text path and are not saved: `readPosts`
 loads a posts file, but `addPost` changes memory only and there is no `writePosts`, so a post
 created with `addPost` during a session is gone after a restart.
+
+### The B+ tree index
+
+A durable store keeps an index in a second file, `<store>.idx`. Its pages are logged in the same
+write-ahead log record as the data pages of each change, so both survive a crash together or not at
+all. The index is derived from the records: opening the store rebuilds it when the file is missing,
+as for a store written by an earlier milestone, or was written for other records. A damaged index
+page is reported as an error and is not rebuilt over.
+
+```
+change --> one record in <store>.wal --+--> data pages  --> <store>
+                                       +--> index pages --> <store>.idx
+
+lookup --+--> LookupPath::Index --> B+ tree in <store>.idx
+         +--> LookupPath::Scan  --> record pages in <store>
+```
+
+`findUser`, `friendsOf` and `isFriend` take either path and give the same answers.
+
+Design choices:
+
+- Two trees. The users tree maps a user id to the page and slot of its record. The friendships
+  tree holds (user id, friend id) keys and nothing else, so the friends of one user are one key
+  range.
+- A separate file, so the data file keeps the format of earlier milestones.
+- A fixed limit on the pages one change may log (`kMaxDataImages` and `kMaxIndexImages`).
+- Removal takes a key out of its leaf and never merges nodes.
 
 ## Roadmap
 
@@ -104,14 +133,15 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    checksums, and a memory cache with a size limit.
 3. Write-ahead log and crash recovery (done): a change confirmed by the durable store survives a
    crash of the process.
-4. B+ tree index on disk for looking up users and friendships.
+4. B+ tree index on disk for looking up users and friendships (done): lookups through the index or
+   by scanning, explained in [part 4 of the study guide](docs/study-guide/04-btree-index.md).
 5. Concurrency: safe use from several threads at once, tested with ThreadSanitizer.
 6. Benchmarks and a command-line tool with an interactive shell to load data, add users and
    friendships, and run shortest path, groups, suggestions and stats. This shell is the demo.
 
-No performance numbers are published in this README. Recovery time and the kill -9 loop results,
-with the machine, the commands and the raw output, are in
-[docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
+No performance numbers are published in this README. Lookup times with and without the index,
+recovery time and the kill -9 loop results, with the machine, the commands and the raw output, are
+in [docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
 
 ## Limits
 
@@ -136,6 +166,16 @@ with the machine, the commands and the raw output, are in
   non-empty friend page or after it, and removals do not shrink the file
 - the durable store adds users and adds or removes friendships; it has no per-user edit or
   delete, though `replaceWith` replaces the whole store
+- index leaves are never merged: a leaf emptied by removals stays in `<store>.idx`
+- the index has a height cap, `kMaxIndexHeight`: an insert that could push a tree past it is
+  refused before anything is written, as is a `replaceWith` whose index would be taller than the
+  cap
+- opening a store still reads every record, and writes still use an in-memory map of friendship
+  record locations
+- an index is matched to its records by the log position, the record counts and a sum of hashes of
+  the indexed entries, so an index for other records whose sum happens to match would be accepted
+  at open; `verifyIndex` compares key by key
+- the lookup program's exit for disagreeing answers has no test
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
 
 ## More
@@ -143,6 +183,7 @@ with the machine, the commands and the raw output, are in
 - [Study guide, part 1: modern base](docs/study-guide/01-modern-base.md)
 - [Study guide, part 2: storage engine](docs/study-guide/02-storage-engine.md)
 - [Study guide, part 3: write-ahead log and crash recovery](docs/study-guide/03-wal-recovery.md)
+- [Study guide, part 4: B+ tree index](docs/study-guide/04-btree-index.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)

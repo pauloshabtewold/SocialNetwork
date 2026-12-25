@@ -19,4 +19,9 @@ add_subdirectory(src/storage)
 add_subdirectory(src/graph)
 add_subdirectory(src/db)
 add_subdirectory(tools/crash)
+add_subdirectory(tools/lookup)
 add_subdirectory(tests)
+# Test directories added outside the locked tests/CMakeLists.txt register
+# here.
+add_subdirectory(tests/index_tools)
+add_subdirectory(tests/docs_index)
