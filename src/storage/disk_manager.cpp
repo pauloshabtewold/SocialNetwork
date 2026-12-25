@@ -28,18 +28,20 @@ std::string pastEndMessage(const std::string& path, PageId id, PageId pageCount)
            std::to_string(pageCount) + " pages)";
 }
 
-off_t pageOffset(PageId id) {
-    return static_cast<off_t>(id * kPageSize);
+// pre: index is the page's position in the file (page id minus first id)
+off_t pageOffset(PageId index) {
+    return static_cast<off_t>(index * kPageSize);
 }
 
 }  // namespace
 
-DiskManager::DiskManager(int fd, std::string path, PageId pageCount)
-    : fd_(fd), path_(std::move(path)), pageCount_(pageCount) {}
+DiskManager::DiskManager(int fd, std::string path, PageId firstId, PageId pageCount)
+    : fd_(fd), path_(std::move(path)), firstId_(firstId), pageCount_(pageCount) {}
 
 DiskManager::DiskManager(DiskManager&& other) noexcept
     : fd_(std::exchange(other.fd_, -1)),
       path_(std::move(other.path_)),
+      firstId_(std::exchange(other.firstId_, 0)),
       pageCount_(std::exchange(other.pageCount_, 0)) {}
 
 DiskManager::~DiskManager() {
@@ -55,35 +57,35 @@ void DiskManager::closeFile() {
     }
 }
 
-Result<DiskManager> DiskManager::create(const std::string& path, PageId /*firstId*/) {
-    return openWithFlags(path, O_CREAT | O_TRUNC | O_RDWR, SizeRule::WholePages);
+Result<DiskManager> DiskManager::create(const std::string& path, PageId firstId) {
+    return openWithFlags(path, O_CREAT | O_TRUNC | O_RDWR, SizeRule::WholePages, firstId);
 }
 
-Result<DiskManager> DiskManager::openReadWrite(const std::string& path, PageId /*firstId*/) {
-    return openWithFlags(path, O_RDWR, SizeRule::WholePages);
+Result<DiskManager> DiskManager::openReadWrite(const std::string& path, PageId firstId) {
+    return openWithFlags(path, O_RDWR, SizeRule::WholePages, firstId);
 }
 
-Result<DiskManager> DiskManager::openReadOnly(const std::string& path, PageId /*firstId*/) {
-    return openWithFlags(path, O_RDONLY, SizeRule::WholePages);
+Result<DiskManager> DiskManager::openReadOnly(const std::string& path, PageId firstId) {
+    return openWithFlags(path, O_RDONLY, SizeRule::WholePages, firstId);
 }
 
-Result<DiskManager> DiskManager::createExclusive(const std::string& path, PageId /*firstId*/) {
-    return openWithFlags(path, O_CREAT | O_EXCL | O_RDWR, SizeRule::WholePages);
+Result<DiskManager> DiskManager::createExclusive(const std::string& path, PageId firstId) {
+    return openWithFlags(path, O_CREAT | O_EXCL | O_RDWR, SizeRule::WholePages, firstId);
 }
 
-Result<DiskManager> DiskManager::openForRecovery(const std::string& path, PageId /*firstId*/) {
-    return openWithFlags(path, O_RDWR, SizeRule::AllowPartialLastPage);
+Result<DiskManager> DiskManager::openForRecovery(const std::string& path, PageId firstId) {
+    return openWithFlags(path, O_RDWR, SizeRule::AllowPartialLastPage, firstId);
 }
 
 Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flags,
-                                               SizeRule rule) {
+                                               SizeRule rule, PageId firstId) {
     Result<UniqueFd> opened = openRegularFile(path, flags);
     if (!opened.ok()) {
         return opened.status();
     }
     // From here on the descriptor belongs to manager, which closes it on every
     // early return.
-    DiskManager manager(opened.value().release(), path, 0);
+    DiskManager manager(opened.value().release(), path, firstId, 0);
     struct stat info {};
     if (::fstat(manager.fd_, &info) != 0) {
         const int err = errno;
@@ -106,10 +108,11 @@ Status DiskManager::readPage(PageId id, PageSpan out) {
         std::fill(out.begin(), out.end(), std::byte{0});
         return Status(code, std::move(message));
     };
-    if (id >= pageCount_) {
-        return fail(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
+    const Status inRange = checkRange(id);
+    if (!inRange.ok()) {
+        return fail(inRange.code(), inRange.message());
     }
-    const std::int64_t got = readFully(fd_, out.data(), kPageSize, pageOffset(id));
+    const std::int64_t got = readFully(fd_, out.data(), kPageSize, pageOffset(id - firstId_));
     if (got < 0) {
         const int err = errno;
         return fail(StatusCode::IoError, pagePrefix(path_, id) + errnoText(err));
@@ -129,22 +132,35 @@ Status DiskManager::readPage(PageId id, PageSpan out) {
 }
 
 Status DiskManager::writePage(PageId id, PageSpan page) {
-    if (id >= pageCount_) {
-        return Status(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
+    const Status inRange = checkRange(id);
+    if (!inRange.ok()) {
+        return inRange;
     }
     sealChecksum(page);
-    if (!writeFully(fd_, page.data(), kPageSize, pageOffset(id))) {
+    if (!writeFully(fd_, page.data(), kPageSize, pageOffset(id - firstId_))) {
         return Status(StatusCode::IoError, pagePrefix(path_, id) + errnoText(errno));
     }
     return Status::okStatus();
 }
 
 PageId DiskManager::allocatePage() {
-    return pageCount_++;
+    return firstId_ + pageCount_++;
 }
 
 PageId DiskManager::firstId() const {
-    return 0;
+    return firstId_;
+}
+
+Status DiskManager::checkRange(PageId id) const {
+    if (id < firstId_) {
+        return Status(StatusCode::OutOfRange, path_ + ": page " + std::to_string(id) +
+                                                  " is below the first page id " +
+                                                  std::to_string(firstId_) + " of the file");
+    }
+    if (id - firstId_ >= pageCount_) {
+        return Status(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
+    }
+    return Status::okStatus();
 }
 
 PageId DiskManager::pageCount() const {

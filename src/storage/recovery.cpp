@@ -13,24 +13,32 @@ namespace {
 
 using PageBuffer = std::array<std::byte, kPageSize>;
 
+// The counters of one file in RecoveryReport.
+struct ImageCounters {
+    std::uint64_t& applied;
+    std::uint64_t& skipped;
+    std::uint64_t& repaired;
+};
+
 // post: the image is written to its page unless the page already holds LSN
-//       lsn or a later one; report counts what happened
+//       lsn or a later one; counters count what happened
 Status applyImage(DiskManager& disk, Lsn lsn, const PageImage& image, PageBuffer& scratch,
-                  RecoveryReport& report) {
+                  ImageCounters counters) {
     const PageId pageCount = disk.pageCount();
-    if (image.id > pageCount) {
+    const PageId end = disk.firstId() + pageCount;
+    if (image.id > end) {
         return Status(StatusCode::Corruption,
                       disk.path() + ": log record " + std::to_string(lsn) + " names page " +
                           std::to_string(image.id) + " past the end of the file (" +
                           std::to_string(pageCount) + " pages)");
     }
     bool repair = false;
-    if (image.id == pageCount) {
+    if (image.id == end) {
         disk.allocatePage();
     } else {
         const Status read = disk.readPage(image.id, scratch);
         if (read.ok() && pageLsn(scratch) >= lsn) {
-            ++report.imagesSkipped;
+            ++counters.skipped;
             return Status::okStatus();
         }
         if (read.code() == StatusCode::IoError) {
@@ -43,25 +51,47 @@ Status applyImage(DiskManager& disk, Lsn lsn, const PageImage& image, PageBuffer
     if (!written.ok()) {
         return written;
     }
-    ++report.imagesApplied;
+    ++counters.applied;
     if (repair) {
-        ++report.pagesRepaired;
+        ++counters.repaired;
     }
     return Status::okStatus();
 }
 
+Status syncBoth(DiskManager& data, DiskManager* index) {
+    const Status synced = data.sync();
+    if (!synced.ok() || index == nullptr) {
+        return synced;
+    }
+    return index->sync();
+}
+
 }  // namespace
 
-Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log) {
+Result<RecoveryReport> recoverStore(DiskManager& data, DiskManager* index,
+                                    const WriteAheadLog& log) {
     RecoveryReport report;
     report.cutOffset = log.cutOffset();
     report.tornBytesCut = log.tornBytesCut();
     report.recordsCut = log.recordsCut();
+    const ImageCounters dataCounters{report.imagesApplied, report.imagesSkipped,
+                                     report.pagesRepaired};
+    const ImageCounters indexCounters{report.indexImagesApplied, report.indexImagesSkipped,
+                                      report.indexPagesRepaired};
     PageBuffer scratch{};
     const Status replayed = log.replay([&](Lsn lsn, std::span<const PageImage> images) {
         ++report.recordsScanned;
         for (const PageImage& image : images) {
-            const Status applied = applyImage(disk, lsn, image, scratch, report);
+            // Routed before any counter or file is touched, so a data-only
+            // pass reports exactly what it would for a log without index
+            // images.
+            const bool indexImage = isIndexPageId(image.id);
+            if (indexImage && index == nullptr) {
+                continue;
+            }
+            const Status applied =
+                indexImage ? applyImage(*index, lsn, image, scratch, indexCounters)
+                           : applyImage(data, lsn, image, scratch, dataCounters);
             if (!applied.ok()) {
                 return applied;
             }
@@ -71,15 +101,15 @@ Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log)
     if (!replayed.ok()) {
         return replayed;
     }
-    const Status synced = disk.sync();
+    const Status synced = syncBoth(data, index);
     if (!synced.ok()) {
         return synced;
     }
     return report;
 }
 
-Result<RecoveryReport> recoverStore(DiskManager&, DiskManager*, const WriteAheadLog&) {
-    return Status(StatusCode::InvalidArgument, "recoverStore with an index file is not implemented");
+Result<RecoveryReport> recoverStore(DiskManager& disk, const WriteAheadLog& log) {
+    return recoverStore(disk, nullptr, log);
 }
 
 }  // namespace graphstore::storage
