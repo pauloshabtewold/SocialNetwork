@@ -12,10 +12,12 @@ directory exists before you try the Check commands.
 
 The top-level `CMakeLists.txt` asks for C++20 with `CMAKE_CXX_STANDARD_REQUIRED ON` and
 `CMAKE_CXX_EXTENSIONS OFF`, defines the `GRAPHSTORE_WERROR` option, includes
-`cmake/GraphStoreBuild.cmake` and adds the `src/graph` and `tests` subdirectories.
+`cmake/GraphStoreBuild.cmake` and adds the `src/storage`, `src/graph`, `src/db` and `tests`
+subdirectories (`src/storage` and `src/db` arrive in milestone 2; part 2 covers them).
 `src/graph/CMakeLists.txt` builds the static library `graphstore_graph`, which links nothing
-beyond the standard library. `tests/CMakeLists.txt` fetches GoogleTest and builds the test
-executable `graphstore_tests` against that library. The warning set (`-Wall -Wextra -Wpedantic`,
+beyond the standard library. `tests/CMakeLists.txt` fetches GoogleTest and builds
+`graphstore_tests` against `graphstore_graph`, and its `tests/storage` subdirectory builds
+`graphstore_storage_tests`. The warning set (`-Wall -Wextra -Wpedantic`,
 plus `-Werror` when `GRAPHSTORE_WERROR` is on) comes from the `graphstore_target_warnings`
 function in `cmake/GraphStoreBuild.cmake`, applied to each project target.
 
@@ -58,13 +60,15 @@ with GNU extensions fails early on both clang and gcc.
    extensions are not silently accepted. The setting is in the top-level `CMakeLists.txt`, and
    it matters because CI builds with both clang and gcc.
 3. **Why are warnings applied per target and not with a global flag?**
-   `graphstore_target_warnings` in `cmake/GraphStoreBuild.cmake` adds the flags only to
-   `graphstore_graph` and `graphstore_tests`. GoogleTest is fetched code that we do not own,
+   `graphstore_target_warnings` in `cmake/GraphStoreBuild.cmake` adds the flags to every
+   project library and test suite (`graphstore_graph`, `graphstore_storage`, `graphstore_db`, `graphstore_tests`,
+   `graphstore_storage_tests`) and not to GoogleTest. GoogleTest is fetched code that we do not own,
    and holding it to `-Werror` could break the build on a compiler upgrade for reasons we
    cannot fix.
 4. **How do you keep GoogleTest out of the engine?**
-   GoogleTest is declared only in `tests/CMakeLists.txt` and linked only into
-   `graphstore_tests`. `src/graph/CMakeLists.txt` links nothing, and
+   GoogleTest is fetched only in `tests/CMakeLists.txt` and linked only into the test
+   executables `graphstore_tests` and `graphstore_storage_tests`. `src/graph/CMakeLists.txt`
+   links nothing, no library under `src` links GoogleTest, and
    `tools/ci/check_std_only.sh` would reject a GoogleTest include under `src`.
 5. **How do you prove the engine has no Qt or third-party includes?**
    `tools/ci/check_std_only.sh` reads the includes of every `.h` and `.cpp` file under `src`
@@ -84,9 +88,9 @@ with GNU extensions fails early on both clang and gcc.
    Done when the build succeeds and ctest lists no tests.
 2. **Goal:** add `-Wshadow` to the shared warning set and fix every warning it reports in the
    engine. Leave the test files alone: several are locked (see Part 3).
-   **Files:** `cmake/GraphStoreBuild.cmake` and the files under `src/graph` that warn.
-   **Check:** `cmake -S . -B build-werror -G Ninja -DGRAPHSTORE_WERROR=ON && cmake --build build-werror -j2 --target graphstore_graph`
-   Done when the engine library builds with no errors.
+   **Files:** `cmake/GraphStoreBuild.cmake` and the files under `src` that warn.
+   **Check:** `cmake -S . -B build-werror -G Ninja -DGRAPHSTORE_WERROR=ON && cmake --build build-werror -j2 --target graphstore_graph graphstore_storage graphstore_db`
+   Done when the engine libraries build with no errors.
 3. **Goal:** add a new test source file to the `tests/graph` folder, named
    build_smoke_test.cpp, holding one test named `BuildSmoke.LinksEngine` that creates an empty
    `Network`, and confirm the glob in `tests/CMakeLists.txt` picks it up without editing CMake.
@@ -194,8 +198,9 @@ even when a filtered `ctest -R` run passes.
 
 ### How it works here
 
-`tests/CMakeLists.txt` fetches GoogleTest at release tag v1.17.0 with FetchContent and
-registers every test with `gtest_discover_tests`, so each `TEST` is its own ctest entry and
+`tests/CMakeLists.txt` fetches GoogleTest at release tag v1.17.0 with FetchContent.
+`tests/CMakeLists.txt` and `tests/storage/CMakeLists.txt` register every test with
+`gtest_discover_tests`, so each `TEST` is its own ctest entry and
 ctest is the single runner. Tests build networks from real temporary files through `readUsers`
 and `readPosts`, with no mocks: `tests/support/graph_fixture.h` provides `TempDir`,
 `writeUsersFile` and `loadNetwork`, and fixed inputs live in `tests/data`.

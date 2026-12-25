@@ -1,0 +1,50 @@
+# src/storage
+
+Page store, built as `graphstore_storage`. Layers, bottom up: `Status`/`Result`, CRC32, the
+page format, `DiskManager` (one file of pages), `BufferPool` (size-limited page cache),
+`SlottedPage` (variable-length records) and `UserStore` (users and friendships in one file).
+`src/db` (`graphstore_db`) adapts `Network` to `UserStore` through `Network`'s public API, so
+`src/graph` has no storage dependency.
+
+## Invariants
+
+- A page is `kPageSize` = 4096 bytes and starts with a 32-byte header: CRC32 over bytes
+  [4, 4096), page type, page id, page LSN and reserved zero bytes. Integers are little-endian
+  and encoded byte by byte (`page.h`).
+- Every page read verifies the CRC32 and then the header page id. On any read error the output
+  buffer is zero-filled, so a page that fails a check never reaches the caller.
+- `BufferPool` holds a fixed number of frames: capacity in bytes divided by 4096, at least one.
+  A pinned frame is never evicted; with every frame pinned a fetch returns `PoolFull`.
+- A dirty eviction victim whose write fails stays resident and dirty.
+- The `BufferPool` destructor writes nothing. Pages reach disk through eviction, `flushPage`
+  or `flushAll`.
+- Includes are spelled `storage/<file>.h` and `db/<file>.h`. No file under `src/graph` includes
+  either.
+- Only C++ standard and POSIX headers. `tools/ci/check_std_only.sh` enforces this.
+- No global or static mutable state, so milestone 5 can add per-frame latches.
+
+## Decisions
+
+- `pread`/`pwrite`, not `mmap`: the engine controls when and in which order pages are written,
+  which the milestone 3 write-ahead log needs.
+- The page LSN is reserved for milestone 3 redo, and the page type field lets milestone 4 keep
+  B+ tree pages in the same file and pool.
+- CRC32, the IEEE variant, with an own lookup table: third-party code is not allowed.
+- LRU eviction among unpinned frames.
+- Slotted pages: each record keeps a stable (page id, slot) address.
+- One record per friend list entry. A list inside the user record would cap a user at
+  (4056 - 28) / 8 = 503 friends.
+- Errors are `Status` values: `std::expected` is C++23 and the engine is C++20.
+- `sync` uses `F_FULLFSYNC` on Apple platforms and falls back to `fsync` when that call fails.
+  Apple's fsync(2) says the drive may keep data in its cache after `fsync`; fcntl(2) documents
+  `F_FULLFSYNC` as flushing it. Linux uses `fdatasync`, other systems `fsync`.
+
+## Limits
+
+- A save is not crash-safe. A save that is interrupted, or fails for any reason after the file
+  is opened, loses the previous store file until milestone 3. A record over the size limit is
+  rejected before the file is opened.
+- `sync` flushes the file only, not the directory that holds it.
+- No record update or delete.
+- Three branches have no test, because triggering them needs fault injection: the `EINTR`
+  retry, the short-transfer continuation and the `F_FULLFSYNC` fallback.
