@@ -1,22 +1,25 @@
-# SocialNetwork
+# GraphStore
 
-A social graph engine in C++ with a Qt desktop front end. Users, friendships and posts are
-held in an in-memory graph; the interesting part is `Network`, which answers reachability,
-distance, community and recommendation queries over it.
+GraphStore is a small graph engine in C++20 that is growing into a graph database with its own
+storage engine. It has no Qt front end, and the GitHub repo keeps the name SocialNetwork.
+Users, friendships and posts live in an in-memory graph today; the interesting part is
+`Network`, which answers reachability, distance, community and recommendation queries over it.
 
-## Build and run
+## Quickstart
 
-Requires Qt and a C++ compiler. From a clean clone:
+Needs CMake 3.24 or newer, Ninja and a C++20 compiler (Apple clang or gcc). CMake fetches
+GoogleTest for the tests at configure time; the engine itself uses only the C++ standard
+library. From a clean clone:
 
 ```bash
-qmake network.pro
-make
-./network            # or: open network.pro in Qt Creator and press Run
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j2
+ctest --test-dir build --output-on-failure
 ```
 
 ## The graph engine
 
-`network.h` / `network.cpp` own the graph. Users are stored in a `users_` vector and each
+`src/graph/network.h` / `src/graph/network.cpp` own the graph. Users are stored in a `users_` vector and each
 `User` carries its own adjacency list, so a user id is an index and traversal is a walk over
 neighbour ids.
 
@@ -47,14 +50,51 @@ so the caller can show the strength of the suggestion, not just the name.
 ## Layout
 
 ```
-network.{h,cpp}               graph engine: BFS, DFS, components, recommendation, file I/O
-user.{h,cpp}                  user model and its adjacency list
-post.{h,cpp}                  posts
-incomingPost.{h,cpp}          incoming post feed
-socialnetworkwindow.{h,cpp}   Qt main window
-socialnetwork.ui              Qt Designer layout
-network.pro                   qmake project file
+CMakeLists.txt        top-level build: C++20, options, subdirectories
+cmake/                shared build helpers (warnings, sanitizer flags)
+src/graph/            graph engine library graphstore_graph: Network, User, Post, IncomingPost
+tests/                GoogleTest suites, test data, sanitizer canaries, include-check test
+tools/ci/             check_std_only.sh, which fails on includes outside the standard library
+.github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job
+docs/study-guide/     study guide, one file per part
 ```
 
-`readUsers` / `writeUsers` and `readPosts` / `addPost` persist the graph and the feed to disk,
-so a session survives a restart.
+Removed and kept in git history: the Qt app (main.cpp, socialnetworkwindow.h, socialnetworkwindow.cpp, socialnetwork.ui), network.pro, network_en_US.ts and the old console program social_network.cpp.
+
+## Persistence
+
+Only users are written to disk today. `writeUsers` saves users and friendships to a plain text
+file and `readUsers` loads them back with every field intact. Posts are not saved: `readPosts`
+loads a posts file, but `addPost` changes memory only and there is no `writePosts`, so a post
+added during a session is gone after a restart.
+
+## Roadmap
+
+Each milestone is built, tested in CI and merged to `main` before the next one starts.
+
+1. Modern base (done): C++20, CMake, `std::unique_ptr` ownership, GoogleTest tests for the graph
+   behavior, GitHub Actions with AddressSanitizer and UndefinedBehaviorSanitizer.
+2. Storage engine: a library with no Qt and no third-party code, fixed-size pages on disk with
+   checksums, and a memory cache with a size limit.
+3. Write-ahead log and crash recovery: a change that was confirmed is never lost.
+4. B+ tree index on disk for looking up users and friendships.
+5. Concurrency: safe use from several threads at once, tested with ThreadSanitizer.
+6. Benchmarks and a command-line tool with an interactive shell to load data, add users and
+   friendships, and run shortest path, groups, suggestions and stats. This shell is the demo.
+
+No performance numbers are published yet because none have been measured. Numbers will appear
+here only from saved benchmark runs, next to the machine and the command that produced them.
+
+## Limits
+
+- no GUI (the original Qt app is kept in git history)
+- no networking: GraphStore is a library and a local command-line tool, not a server
+- no query language: queries are C++ calls or shell commands
+- no replication
+- no multi-step transactions
+- `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
+
+## More
+
+- [Study guide, part 1: modern base](docs/study-guide/01-modern-base.md)
+- [Security policy](SECURITY.md)
