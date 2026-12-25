@@ -17,4 +17,5 @@ enable_testing()
 
 add_subdirectory(src/storage)
 add_subdirectory(src/graph)
+add_subdirectory(src/db)
 add_subdirectory(tests)
