@@ -125,7 +125,8 @@ can fail elsewhere, hence the fallback.
    - `disk_manager.cpp`: the `EINTR` retry, the short-transfer continuation, a file that ends inside a
      page, the zero-byte `pwrite` guard, a failed `fstat`, `pread` or sync, the `F_FULLFSYNC`
      fallback and move assignment.
-   - `buffer_pool.cpp`: `flushPage`, and `newPage` when no frame can be claimed.
+   - `buffer_pool.cpp`: `flushPage`, `newPage` when no frame can be claimed, a `PageGuard`
+     move-assigned to itself, and `isDirty` on a page that is not resident.
    - `slotted_page.cpp`: a free-space end that contradicts the slot count, and a slot count too large
      for the page.
    - `user_store.cpp`, save: a file that cannot be created, a failed page allocation, flush or sync,
