@@ -6,12 +6,14 @@ add_library(graphstore_db STATIC
   durable_network.h
   network_store.cpp
   network_store.h
+  row_convert.cpp
+  row_convert.h
 )
 # Headers are included as "db/<file>.h" and "graph/<file>.h".
 target_include_directories(graphstore_db PUBLIC ${PROJECT_SOURCE_DIR}/src)
-# durable_network.h exposes storage types, so graphstore_storage is PUBLIC.
+# graphstore_storage is PUBLIC because durable_network.h exposes storage
+# types (Status, Result, DurableOptions, RecoveryReport) to its callers.
 target_link_libraries(graphstore_db
-  PUBLIC graphstore_graph
-  PUBLIC graphstore_storage
+  PUBLIC graphstore_graph graphstore_storage
 )
 graphstore_target_warnings(graphstore_db)
