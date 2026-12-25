@@ -1,6 +1,7 @@
 #include "storage/user_store.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -36,13 +37,14 @@ std::vector<std::byte> encodeUser(const UserRow& row) {
     putU64(record, 8, row.birthYear);
     putU64(record, 16, row.zip);
     putU32(record, 24, static_cast<std::uint32_t>(row.name.size()));
-    std::transform(row.name.begin(), row.name.end(), record.begin() + kUserRecordFixedBytes,
-                   [](char c) { return static_cast<std::byte>(c); });
+    std::ranges::copy(std::as_bytes(std::span(row.name)),
+                      record.begin() + kUserRecordFixedBytes);
     return record;
 }
 
-std::vector<std::byte> encodeFriendship(std::uint64_t userId, std::uint64_t friendId) {
-    std::vector<std::byte> record(kFriendRecordBytes);
+std::array<std::byte, kFriendRecordBytes> encodeFriendship(std::uint64_t userId,
+                                                           std::uint64_t friendId) {
+    std::array<std::byte, kFriendRecordBytes> record{};
     putU64(record, 0, userId);
     putU64(record, 8, friendId);
     return record;
@@ -113,8 +115,7 @@ Status writeMeta(BufferPool& pool, std::uint64_t users, std::uint64_t friendship
         return meta.status();
     }
     const PageSpan page = meta.value().data();
-    std::transform(kStoreMagic.begin(), kStoreMagic.end(), page.begin() + kMetaMagicOffset,
-                   [](char c) { return static_cast<std::byte>(c); });
+    std::ranges::copy(std::as_bytes(std::span(kStoreMagic)), page.begin() + kMetaMagicOffset);
     putU32(page, kMetaVersionOffset, kStoreFormatVersion);
     putU32(page, kMetaPageSizeOffset, static_cast<std::uint32_t>(kPageSize));
     putU64(page, kMetaUserCountOffset, users);
@@ -153,9 +154,8 @@ Result<MetaCounts> readMeta(BufferPool& pool, const std::string& path) {
         return fetched.status();
     }
     const ConstPageSpan page = fetched.value().constData();
-    const bool magicMatches =
-        std::equal(kStoreMagic.begin(), kStoreMagic.end(), page.begin() + kMetaMagicOffset,
-                   [](char c, std::byte b) { return static_cast<std::byte>(c) == b; });
+    const bool magicMatches = std::ranges::equal(
+        std::as_bytes(std::span(kStoreMagic)), page.subspan(kMetaMagicOffset, kStoreMagic.size()));
     if (pageType(page) != PageType::Meta || !magicMatches) {
         return notAGraphStoreFile(path);
     }

@@ -28,6 +28,11 @@ std::string pagePrefix(const std::string& path, PageId id) {
     return path + ": page " + std::to_string(id) + ": ";
 }
 
+std::string pastEndMessage(const std::string& path, PageId id, PageId pageCount) {
+    return path + ": page " + std::to_string(id) + " is past the end of the file (" +
+           std::to_string(pageCount) + " pages)";
+}
+
 off_t pageOffset(PageId id) {
     return static_cast<off_t>(id * kPageSize);
 }
@@ -139,41 +144,37 @@ Result<DiskManager> DiskManager::openWithFlags(const std::string& path, int flag
 }
 
 Status DiskManager::readPage(PageId id, PageSpan out) {
-    std::fill(out.begin(), out.end(), std::byte{0});
+    const auto zeroOut = [out] { std::fill(out.begin(), out.end(), std::byte{0}); };
+    // Every failure path leaves out zero-filled.
+    const auto fail = [&zeroOut](StatusCode code, std::string message) {
+        zeroOut();
+        return Status(code, std::move(message));
+    };
     if (id >= pageCount_) {
-        return Status(StatusCode::OutOfRange,
-                      path_ + ": page " + std::to_string(id) + " is past the end of the file (" +
-                          std::to_string(pageCount_) + " pages)");
+        return fail(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
     }
     const std::int64_t got = readFully(fd_, out.data(), kPageSize, pageOffset(id));
     if (got < 0) {
         const int err = errno;
-        std::fill(out.begin(), out.end(), std::byte{0});
-        return Status(StatusCode::IoError, pagePrefix(path_, id) + errnoText(err));
+        return fail(StatusCode::IoError, pagePrefix(path_, id) + errnoText(err));
     }
     if (static_cast<std::size_t>(got) != kPageSize) {
-        std::fill(out.begin(), out.end(), std::byte{0});
-        return Status(StatusCode::OutOfRange,
-                      pagePrefix(path_, id) + "the file ends inside the page");
+        return fail(StatusCode::OutOfRange, pagePrefix(path_, id) + "the file ends inside the page");
     }
     if (!checksumMatches(out)) {
-        std::fill(out.begin(), out.end(), std::byte{0});
-        return Status(StatusCode::Corruption, pagePrefix(path_, id) + "checksum mismatch");
+        return fail(StatusCode::Corruption, pagePrefix(path_, id) + "checksum mismatch");
     }
     const PageId stored = pageId(out);
     if (stored != id) {
-        std::fill(out.begin(), out.end(), std::byte{0});
-        return Status(StatusCode::Corruption,
-                      pagePrefix(path_, id) + "header holds page id " + std::to_string(stored));
+        return fail(StatusCode::Corruption,
+                    pagePrefix(path_, id) + "header holds page id " + std::to_string(stored));
     }
     return Status::okStatus();
 }
 
 Status DiskManager::writePage(PageId id, PageSpan page) {
     if (id >= pageCount_) {
-        return Status(StatusCode::OutOfRange,
-                      path_ + ": page " + std::to_string(id) + " is past the end of the file (" +
-                          std::to_string(pageCount_) + " pages)");
+        return Status(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
     }
     sealChecksum(page);
     if (!writeFully(fd_, page.data(), kPageSize, pageOffset(id))) {

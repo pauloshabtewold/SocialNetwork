@@ -28,18 +28,13 @@ storage::UserRow toRow(const User& user) {
     row.name = user.getName();
     row.birthYear = user.getYear();
     row.zip = user.getZip();
-    for (std::size_t friendId : user.getFriends()) {
-        row.friends.push_back(friendId);
-    }
+    const std::vector<std::size_t> friends = user.getFriends();
+    row.friends.assign(friends.begin(), friends.end());
     return row;
 }
 
 std::unique_ptr<User> toUser(storage::UserRow& row) {
-    std::vector<std::size_t> friends;
-    friends.reserve(row.friends.size());
-    for (std::uint64_t friendId : row.friends) {
-        friends.push_back(static_cast<std::size_t>(friendId));
-    }
+    std::vector<std::size_t> friends(row.friends.begin(), row.friends.end());
     return std::make_unique<User>(static_cast<std::size_t>(row.id), std::move(row.name),
                                   static_cast<std::size_t>(row.birthYear),
                                   static_cast<std::size_t>(row.zip), std::move(friends));
