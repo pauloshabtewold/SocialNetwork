@@ -9,3 +9,11 @@ target_compile_definitions(graphstore_lookup PRIVATE
   GRAPHSTORE_SANITIZE_LIST="${graphstore_lookup_sanitize}"
 )
 graphstore_target_warnings(graphstore_lookup)
+
+add_executable(graphstore_read_threads read_threads_bench.cpp)
+target_link_libraries(graphstore_read_threads PRIVATE graphstore_storage)
+target_compile_definitions(graphstore_read_threads PRIVATE
+  GRAPHSTORE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+  GRAPHSTORE_SANITIZE_LIST="${graphstore_lookup_sanitize}"
+)
+graphstore_target_warnings(graphstore_read_threads)
