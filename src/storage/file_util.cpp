@@ -2,7 +2,6 @@
 
 #include <cerrno>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -27,8 +26,10 @@ std::string parentDirectory(const std::string& path) {
 
 }  // namespace
 
+// std::strerror may return a static buffer shared between threads;
+// std::generic_category builds the same text on strerror_r.
 std::string errnoText(int err) {
-    return std::strerror(err);
+    return std::generic_category().message(err);
 }
 
 bool pathExists(const std::string& path) {

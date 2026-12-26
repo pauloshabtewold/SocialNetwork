@@ -41,7 +41,8 @@ private:
     int fd_ = -1;
 };
 
-// post: the system message for the errno value err
+// post: the system message for the errno value err, the text std::strerror
+//       gives; safe to call from several threads
 std::string errnoText(int err);
 
 // post: true when an entry is named path; a symlink counts and is not followed

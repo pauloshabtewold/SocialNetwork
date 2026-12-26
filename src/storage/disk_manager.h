@@ -1,6 +1,7 @@
 #ifndef GRAPHSTORE_STORAGE_DISK_MANAGER_H
 #define GRAPHSTORE_STORAGE_DISK_MANAGER_H
 
+#include <atomic>
 #include <string>
 
 #include "storage/page.h"
@@ -17,6 +18,10 @@ namespace graphstore::storage {
 // order every page reaches the file, which write-ahead logging (log record
 // before data page) depends on. DiskManager
 // never sets a page LSN: the durable store stamps it before a page is logged.
+//
+// readPage, writePage, allocatePage and pageCount may be called from several
+// threads: I/O uses explicit offsets, so no call moves a shared file offset,
+// and the page count is atomic.
 //
 // Move-only: a move hands the file descriptor over and leaves the source closed.
 class DiskManager {
@@ -86,7 +91,7 @@ private:
     int fd_ = -1;
     std::string path_;
     PageId firstId_ = 0;
-    PageId pageCount_ = 0;
+    std::atomic<PageId> pageCount_ = 0;
 };
 
 }  // namespace graphstore::storage

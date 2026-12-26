@@ -1,5 +1,7 @@
 #include "db/durable_network.h"
 
+#include <mutex>
+#include <shared_mutex>
 #include <utility>
 #include <vector>
 
@@ -7,7 +9,9 @@
 #include "storage/user_store.h"
 
 // Store first, memory after: the order that makes the store's Ok the
-// durability point of every change.
+// durability point of every change. Each mutation holds latch_ alone for its
+// whole body, so reading the next id, the store call and the Network update
+// are one critical section.
 
 namespace graphstore {
 
@@ -45,6 +49,7 @@ Network& DurableNetwork::network() {
 
 storage::Result<std::size_t> DurableNetwork::addUser(std::string name, std::size_t birthYear,
                                                      std::size_t zip) {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     const std::size_t id = network_.numUsers();
     const storage::Status added = store_->addUser({id, name, birthYear, zip, {}});
     if (!added.ok()) {
@@ -56,6 +61,7 @@ storage::Result<std::size_t> DurableNetwork::addUser(std::string name, std::size
 }
 
 storage::Status DurableNetwork::addFriendship(std::size_t a, std::size_t b) {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     const storage::Status added = store_->addFriendship(a, b);
     if (added.ok()) {
         network_.getUser(a)->addFriend(b);
@@ -65,6 +71,7 @@ storage::Status DurableNetwork::addFriendship(std::size_t a, std::size_t b) {
 }
 
 storage::Status DurableNetwork::removeFriendship(std::size_t a, std::size_t b) {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     const storage::Status removed = store_->removeFriendship(a, b);
     if (removed.ok()) {
         network_.getUser(a)->deleteFriend(b);
@@ -74,6 +81,7 @@ storage::Status DurableNetwork::removeFriendship(std::size_t a, std::size_t b) {
 }
 
 storage::Status DurableNetwork::replaceWith(Network source) {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     std::vector<storage::UserRow> rows;
     rows.reserve(source.numUsers());
     for (std::size_t id = 0; id < source.numUsers(); ++id) {
@@ -87,10 +95,12 @@ storage::Status DurableNetwork::replaceWith(Network source) {
 }
 
 storage::Status DurableNetwork::checkpoint() {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     return store_->checkpoint();
 }
 
 storage::Status DurableNetwork::close() {
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
     return store_->close();
 }
 
@@ -115,6 +125,32 @@ storage::Result<bool> DurableNetwork::isFriend(std::size_t a, std::size_t b,
 
 storage::Status DurableNetwork::verifyIndex() {
     return store_->verifyIndex();
+}
+
+std::size_t DurableNetwork::numUsers() {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return network_.numUsers();
+}
+
+std::vector<std::size_t> DurableNetwork::shortestPath(std::size_t from, std::size_t to) {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return network_.shortestPath(from, to);
+}
+
+std::vector<std::size_t> DurableNetwork::distanceUser(std::size_t from, std::size_t& to,
+                                                      std::size_t distance) {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return network_.distanceUser(from, to, distance);
+}
+
+std::vector<std::size_t> DurableNetwork::suggestFriends(std::size_t who, std::size_t& score) {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return network_.suggestFriends(who, score);
+}
+
+std::vector<std::vector<std::size_t>> DurableNetwork::groups() {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return network_.groups();
 }
 
 }  // namespace graphstore

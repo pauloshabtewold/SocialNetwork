@@ -19,6 +19,7 @@
 #include "storage/index_file.h"
 #include "storage/page.h"
 #include "storage/recovery.h"
+#include "storage/shared_latch.h"
 #include "storage/status.h"
 #include "storage/user_store.h"
 #include "storage/wal.h"
@@ -106,6 +107,19 @@ struct DurableOptions {
 // rebuilt over.
 // Lookups read the trees or the record pages and never the in-memory
 // friendship -> location map, which only the write path uses.
+//
+// Threads: findUser, friendsOf, isFriend, readAll, verifyIndex, userCount,
+// friendRecordCount, logRecordCount, poolStats and indexPageCount hold the
+// store latch shared and run in parallel with each other. addUser,
+// addFriendship, removeFriendship, replaceAll, checkpoint and close hold it
+// alone, so a reader sees the store before or after a whole mutation, never
+// half of one, and a mutation never meets a reader's pin. A waiting writer
+// blocks new readers. path() and lastRecovery() are fixed once open returns
+// and take no latch. The destructor must not run while another thread uses
+// the store. The flock taken by open still allows one handle per store.
+// A read pins one frame at a time and verifyIndex pins two, so N reader
+// threads need at most 2N frames per pool; a reader that finds every frame
+// pinned gets PoolFull and the store stays usable.
 //
 // Not copyable or movable: the buffer pool points at the members.
 class DurableStore {
@@ -259,6 +273,9 @@ private:
     //       tree is at indexMaxHeight with fewer than inserts free root entries
     Status refuseFullIndex(TreeKind kind, std::uint16_t inserts);
     Status checkpointIfDue();
+    // pre: latch_ held alone
+    // post: what checkpoint returns; close calls it so the latch is taken once
+    Status checkpointUnlocked();
 
     // post: build changes scratch copies only; the op is committed when build
     //       returns Ok, and any failure of either poisons the store
@@ -329,6 +346,10 @@ private:
 
     bool closed_ = false;
     std::optional<std::string> firstError_;
+
+    // Taken by every public method except path and lastRecovery; no public
+    // method calls another one, because the latch is not reentrant.
+    mutable SharedLatch latch_;
 };
 
 }  // namespace graphstore::storage

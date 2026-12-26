@@ -3,6 +3,7 @@
 Page store, built as `graphstore_storage`. Layers, bottom up:
 
 - `Status`/`Result`, CRC32 and the page format.
+- `shared_latch`: `SharedLatch`, the writer-preferring readers-writer latch.
 - `file_util`: hardened open, the one sync helper `syncFile` and atomic replace by rename.
 - `DiskManager` (one file of pages), `BufferPool` (size-limited page cache) and `SlottedPage`
   (variable-length records).
@@ -57,7 +58,17 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - Includes are spelled `storage/<file>.h` and `db/<file>.h`. No file under `src/graph` includes
   either.
 - Only C++ standard and POSIX headers. `tools/ci/check_std_only.sh` enforces this.
-- No global or static mutable state, so milestone 5 can add per-frame latches.
+- No global or static mutable state.
+- Readers hold the store latch shared. They change only buffer pool bookkeeping and the frames
+  they load, and may write back a dirty victim. Every other store field changes only with the
+  latch held alone.
+- Every read pin is released before a public read returns, so a writer holding the store latch
+  alone finds no reader pins and the writer pool minimums (`kMaxDataImages`, `kMaxIndexImages`)
+  still hold.
+- Locks are taken in one order: store latch, one buffer pool mutex, log mutex.
+- A loading frame is pinned by the thread reading it, so it is never an eviction victim.
+- The store latch is not reentrant: no public method of `DurableStore` calls another that takes
+  it.
 
 ## Decisions
 
@@ -102,6 +113,13 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   reach every step.
 - CRC32, the IEEE variant, with an own lookup table: third-party code is not allowed.
 - LRU eviction among unpinned frames.
+- Many readers or one writer per store, with writer preference. `std::shared_mutex` leaves the
+  preference to the implementation, and a preference for readers lets looping readers starve a
+  writer.
+- A miss reads its page with the pool mutex released, so one `pread` and CRC32 check does not
+  hold up readers of other pages. Fetches of the same page wait for that one read.
+- `PoolFull` is returned at once. Waiting for a frame could deadlock a thread that holds a pin
+  while it waits.
 - Slotted pages: each record keeps a stable (page id, slot) address.
 - One record per friend list entry. A list inside the user record would cap a user at
   (4056 - 28) / 8 = 503 friends.
@@ -123,6 +141,11 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - Otherwise those bytes count as a torn tail (the unsynced last record of a crash) and are cut.
   Damage that fits this description cannot be told from a torn tail, so a damaged confirmed
   record at the very end of the log is cut too.
+- One writer at a time. Lookups wait while a mutation holds the latch, log sync included, and
+  writers that arrive back to back can keep readers waiting.
+- A dirty victim is written back with the pool mutex held, which stalls that pool for the write.
+- A read pins one frame at a time and `verifyIndex` two, so a pool needs up to twice as many
+  frames as there are reader threads. A reader that finds every frame pinned gets `PoolFull`.
 - Symlinked parent directories are followed.
 - A hard link at the store path is not detected. A save renames a new file into place, so the
   other link keeps the old bytes. Durable writes change the data file in place, which the link

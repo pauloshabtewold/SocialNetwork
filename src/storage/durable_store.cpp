@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <mutex>
+#include <shared_mutex>
 #include <unordered_set>
 #include <utility>
 
@@ -606,6 +608,7 @@ Status DurableStore::checkpointIfDue() {
 }
 
 Status DurableStore::addUser(const UserRow& row) {
+    const std::unique_lock<SharedLatch> lock(latch_);
     Status status = refuseWrite();
     if (status.ok()) {
         status = validateUserRow(row);
@@ -623,6 +626,7 @@ Status DurableStore::addUser(const UserRow& row) {
 }
 
 Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
+    const std::unique_lock<SharedLatch> lock(latch_);
     Status status = refuseWrite();
     if (status.ok()) {
         status = checkUser(a);
@@ -664,6 +668,7 @@ Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
 }
 
 Status DurableStore::removeFriendship(std::uint64_t a, std::uint64_t b) {
+    const std::unique_lock<SharedLatch> lock(latch_);
     Status status = refuseWrite();
     if (status.ok()) {
         status = checkUser(a);
@@ -1020,6 +1025,11 @@ Status DurableStore::commit(PendingOp& op) {
 }
 
 Status DurableStore::checkpoint() {
+    const std::unique_lock<SharedLatch> lock(latch_);
+    return checkpointUnlocked();
+}
+
+Status DurableStore::checkpointUnlocked() {
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;
@@ -1087,6 +1097,7 @@ Status DurableStore::resetLog() {
 }
 
 Status DurableStore::replaceAll(const std::vector<UserRow>& rows) {
+    const std::unique_lock<SharedLatch> lock(latch_);
     Status status = refuseWrite();
     if (status.ok()) {
         status = validateRows(rows);
@@ -1141,10 +1152,11 @@ void DurableStore::releaseFiles() {
 }
 
 Status DurableStore::close() {
+    const std::unique_lock<SharedLatch> lock(latch_);
     if (closed_) {
         return Status(StatusCode::InvalidArgument, path_ + ": the store is closed");
     }
-    const Status checkpointed = checkpoint();
+    const Status checkpointed = checkpointUnlocked();
     releaseFiles();
     log_.reset();
     lock_.reset();
@@ -1153,6 +1165,7 @@ Status DurableStore::close() {
 }
 
 Result<std::vector<UserRow>> DurableStore::readAll() {
+    const std::shared_lock<SharedLatch> lock(latch_);
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;
@@ -1165,6 +1178,7 @@ Result<std::vector<UserRow>> DurableStore::readAll() {
 }
 
 Status DurableStore::verifyIndex() {
+    const std::shared_lock<SharedLatch> lock(latch_);
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;
@@ -1179,6 +1193,7 @@ Status DurableStore::verifyIndex() {
 }
 
 DurableStore::PoolStats DurableStore::poolStats() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
     PoolStats stats;
     if (pool_) {
         stats.data = pool_->stats();
@@ -1190,18 +1205,22 @@ DurableStore::PoolStats DurableStore::poolStats() const {
 }
 
 std::uint64_t DurableStore::indexPageCount() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
     return indexDisk_ ? indexDisk_->pageCount() : 0;
 }
 
 std::uint64_t DurableStore::userCount() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
     return userCount_;
 }
 
 std::uint64_t DurableStore::friendRecordCount() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
     return friendRecordCount_;
 }
 
 std::uint64_t DurableStore::logRecordCount() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
     return log_ ? log_->recordCount() : 0;
 }
 

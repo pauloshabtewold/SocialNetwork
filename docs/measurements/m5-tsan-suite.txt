@@ -1,0 +1,9 @@
+args build-tsan
+Darwin 23.2.0 arm64
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Debug
+info sanitizers=thread
+info ndebug=no
+100% tests passed out of 255
+Total Test time (real) = 1984.89 sec
+tsan_warnings=0

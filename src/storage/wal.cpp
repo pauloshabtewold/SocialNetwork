@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -186,6 +187,34 @@ WriteAheadLog::WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn)
       nextLsn_(startLsn),
       durableLsn_(startLsn - 1) {}
 
+WriteAheadLog::WriteAheadLog(WriteAheadLog&& other) noexcept
+    : fd_(std::move(other.fd_)),
+      path_(std::move(other.path_)),
+      startLsn_(other.startLsn_),
+      nextLsn_(other.nextLsn_),
+      durableLsn_(other.durableLsn_),
+      endOffset_(other.endOffset_),
+      cutOffset_(other.cutOffset_),
+      tornBytesCut_(other.tornBytesCut_),
+      recordsCut_(other.recordsCut_),
+      beforeSyncHook_(std::move(other.beforeSyncHook_)) {}
+
+WriteAheadLog& WriteAheadLog::operator=(WriteAheadLog&& other) noexcept {
+    if (this != &other) {
+        fd_ = std::move(other.fd_);
+        path_ = std::move(other.path_);
+        startLsn_ = other.startLsn_;
+        nextLsn_ = other.nextLsn_;
+        durableLsn_ = other.durableLsn_;
+        endOffset_ = other.endOffset_;
+        cutOffset_ = other.cutOffset_;
+        tornBytesCut_ = other.tornBytesCut_;
+        recordsCut_ = other.recordsCut_;
+        beforeSyncHook_ = std::move(other.beforeSyncHook_);
+    }
+    return *this;
+}
+
 Status WriteAheadLog::writeFresh(const std::string& path, Lsn startLsn) {
     if (startLsn == 0) {
         return Status(StatusCode::InvalidArgument,
@@ -324,6 +353,9 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images) {
                       path_ + ": a log record holds 1 to " + std::to_string(kWalMaxImages) +
                           " page images, not " + std::to_string(images.size()));
     }
+    // Held from the LSN read through the offset update, so two appends never
+    // get the same LSN or write at the same offset.
+    const std::lock_guard<std::mutex> lock(mutex_);
     const Lsn lsn = nextLsn_;
     for (const PageImage& image : images) {
         const ConstPageSpan page(image.bytes);
@@ -353,48 +385,74 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images) {
     return lsn;
 }
 
+// The target is read before the sync starts: a record appended while the
+// sync runs may not be covered by it, so durableLsn_ never moves past the
+// last record that existed when the sync began.
 Status WriteAheadLog::flushTo(Lsn lsn) {
-    if (lsn >= nextLsn_) {
-        return Status(StatusCode::InvalidArgument,
-                      path_ + ": LSN " + std::to_string(lsn) + " was never issued (next LSN " +
-                          std::to_string(nextLsn_) + ")");
+    Lsn target = 0;
+    std::function<void()> hook;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (lsn >= nextLsn_) {
+            return Status(StatusCode::InvalidArgument,
+                          path_ + ": LSN " + std::to_string(lsn) +
+                              " was never issued (next LSN " + std::to_string(nextLsn_) + ")");
+        }
+        if (lsn <= durableLsn_) {
+            return Status::okStatus();
+        }
+        target = nextLsn_ - 1;
+        hook = beforeSyncHook_;
     }
-    if (lsn <= durableLsn_) {
-        return Status::okStatus();
+    if (hook) {
+        hook();
     }
     const Status synced = syncFile(fd_.get(), path_);
     if (!synced.ok()) {
         return synced;
     }
-    durableLsn_ = nextLsn_ - 1;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    durableLsn_ = std::max(durableLsn_, target);
     return Status::okStatus();
 }
 
+void WriteAheadLog::setBeforeSyncHook(std::function<void()> hook) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    beforeSyncHook_ = std::move(hook);
+}
+
 Lsn WriteAheadLog::startLsn() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return startLsn_;
 }
 
 Lsn WriteAheadLog::nextLsn() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return nextLsn_;
 }
 
 Lsn WriteAheadLog::durableLsn() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return durableLsn_;
 }
 
 std::uint64_t WriteAheadLog::recordCount() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return nextLsn_ - startLsn_;
 }
 
 std::uint64_t WriteAheadLog::cutOffset() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return cutOffset_;
 }
 
 std::uint64_t WriteAheadLog::tornBytesCut() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return tornBytesCut_;
 }
 
 std::uint64_t WriteAheadLog::recordsCut() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
     return recordsCut_;
 }
 
