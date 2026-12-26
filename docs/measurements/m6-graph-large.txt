@@ -12,6 +12,6 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000
-open open_us=381710
-query kind=path n=100 min_ns=38708 median_ns=5967000 p99_ns=13861500 max_ns=14367041 total_ns=635461793 hash=5946226958251938055
-query kind=groups n=100 min_ns=11153750 median_ns=12401708 p99_ns=13742083 max_ns=14184208 total_ns=1243001788 hash=95803391980304717
+open open_us=379981
+query kind=path n=100 min_ns=39333 median_ns=5991375 p99_ns=12037667 max_ns=12253333 total_ns=626893211 hash=5946226958251938055
+query kind=groups n=100 min_ns=11156292 median_ns=12512167 p99_ns=16318333 max_ns=16551708 total_ns=1258245169 hash=95803391980304717

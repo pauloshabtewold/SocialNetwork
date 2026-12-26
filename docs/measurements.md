@@ -421,8 +421,8 @@ Raw output: `docs/measurements/m6-load.txt`.
 
 `graphstore generate` wrote the users file and `graphstore load` read it with `Network::readUsers`
 and stored it with one `DurableNetwork::replaceWith`. The load line: users 100000, friendships
-500000, friend records 1000000, `read_us=269217` for reading the file and `store_us=740864` for
-writing the store. A fresh `graphstore stats` reopened it in `open_us=383960` on 5967 data pages
+500000, friend records 1000000, `read_us=264958` for reading the file and `store_us=840297` for
+writing the store. A fresh `graphstore stats` reopened it in `open_us=381040` on 5967 data pages
 and 4429 index pages, and `graphstore verify` printed `verify index=ok`.
 
 ## Lookup time, milestone 6
@@ -434,12 +434,12 @@ lookup; `total_ns` is the sum over the lookups of the line.
 
 | kind | path | min_ns | median_ns | p99_ns | max_ns | total_ns | data_reads | index_reads |
 | ---- | ---- | ------ | --------- | ------ | ------ | -------- | ---------- | ----------- |
-| findUser | index | 791 | 20875 | 25667 | 72958 | 19177708 | 938 | 859 |
-| findUser | scan | 7292 | 5501750 | 11942541 | 16472083 | 5579872790 | 507758 | 0 |
-| friendsOf | index | 1000 | 97542 | 379083 | 1391041 | 88651711 | 0 | 1208 |
-| friendsOf | scan | 57210083 | 57622416 | 67494917 | 143976458 | 58283232160 | 4927000 | 0 |
-| isFriend | index | 625 | 94292 | 357791 | 1100666 | 82227661 | 0 | 1164 |
-| isFriend | scan | 58000 | 56975792 | 68240250 | 78488833 | 43062002623 | 3616399 | 0 |
+| findUser | index | 791 | 20875 | 25292 | 68333 | 19210634 | 938 | 859 |
+| findUser | scan | 7291 | 5457750 | 11795583 | 14620250 | 5567930287 | 507758 | 0 |
+| friendsOf | index | 917 | 115166 | 443083 | 1115292 | 93595294 | 0 | 1208 |
+| friendsOf | scan | 57247500 | 57637708 | 67901083 | 74057166 | 58301626736 | 4927000 | 0 |
+| isFriend | index | 625 | 111584 | 402500 | 1157167 | 88709383 | 0 | 1164 |
+| isFriend | scan | 57375 | 56976583 | 67302667 | 73678958 | 42844989708 | 3616399 | 0 |
 
 ```
 agree kind=findUser equal=1
@@ -455,15 +455,15 @@ Method: as in the milestone 5 read speed section, on this run's store.
 
 | threads | wall_ns | lookups_per_sec | min_ns | median_ns | p99_ns | max_ns | data_reads | index_reads |
 | ------- | ------- | --------------- | ------ | --------- | ------ | ------ | ---------- | ----------- |
-| 1 | 481897292 | 62253 | 500 | 20500 | 22000 | 72083 | 9421 | 36072 |
-| 2 | 266100125 | 112739 | 708 | 22375 | 27417 | 64958 | 9417 | 36052 |
-| 4 | 144540167 | 207554 | 709 | 23417 | 33542 | 82375 | 9420 | 36216 |
-| 8 | 212061209 | 141468 | 1000 | 43416 | 188042 | 675334 | 9392 | 36280 |
+| 1 | 482879375 | 62127 | 500 | 20459 | 22333 | 301417 | 9421 | 36072 |
+| 2 | 265846000 | 112847 | 667 | 22375 | 27625 | 62750 | 9417 | 36019 |
+| 4 | 144953500 | 206962 | 667 | 23458 | 33333 | 115625 | 9409 | 36240 |
+| 8 | 213660458 | 140409 | 792 | 44333 | 187000 | 341208 | 9424 | 36241 |
 
 ```
-scale threads=2 permille=1810
-scale threads=4 permille=3334
-scale threads=8 permille=2272
+scale threads=2 permille=1816
+scale threads=4 permille=3331
+scale threads=8 permille=2260
 agree equal=1
 ```
 
@@ -475,11 +475,11 @@ than the size of the store.
 
 | repeat | wal_records | images_applied | pages_repaired | recovery_us |
 | ------ | ----------- | -------------- | -------------- | ----------- |
-| 1 | 4096 | 8882 | 0 | 1236280 |
-| 2 | 4096 | 8898 | 0 | 1190954 |
-| 3 | 4096 | 8892 | 0 | 1218775 |
-| 4 | 4096 | 8844 | 0 | 1187170 |
-| 5 | 4096 | 8912 | 0 | 1236441 |
+| 1 | 4096 | 8882 | 0 | 1255632 |
+| 2 | 4096 | 8898 | 0 | 1244719 |
+| 3 | 4096 | 8892 | 0 | 1212351 |
+| 4 | 4096 | 8844 | 0 | 1206859 |
+| 5 | 4096 | 8912 | 0 | 1303523 |
 
 Loaded store, raw output: `docs/measurements/m6-recovery-large.txt`. Method:
 `tools/bench/cli_recovery_time.sh` generates and loads the same store as the load step, starts a
@@ -495,7 +495,7 @@ The recovery line:
 recovery confirmed=4096 users=102048 expected_users=102048 friend_records=1004096 expected_friend_records=1004096 index=ok
 ```
 
-The reopen after the kill, the last `open` line: `open_us=1447270`, `records_replayed=4096` and
+The reopen after the kill, the last `open` line: `open_us=1461195`, `records_replayed=4096` and
 `images_applied=8069`. `open_us` is the whole `DurableNetwork::open` of the `stats` process: log replay, index check and loading the
 `Network`.
 
@@ -516,17 +516,17 @@ Large set:
 
 | kind | n | min_ns | median_ns | p99_ns | max_ns | total_ns |
 | ---- | - | ------ | --------- | ------ | ------ | -------- |
-| path | 100 | 38708 | 5967000 | 13861500 | 14367041 | 635461793 |
-| groups | 100 | 11153750 | 12401708 | 13742083 | 14184208 | 1243001788 |
+| path | 100 | 39333 | 5991375 | 12037667 | 12253333 | 626893211 |
+| groups | 100 | 11156292 | 12512167 | 16318333 | 16551708 | 1258245169 |
 
 Small set:
 
 | kind | n | min_ns | median_ns | p99_ns | max_ns | total_ns |
 | ---- | - | ------ | --------- | ------ | ------ | -------- |
-| path | 100 | 2500 | 104750 | 172417 | 179917 | 10268124 |
-| groups | 100 | 137041 | 146209 | 170709 | 179250 | 14681415 |
-| suggest | 10 | 136687833 | 140005959 | 152407000 | 152407000 | 1418642249 |
-| distance | 10 | 178333 | 1431542 | 3358500 | 3358500 | 16385627 |
+| path | 100 | 2291 | 99042 | 162500 | 167708 | 9707413 |
+| groups | 100 | 125792 | 144375 | 170750 | 171541 | 14299915 |
+| suggest | 10 | 130035542 | 139121417 | 144446834 | 144446834 | 1389784044 |
+| distance | 10 | 191125 | 1357292 | 3241500 | 3241500 | 15901208 |
 
 ## Summary, milestone 6
 
@@ -538,30 +538,30 @@ Each value is the text after `<key>=` on the named line of the named raw file un
 | users loaded | 100000 | `m6-load.txt` | `load file=` | `users` |
 | friendships loaded | 500000 | `m6-load.txt` | `load file=` | `friendships` |
 | friend records stored | 1000000 | `m6-load.txt` | `load file=` | `friend_records` |
-| users file read time, microseconds | 269217 | `m6-load.txt` | `load file=` | `read_us` |
-| store write time, microseconds | 740864 | `m6-load.txt` | `load file=` | `store_us` |
-| reopen of the loaded store, microseconds | 383960 | `m6-load.txt` | `open open_us=` | `open_us` |
+| users file read time, microseconds | 264958 | `m6-load.txt` | `load file=` | `read_us` |
+| store write time, microseconds | 840297 | `m6-load.txt` | `load file=` | `store_us` |
+| reopen of the loaded store, microseconds | 381040 | `m6-load.txt` | `open open_us=` | `open_us` |
 | findUser median with index, nanoseconds | 20875 | `m6-lookup-time.txt` | `lookup kind=findUser path=index ` | `median_ns` |
-| findUser median without index (scan), nanoseconds | 5501750 | `m6-lookup-time.txt` | `lookup kind=findUser path=scan ` | `median_ns` |
-| friendsOf median with index, nanoseconds | 97542 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=index ` | `median_ns` |
-| friendsOf median without index (scan), nanoseconds | 57622416 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=scan ` | `median_ns` |
-| isFriend median with index, nanoseconds | 94292 | `m6-lookup-time.txt` | `lookup kind=isFriend path=index ` | `median_ns` |
-| isFriend median without index (scan), nanoseconds | 56975792 | `m6-lookup-time.txt` | `lookup kind=isFriend path=scan ` | `median_ns` |
-| read speed with 1 thread, lookups per second | 62253 | `m6-read-threads.txt` | `read threads=1 ` | `lookups_per_sec` |
-| read speed with 2 threads, lookups per second | 112739 | `m6-read-threads.txt` | `read threads=2 ` | `lookups_per_sec` |
-| read speed with 4 threads, lookups per second | 207554 | `m6-read-threads.txt` | `read threads=4 ` | `lookups_per_sec` |
-| read speed with 8 threads, lookups per second | 141468 | `m6-read-threads.txt` | `read threads=8 ` | `lookups_per_sec` |
-| harness recovery after kill -9, repeat 1, microseconds | 1236280 | `m6-recovery-time.txt` | `repeat 1 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 2, microseconds | 1190954 | `m6-recovery-time.txt` | `repeat 2 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 3, microseconds | 1218775 | `m6-recovery-time.txt` | `repeat 3 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 4, microseconds | 1187170 | `m6-recovery-time.txt` | `repeat 4 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 5, microseconds | 1236441 | `m6-recovery-time.txt` | `repeat 5 verify ` | `recovery_us` |
+| findUser median without index (scan), nanoseconds | 5457750 | `m6-lookup-time.txt` | `lookup kind=findUser path=scan ` | `median_ns` |
+| friendsOf median with index, nanoseconds | 115166 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=index ` | `median_ns` |
+| friendsOf median without index (scan), nanoseconds | 57637708 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=scan ` | `median_ns` |
+| isFriend median with index, nanoseconds | 111584 | `m6-lookup-time.txt` | `lookup kind=isFriend path=index ` | `median_ns` |
+| isFriend median without index (scan), nanoseconds | 56976583 | `m6-lookup-time.txt` | `lookup kind=isFriend path=scan ` | `median_ns` |
+| read speed with 1 thread, lookups per second | 62127 | `m6-read-threads.txt` | `read threads=1 ` | `lookups_per_sec` |
+| read speed with 2 threads, lookups per second | 112847 | `m6-read-threads.txt` | `read threads=2 ` | `lookups_per_sec` |
+| read speed with 4 threads, lookups per second | 206962 | `m6-read-threads.txt` | `read threads=4 ` | `lookups_per_sec` |
+| read speed with 8 threads, lookups per second | 140409 | `m6-read-threads.txt` | `read threads=8 ` | `lookups_per_sec` |
+| harness recovery after kill -9, repeat 1, microseconds | 1255632 | `m6-recovery-time.txt` | `repeat 1 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 2, microseconds | 1244719 | `m6-recovery-time.txt` | `repeat 2 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 3, microseconds | 1212351 | `m6-recovery-time.txt` | `repeat 3 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 4, microseconds | 1206859 | `m6-recovery-time.txt` | `repeat 4 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 5, microseconds | 1303523 | `m6-recovery-time.txt` | `repeat 5 verify ` | `recovery_us` |
 | loaded-store recovery after kill -9, changes confirmed | 4096 | `m6-recovery-large.txt` | `recovery confirmed=` | `confirmed` |
-| loaded-store recovery reopen, microseconds | 1447270 | `m6-recovery-large.txt` | `open open_us=` | `open_us` |
+| loaded-store recovery reopen, microseconds | 1461195 | `m6-recovery-large.txt` | `open open_us=` | `open_us` |
 | loaded-store recovery, log records replayed | 4096 | `m6-recovery-large.txt` | `open open_us=` | `records_replayed` |
-| shortest path median, large set, nanoseconds | 5967000 | `m6-graph-large.txt` | `query kind=path ` | `median_ns` |
-| groups median, large set, nanoseconds | 12401708 | `m6-graph-large.txt` | `query kind=groups ` | `median_ns` |
-| shortest path median, small set, nanoseconds | 104750 | `m6-graph-small.txt` | `query kind=path ` | `median_ns` |
-| groups median, small set, nanoseconds | 146209 | `m6-graph-small.txt` | `query kind=groups ` | `median_ns` |
-| suggestions median, small set, nanoseconds | 140005959 | `m6-graph-small.txt` | `query kind=suggest ` | `median_ns` |
-| distance median, small set, nanoseconds | 1431542 | `m6-graph-small.txt` | `query kind=distance ` | `median_ns` |
+| shortest path median, large set, nanoseconds | 5991375 | `m6-graph-large.txt` | `query kind=path ` | `median_ns` |
+| groups median, large set, nanoseconds | 12512167 | `m6-graph-large.txt` | `query kind=groups ` | `median_ns` |
+| shortest path median, small set, nanoseconds | 99042 | `m6-graph-small.txt` | `query kind=path ` | `median_ns` |
+| groups median, small set, nanoseconds | 144375 | `m6-graph-small.txt` | `query kind=groups ` | `median_ns` |
+| suggestions median, small set, nanoseconds | 139121417 | `m6-graph-small.txt` | `query kind=suggest ` | `median_ns` |
+| distance median, small set, nanoseconds | 1357292 | `m6-graph-small.txt` | `query kind=distance ` | `median_ns` |

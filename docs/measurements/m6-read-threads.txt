@@ -12,12 +12,12 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000 data_pages=5967 index_pages=4429 index_rebuilt=0
-load load_us=740274 open_us=252996
-read threads=1 lookups=30000 wall_ns=481897292 lookups_per_sec=62253 min_ns=500 median_ns=20500 p99_ns=22000 max_ns=72083 data_reads=9421 index_reads=36072 hash=16329421450693444078
-read threads=2 lookups=30000 wall_ns=266100125 lookups_per_sec=112739 min_ns=708 median_ns=22375 p99_ns=27417 max_ns=64958 data_reads=9417 index_reads=36052 hash=16329421450693444078
-read threads=4 lookups=30000 wall_ns=144540167 lookups_per_sec=207554 min_ns=709 median_ns=23417 p99_ns=33542 max_ns=82375 data_reads=9420 index_reads=36216 hash=16329421450693444078
-read threads=8 lookups=30000 wall_ns=212061209 lookups_per_sec=141468 min_ns=1000 median_ns=43416 p99_ns=188042 max_ns=675334 data_reads=9392 index_reads=36280 hash=16329421450693444078
-scale threads=2 permille=1810
-scale threads=4 permille=3334
-scale threads=8 permille=2272
+load load_us=818763 open_us=247205
+read threads=1 lookups=30000 wall_ns=482879375 lookups_per_sec=62127 min_ns=500 median_ns=20459 p99_ns=22333 max_ns=301417 data_reads=9421 index_reads=36072 hash=16329421450693444078
+read threads=2 lookups=30000 wall_ns=265846000 lookups_per_sec=112847 min_ns=667 median_ns=22375 p99_ns=27625 max_ns=62750 data_reads=9417 index_reads=36019 hash=16329421450693444078
+read threads=4 lookups=30000 wall_ns=144953500 lookups_per_sec=206962 min_ns=667 median_ns=23458 p99_ns=33333 max_ns=115625 data_reads=9409 index_reads=36240 hash=16329421450693444078
+read threads=8 lookups=30000 wall_ns=213660458 lookups_per_sec=140409 min_ns=792 median_ns=44333 p99_ns=187000 max_ns=341208 data_reads=9424 index_reads=36241 hash=16329421450693444078
+scale threads=2 permille=1816
+scale threads=4 permille=3331
+scale threads=8 permille=2260
 agree equal=1

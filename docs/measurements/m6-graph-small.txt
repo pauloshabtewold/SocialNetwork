@@ -12,8 +12,8 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=2000 friendships=10000 friend_records=20000
-open open_us=7329
-query kind=path n=100 min_ns=2500 median_ns=104750 p99_ns=172417 max_ns=179917 total_ns=10268124 hash=9951546726462574102
-query kind=groups n=100 min_ns=137041 median_ns=146209 p99_ns=170709 max_ns=179250 total_ns=14681415 hash=2505483734364653893
-query kind=suggest n=10 min_ns=136687833 median_ns=140005959 p99_ns=152407000 max_ns=152407000 total_ns=1418642249 hash=8100457598859795030
-query kind=distance n=10 min_ns=178333 median_ns=1431542 p99_ns=3358500 max_ns=3358500 total_ns=16385627 hash=1248422372378036213
+open open_us=7056
+query kind=path n=100 min_ns=2291 median_ns=99042 p99_ns=162500 max_ns=167708 total_ns=9707413 hash=9951546726462574102
+query kind=groups n=100 min_ns=125792 median_ns=144375 p99_ns=170750 max_ns=171541 total_ns=14299915 hash=2505483734364653893
+query kind=suggest n=10 min_ns=130035542 median_ns=139121417 p99_ns=144446834 max_ns=144446834 total_ns=1389784044 hash=8100457598859795030
+query kind=distance n=10 min_ns=191125 median_ns=1357292 p99_ns=3241500 max_ns=3241500 total_ns=15901208 hash=1248422372378036213
