@@ -115,8 +115,8 @@ can fail elsewhere, hence the fallback.
 ### Interview questions
 
 1. **Why `pread` and `pwrite` rather than `lseek` plus `read`?**
-   Each call carries its own offset, so there is no shared file position to get wrong, now or
-   with several threads later.
+   Each call carries its own offset, so there is no shared file position to get wrong, even with
+   several threads reading at once.
 2. **Is data durable when `writePage` returns?**
    No. It may sit in the OS cache or the drive cache. `saveUsers` calls `flushAll` and then
    `sync`, and reports success only when both succeed.
@@ -179,13 +179,17 @@ pinned the result is `PoolFull`. `flushAll` writes dirty pages in ascending page
 destructor writes nothing. A store save or load uses `kDefaultStoreCacheBytes` = 64 * 4096
 bytes, that is 64 frames (`src/db/network_store.h`).
 
+Every method may be called from several threads. One mutex per pool guards the page table, the
+frame metadata, the LRU list, the free list and the counters. A miss reads its page with that
+mutex released, into a frame marked as loading (part 5).
+
 ### Why this way
 
 The requirement is a memory cache with a size limit, so the limit is stated in bytes and never
 exceeded: when no frame can be freed, the fetch fails. The guard ties unpinning to scope, so an
 early return cannot leave a page pinned. A destructor cannot report a failed write, so writing
-there would turn an I/O error into silent data loss. All state belongs to the instance, which
-leaves room to add latches in milestone 5.
+there would turn an I/O error into silent data loss. All state belongs to the instance, so
+milestone 5 could make the pool safe for threads with a mutex of its own.
 
 ### Alternatives considered
 
@@ -210,7 +214,10 @@ leaves room to add latches in milestone 5.
    The fetch or `newPage` returns that error. The victim keeps its frame, bytes and dirty flag,
    so no change is lost.
 5. **Is the pool thread safe?**
-   No. It is single-threaded. Milestone 5 covers concurrency.
+   Yes, since milestone 5. The pool has its own mutex. A miss reads from disk outside it, on a
+   pinned frame marked as loading, and other fetches of that page wait for the read. Page bytes
+   are written only by the loading thread or by a caller holding the only pins.
+   [Part 5](05-concurrency.md) explains it.
 
 ### Exercises
 

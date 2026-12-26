@@ -61,9 +61,11 @@ src/db/               library graphstore_db: saves and loads a Network through t
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
-                      and its POSIX allow-list
+                      and its POSIX allow-list; tsan_suite.sh, which runs the tests under
+                      ThreadSanitizer
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
-tools/lookup/         graphstore_lookup, which times lookups with and without the index
+tools/lookup/         graphstore_lookup, which times lookups with and without the index, and
+                      graphstore_read_threads, which times them from several threads
 .github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
@@ -123,6 +125,28 @@ Design choices:
 - A fixed limit on the pages one change may log (`kMaxDataImages` and `kMaxIndexImages`).
 - Removal takes a key out of its leaf and never merges nodes.
 
+## Concurrency
+
+One `DurableStore` or `DurableNetwork` can be shared by several threads. It runs many readers or
+one writer. The store latch (`src/storage/shared_latch.h`) prefers writers: once a writer is
+waiting, new readers queue behind it. A writer keeps the latch for the whole change, log sync
+included.
+
+Below the store latch, each buffer pool has its own mutex. A miss marks a frame as loading and
+reads the page with the mutex released, so other readers keep going. The write-ahead log has a
+mutex too, released during the sync. Locks are always taken in one order: store latch, then one
+pool mutex, then the log mutex.
+
+`DurableNetwork` puts its own latch above the store's. Each change holds it alone across the store
+write and the in-memory update, and the queries `numUsers`, `shortestPath`, `distanceUser`,
+`suggestFriends` and `groups` hold it shared, so they run in parallel.
+
+Two checks back this up. The tests run under ThreadSanitizer, next to a canary with a deliberate
+data race that proves the tool is on. A second harness kills a process with `kill -9` while
+several writer and reader threads work, then verifies every confirmed change.
+[Part 5 of the study guide](docs/study-guide/05-concurrency.md) explains the design, and
+[docs/measurements.md](docs/measurements.md) has the runs.
+
 ## Roadmap
 
 Each milestone is built, tested in CI and merged to `main` before the next one starts.
@@ -135,13 +159,15 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    crash of the process.
 4. B+ tree index on disk for looking up users and friendships (done): lookups through the index or
    by scanning, explained in [part 4 of the study guide](docs/study-guide/04-btree-index.md).
-5. Concurrency: safe use from several threads at once, tested with ThreadSanitizer.
+5. Concurrency (done): safe use from several threads at once, tested with ThreadSanitizer,
+   explained in [part 5 of the study guide](docs/study-guide/05-concurrency.md).
 6. Benchmarks and a command-line tool with an interactive shell to load data, add users and
    friendships, and run shortest path, groups, suggestions and stats. This shell is the demo.
 
 No performance numbers are published in this README. Lookup times with and without the index,
-recovery time and the kill -9 loop results, with the machine, the commands and the raw output, are
-in [docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
+read speed from several threads, recovery time and the kill -9 loop results, with the machine, the
+commands and the raw output, are in [docs/measurements.md](docs/measurements.md). Benchmarks are
+milestone 6.
 
 ## Limits
 
@@ -159,6 +185,13 @@ in [docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
   with a valid CRC32 and a higher LSN, the store refuses to open with `Corruption` and leaves the
   log unchanged; there is no repair tool. Otherwise those bytes count as a torn tail and are cut
 - one process per durable store, with one open handle
+- one writer at a time: writes do not run in parallel, and lookups wait while a write and its log
+  sync finish. Writers that arrive back to back can keep readers waiting
+- a reader that finds every buffer pool frame pinned gets `PoolFull` at once instead of waiting
+- `DurableNetwork::network()` is for single-threaded use only; other threads must use the query
+  methods
+- CI does not run ThreadSanitizer yet. It runs locally through `tools/ci/tsan_suite.sh`; a CI job
+  is pending approval
 - `saveUsers` and `saveUsersToStore` refuse a store that has a write-ahead log; change it
   through the durable store
 - after a durable removal the order of a user's friends may differ
@@ -184,6 +217,7 @@ in [docs/measurements.md](docs/measurements.md). Benchmarks are milestone 6.
 - [Study guide, part 2: storage engine](docs/study-guide/02-storage-engine.md)
 - [Study guide, part 3: write-ahead log and crash recovery](docs/study-guide/03-wal-recovery.md)
 - [Study guide, part 4: B+ tree index](docs/study-guide/04-btree-index.md)
+- [Study guide, part 5: concurrency](docs/study-guide/05-concurrency.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)
