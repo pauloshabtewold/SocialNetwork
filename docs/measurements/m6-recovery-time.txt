@@ -8,8 +8,8 @@ info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
 info build_type=Release
 info sanitizers=none
 info ndebug=yes
-repeat 1 verify confirmed=4096 inflight=none resolved=none users=1210 friendships=1266 wal_records=4096 images_applied=8882 pages_repaired=0 torn_bytes_cut=0 recovery_us=1255632 index=ok index_rebuilt=0
-repeat 2 verify confirmed=4096 inflight=none resolved=none users=1215 friendships=1199 wal_records=4096 images_applied=8898 pages_repaired=0 torn_bytes_cut=0 recovery_us=1244719 index=ok index_rebuilt=0
-repeat 3 verify confirmed=4096 inflight=none resolved=none users=1267 friendships=1163 wal_records=4096 images_applied=8892 pages_repaired=0 torn_bytes_cut=0 recovery_us=1212351 index=ok index_rebuilt=0
-repeat 4 verify confirmed=4096 inflight=none resolved=none users=1223 friendships=1279 wal_records=4096 images_applied=8844 pages_repaired=0 torn_bytes_cut=0 recovery_us=1206859 index=ok index_rebuilt=0
-repeat 5 verify confirmed=4096 inflight=none resolved=none users=1198 friendships=1258 wal_records=4096 images_applied=8912 pages_repaired=0 torn_bytes_cut=0 recovery_us=1303523 index=ok index_rebuilt=0
+repeat 1 verify confirmed=4096 inflight=none resolved=none users=1210 friendships=1266 wal_records=4096 images_applied=8882 pages_repaired=0 torn_bytes_cut=0 recovery_us=1211429 index=ok index_rebuilt=0
+repeat 2 verify confirmed=4096 inflight=none resolved=none users=1215 friendships=1199 wal_records=4096 images_applied=8898 pages_repaired=0 torn_bytes_cut=0 recovery_us=1211216 index=ok index_rebuilt=0
+repeat 3 verify confirmed=4096 inflight=none resolved=none users=1267 friendships=1163 wal_records=4096 images_applied=8892 pages_repaired=0 torn_bytes_cut=0 recovery_us=1258703 index=ok index_rebuilt=0
+repeat 4 verify confirmed=4096 inflight=none resolved=none users=1223 friendships=1279 wal_records=4096 images_applied=8844 pages_repaired=0 torn_bytes_cut=0 recovery_us=1210779 index=ok index_rebuilt=0
+repeat 5 verify confirmed=4096 inflight=none resolved=none users=1198 friendships=1258 wal_records=4096 images_applied=8912 pages_repaired=0 torn_bytes_cut=0 recovery_us=1190843 index=ok index_rebuilt=0

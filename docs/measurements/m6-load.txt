@@ -12,7 +12,7 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 generated file=build-release/m6meas/load/users.txt users=100000 friendships=500000 friend_records=1000000 seed=20261225
-load file=build-release/m6meas/load/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=264958 store_us=840297
+load file=build-release/m6meas/load/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=264617 store_us=850017
 stats users=100000 friend_records=1000000 data_pages=5967 index_pages=4429
-open open_us=381040 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
+open open_us=385067 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
 verify index=ok

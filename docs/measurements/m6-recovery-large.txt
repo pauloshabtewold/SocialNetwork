@@ -12,8 +12,8 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 generated file=build-release/m6meas/recovery-large/users.txt users=100000 friendships=500000 friend_records=1000000 seed=20261225
-load file=build-release/m6meas/recovery-large/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=266580 store_us=691364
+load file=build-release/m6meas/recovery-large/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=259201 store_us=636808
 stats users=102048 friend_records=1004096 data_pages=6009 index_pages=4472
-open open_us=1461195 records_replayed=4096 images_applied=8069 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
+open open_us=1414615 records_replayed=4096 images_applied=8069 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
 verify index=ok
 recovery confirmed=4096 users=102048 expected_users=102048 friend_records=1004096 expected_friend_records=1004096 index=ok
