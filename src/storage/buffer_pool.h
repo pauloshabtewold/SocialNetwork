@@ -1,9 +1,11 @@
 #ifndef GRAPHSTORE_STORAGE_BUFFER_POOL_H
 #define GRAPHSTORE_STORAGE_BUFFER_POOL_H
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -64,9 +66,22 @@ private:
 // that no log record can redo. Without a log the pool writes pages as they
 // are, which the snapshot save relies on.
 //
-// Single-threaded, with all state per instance and none global, so latches can
-// later be added as frame members. Not copyable or movable, because guards
-// point at the pool.
+// Every method may be called from several threads. latch_ guards the page
+// table, the frames' metadata, the LRU list, the free list, the log pointer
+// and the stats. A miss reads its page outside the latch, into a frame that
+// is pinned and marked loading, so readers of other pages are not serialized
+// behind one pread and CRC32 check; a fetch that finds its page loading waits
+// without a pin and looks it up again. Every fetch counts one hit or one
+// miss. PoolFull is returned at once and never waited for.
+// Waiting would add an unbounded wait and could deadlock a caller that holds
+// a pin while it waits. A dirty eviction victim is written back under the
+// latch: dirty frames exist only between a write and the next checkpoint.
+//
+// A frame's bytes are read through a pinned guard without the latch. They
+// are written only by the thread that loads the frame, or by a caller that
+// holds the only pins on it (the durable store's writer, which runs alone).
+//
+// Not copyable or movable, because guards point at the pool.
 class BufferPool {
 public:
     // diskReads counts reads attempted, including failed ones; diskWrites counts
@@ -111,13 +126,15 @@ public:
     //       first error; a page whose write fails stays dirty
     Status flushAll();
 
-    // Observers: none pins a page or changes eviction order. isDirty is false and
-    // pinCount is 0 for a page that is not resident.
+    // Observers: none pins a page or changes eviction order, and each reads
+    // under the latch. isDirty is false and pinCount is 0 for a page that is
+    // not resident. A page being loaded counts as resident.
     std::size_t residentCount() const;
     bool isResident(PageId id) const;
     bool isDirty(PageId id) const;
     std::uint32_t pinCount(PageId id) const;
-    const Stats& stats() const;
+    // post: a copy of the counters taken under the latch
+    Stats stats() const;
 
 private:
     friend class PageGuard;
@@ -130,10 +147,19 @@ private:
         // Position in lru_, valid while inLru, so touch and evict are O(1).
         std::list<FrameId>::iterator lruPos{};
         bool inLru = false;
+        // Set while a miss reads the page outside the latch; the loading
+        // thread holds the frame's one pin.
+        bool loading = false;
     };
 
     PageSpan frameData(FrameId frame);
+    // pre: latch_ held
     const FrameMeta* residentFrame(PageId id) const;
+    // pre: lock holds latch_ and id is not in the page table
+    // post: the page read into a claimed frame with lock released during the
+    //       read; lock holds latch_ again on return
+    Result<PageGuard> loadPage(std::unique_lock<std::mutex>& lock, PageId id);
+    // pre: latch_ held
     // post: a frame holding no page, taken from freeFrames_ or evicted from lru_
     Result<FrameId> claimFrame();
     // post: the frame's page is on file and clean, or stays dirty on error
@@ -141,9 +167,12 @@ private:
     // post: Ok once the attached log is durable up to the page's LSN;
     //       Corruption when the page carries an LSN the log never issued
     Status logBeforeData(PageId id, ConstPageSpan page);
-    // post: maps id to frame, pins it once and returns the guard for that pin
-    PageGuard install(FrameId frame, PageId id, bool dirty);
+    // pre: latch_ held
+    // post: maps id to frame and pins it once
+    void install(FrameId frame, PageId id, bool dirty);
+    // pre: latch_ held
     void pin(FrameId frame);
+    // Called by PageGuard; both take latch_.
     void unpin(FrameId frame);
     void markDirty(FrameId frame);
 
@@ -156,6 +185,10 @@ private:
     std::list<FrameId> lru_;
     std::unordered_map<PageId, FrameId> pageTable_;
     Stats stats_;
+    mutable std::mutex latch_;
+    // Notified when a loading frame finishes, whether its read succeeded or
+    // failed.
+    std::condition_variable loaded_;
 };
 
 }  // namespace graphstore::storage

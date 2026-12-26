@@ -1,13 +1,15 @@
 #include "storage/buffer_pool.h"
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <utility>
 
 #include "storage/wal.h"
 
 // A resident page is in exactly one of two states: pinned (pins > 0, not in
-// lru_) or unpinned (in lru_). pin and unpin move it between them.
+// lru_) or unpinned (in lru_). pin and unpin move it between them. A loading
+// page is pinned by the thread reading it, so it is never an eviction victim.
 
 namespace graphstore::storage {
 
@@ -70,6 +72,7 @@ std::size_t BufferPool::frameCount() const {
 }
 
 void BufferPool::attachLog(WriteAheadLog& log) {
+    const std::lock_guard<std::mutex> lock(latch_);
     log_ = &log;
 }
 
@@ -83,11 +86,26 @@ const BufferPool::FrameMeta* BufferPool::residentFrame(PageId id) const {
 }
 
 Result<PageGuard> BufferPool::fetchPage(PageId id) {
-    if (const auto it = pageTable_.find(id); it != pageTable_.end()) {
-        ++stats_.hits;
-        pin(it->second);
-        return PageGuard(this, it->second, id);
+    std::unique_lock<std::mutex> lock(latch_);
+    for (;;) {
+        const auto it = pageTable_.find(id);
+        if (it == pageTable_.end()) {
+            return loadPage(lock, id);
+        }
+        const FrameId frame = it->second;
+        if (!frames_[frame].loading) {
+            ++stats_.hits;
+            pin(frame);
+            return PageGuard(this, frame, id);
+        }
+        // Waiting without a pin means a failed load leaves nothing pinned for
+        // this thread; after the wakeup the page is looked up again, and a
+        // failed load is retried here with this fetch's own read.
+        loaded_.wait(lock);
     }
+}
+
+Result<PageGuard> BufferPool::loadPage(std::unique_lock<std::mutex>& lock, PageId id) {
     ++stats_.misses;
     Result<FrameId> claimed = claimFrame();
     if (!claimed.ok()) {
@@ -95,15 +113,28 @@ Result<PageGuard> BufferPool::fetchPage(PageId id) {
     }
     const FrameId frame = claimed.value();
     ++stats_.diskReads;
+    install(frame, id, false);
+    frames_[frame].loading = true;
+    // The read runs outside the latch so a pread and CRC32 check do not
+    // serialize readers of other pages. Retaking the latch afterwards
+    // publishes the frame's bytes to every thread that later pins it.
+    lock.unlock();
     const Status read = disk_.readPage(id, frameData(frame));
+    lock.lock();
+    FrameMeta& meta = frames_[frame];
+    meta.loading = false;
+    loaded_.notify_all();
     if (!read.ok()) {
+        pageTable_.erase(id);
+        meta.pins = 0;
         freeFrames_.push_back(frame);
         return read;
     }
-    return install(frame, id, false);
+    return PageGuard(this, frame, id);
 }
 
 Result<PageGuard> BufferPool::newPage(PageType type) {
+    const std::lock_guard<std::mutex> lock(latch_);
     // The frame is claimed before the id so a PoolFull leaves the file's page
     // count unchanged.
     Result<FrameId> claimed = claimFrame();
@@ -113,7 +144,8 @@ Result<PageGuard> BufferPool::newPage(PageType type) {
     const FrameId frame = claimed.value();
     const PageId id = disk_.allocatePage();
     initPage(frameData(frame), id, type);
-    return install(frame, id, true);
+    install(frame, id, true);
+    return PageGuard(this, frame, id);
 }
 
 Result<BufferPool::FrameId> BufferPool::claimFrame() {
@@ -173,7 +205,7 @@ Status BufferPool::logBeforeData(PageId id, ConstPageSpan page) {
     return Status::okStatus();
 }
 
-PageGuard BufferPool::install(FrameId frame, PageId id, bool dirty) {
+void BufferPool::install(FrameId frame, PageId id, bool dirty) {
     FrameMeta& meta = frames_[frame];
     meta.page = id;
     meta.dirty = dirty;
@@ -181,7 +213,6 @@ PageGuard BufferPool::install(FrameId frame, PageId id, bool dirty) {
     meta.inLru = false;
     pageTable_[id] = frame;
     pin(frame);
-    return PageGuard(this, frame, id);
 }
 
 void BufferPool::pin(FrameId frame) {
@@ -194,6 +225,7 @@ void BufferPool::pin(FrameId frame) {
 }
 
 void BufferPool::unpin(FrameId frame) {
+    const std::lock_guard<std::mutex> lock(latch_);
     FrameMeta& meta = frames_[frame];
     --meta.pins;
     if (meta.pins == 0) {
@@ -203,10 +235,12 @@ void BufferPool::unpin(FrameId frame) {
 }
 
 void BufferPool::markDirty(FrameId frame) {
+    const std::lock_guard<std::mutex> lock(latch_);
     frames_[frame].dirty = true;
 }
 
 Status BufferPool::flushPage(PageId id) {
+    const std::lock_guard<std::mutex> lock(latch_);
     const auto it = pageTable_.find(id);
     if (it == pageTable_.end() || !frames_[it->second].dirty) {
         return Status::okStatus();
@@ -215,6 +249,7 @@ Status BufferPool::flushPage(PageId id) {
 }
 
 Status BufferPool::flushAll() {
+    const std::lock_guard<std::mutex> lock(latch_);
     std::vector<std::pair<PageId, FrameId>> dirty;
     for (const auto& [page, frame] : pageTable_) {
         if (frames_[frame].dirty) {
@@ -232,24 +267,29 @@ Status BufferPool::flushAll() {
 }
 
 std::size_t BufferPool::residentCount() const {
+    const std::lock_guard<std::mutex> lock(latch_);
     return pageTable_.size();
 }
 
 bool BufferPool::isResident(PageId id) const {
+    const std::lock_guard<std::mutex> lock(latch_);
     return residentFrame(id) != nullptr;
 }
 
 bool BufferPool::isDirty(PageId id) const {
+    const std::lock_guard<std::mutex> lock(latch_);
     const FrameMeta* meta = residentFrame(id);
     return meta != nullptr && meta->dirty;
 }
 
 std::uint32_t BufferPool::pinCount(PageId id) const {
+    const std::lock_guard<std::mutex> lock(latch_);
     const FrameMeta* meta = residentFrame(id);
     return meta == nullptr ? 0 : meta->pins;
 }
 
-const BufferPool::Stats& BufferPool::stats() const {
+BufferPool::Stats BufferPool::stats() const {
+    const std::lock_guard<std::mutex> lock(latch_);
     return stats_;
 }
 

@@ -1,12 +1,14 @@
 #include "storage/durable_store.h"
 
 #include <algorithm>
+#include <shared_mutex>
 
 #include "storage/slotted_page.h"
 
 // The lookups of the durable store over either path: the B+ trees of
 // <path>.idx or a scan of the record pages; the contract is in
-// durable_store.h.
+// durable_store.h. Each public lookup holds the store latch shared until its
+// result is built; the ByIndex and ByScan helpers take no latch.
 
 namespace graphstore::storage {
 
@@ -28,6 +30,7 @@ Status recordReadError(const std::string& path, PageId page, const Status& cause
 }  // namespace
 
 Result<std::optional<UserRow>> DurableStore::findUser(std::uint64_t id, LookupPath path) {
+    const std::shared_lock<SharedLatch> lock(latch_);
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;
@@ -36,6 +39,7 @@ Result<std::optional<UserRow>> DurableStore::findUser(std::uint64_t id, LookupPa
 }
 
 Result<std::vector<std::uint64_t>> DurableStore::friendsOf(std::uint64_t id, LookupPath path) {
+    const std::shared_lock<SharedLatch> lock(latch_);
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;
@@ -45,6 +49,7 @@ Result<std::vector<std::uint64_t>> DurableStore::friendsOf(std::uint64_t id, Loo
 
 Result<bool> DurableStore::isFriend(std::uint64_t userId, std::uint64_t friendId,
                                     LookupPath path) {
+    const std::shared_lock<SharedLatch> lock(latch_);
     const Status refused = refuseWrite();
     if (!refused.ok()) {
         return refused;

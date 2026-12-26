@@ -42,7 +42,7 @@ DiskManager::DiskManager(DiskManager&& other) noexcept
     : fd_(std::exchange(other.fd_, -1)),
       path_(std::move(other.path_)),
       firstId_(std::exchange(other.firstId_, 0)),
-      pageCount_(std::exchange(other.pageCount_, 0)) {}
+      pageCount_(other.pageCount_.exchange(0)) {}
 
 DiskManager::~DiskManager() {
     closeFile();
@@ -144,7 +144,7 @@ Status DiskManager::writePage(PageId id, PageSpan page) {
 }
 
 PageId DiskManager::allocatePage() {
-    return firstId_ + pageCount_++;
+    return firstId_ + pageCount_.fetch_add(1);
 }
 
 PageId DiskManager::firstId() const {
@@ -157,14 +157,16 @@ Status DiskManager::checkRange(PageId id) const {
                                                   " is below the first page id " +
                                                   std::to_string(firstId_) + " of the file");
     }
-    if (id - firstId_ >= pageCount_) {
-        return Status(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount_));
+    // Loaded once, so the check and its message use the same count.
+    const PageId pageCount = pageCount_.load();
+    if (id - firstId_ >= pageCount) {
+        return Status(StatusCode::OutOfRange, pastEndMessage(path_, id, pageCount));
     }
     return Status::okStatus();
 }
 
 PageId DiskManager::pageCount() const {
-    return pageCount_;
+    return pageCount_.load();
 }
 
 Status DiskManager::sync() {

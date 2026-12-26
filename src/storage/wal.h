@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -72,6 +73,12 @@ struct PageImage {
 // An open write-ahead log of page images. Redo only: there are no multi-step
 // transactions, so no undo information is kept. Move-only; all state is per
 // instance.
+//
+// append, flushTo and every getter may be called from several threads: two
+// buffer pools can evict dirty pages from two reader threads at once, and
+// each eviction may call flushTo. flushTo reports durable only the records
+// appended before its sync started. A move must not run while another thread
+// uses either log.
 class WriteAheadLog {
 public:
     // post: path holds a synced header-only log starting at startLsn, created
@@ -106,8 +113,10 @@ public:
 
     WriteAheadLog(const WriteAheadLog&) = delete;
     WriteAheadLog& operator=(const WriteAheadLog&) = delete;
-    WriteAheadLog(WriteAheadLog&&) noexcept = default;
-    WriteAheadLog& operator=(WriteAheadLog&&) noexcept = default;
+    // post: every field moved; the target keeps its own mutex, because a
+    //       std::mutex cannot move
+    WriteAheadLog(WriteAheadLog&& other) noexcept;
+    WriteAheadLog& operator=(WriteAheadLog&& other) noexcept;
     ~WriteAheadLog() = default;
 
     // post: apply is called once per record in LSN order with that record's
@@ -124,8 +133,6 @@ public:
     // post: Ok once every record up to lsn is on stable storage; a no-op when
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
     Status flushTo(Lsn lsn);
-
-    void setBeforeSyncHook(std::function<void()> hook);
 
     Lsn startLsn() const;
     // post: the LSN the next appended record gets
@@ -144,6 +151,13 @@ public:
     std::uint64_t recordsCut() const;
     const std::string& path() const;
 
+    // post: flushTo calls hook after it has read the LSN it will report
+    //       durable and before it syncs, with the mutex released, so the hook
+    //       may append; an empty function, the default, means no hook.
+    //       Exists so a test can append a record between those two moments;
+    //       production code never sets it.
+    void setBeforeSyncHook(std::function<void()> hook);
+
 private:
     WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn);
     Status scanRecords();
@@ -157,6 +171,9 @@ private:
     std::uint64_t cutOffset_ = kWalHeaderSize;
     std::uint64_t tornBytesCut_ = 0;
     std::uint64_t recordsCut_ = 0;
+    // Guards every field above except path_, which is fixed after open.
+    mutable std::mutex mutex_;
+    std::function<void()> beforeSyncHook_;
 };
 
 }  // namespace graphstore::storage
