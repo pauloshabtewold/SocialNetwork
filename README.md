@@ -96,7 +96,7 @@ joined with commas, `none` stands for no answer and a user's name is always the 
   that already holds users is replaced only with `--replace`.
 - An `added` or `removed` line is printed only after the store confirmed the change, and stdout is
   flushed after every command, so each printed line is a change that survives `kill -9`.
-- Every user id is checked first, so a typo gets `unknown user <id>` instead of an empty answer.
+- Every user id is checked first, so a typo gets `unknown user <id>`, not an empty answer.
 - In the shell a failed command prints `error <command>: <reason>` on stderr and the session goes
   on.
 
@@ -249,10 +249,10 @@ Part 5 of the study guide, listed under More, explains the design, and
   readers cannot starve a change.
 - No third-party code in the engine: the standard library and POSIX calls only, checked by
   `tools/ci/check_std_only.sh`.
-- A command-line tool over `DurableNetwork` instead of a GUI, so the demo runs the same code the
+- A command-line tool over `DurableNetwork`, not a GUI, so the demo runs the same code the
   tests run, on any terminal, and can be killed with `kill -9` to show recovery.
 - Benchmarks that run the real programs and print every raw value with the arguments, the machine
-  and the build, instead of a benchmark library, so each number can be traced to the line and the
+  and the build, not a benchmark library, so each number can be traced to the line and the
   command that produced it.
 
 ## Numbers
@@ -316,9 +316,9 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - no multi-step transactions
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
   time grows with users times friendships; the measurements time them on a smaller store
-- `load` replaces the whole store; there is no merge of a users file into a store
+- `load` overwrites the whole store; there is no merge of a users file into a store
 - `graphstore` creates a new empty store when the store path does not exist, so a mistyped store
-  path gives an empty store instead of an error
+  path gives an empty store, not an error
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of

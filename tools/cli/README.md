@@ -16,3 +16,7 @@ The `graphstore` program: one-shot commands and a shell over `DurableNetwork`.
 
 - A shell session with a failed command exits with one shared code. A process returns a
   single status, so the class of each failure is read from its stderr line.
+- Exit codes: 0 done, 1 a shell session with a failed command, 2 usage or a bad argument, 3 a
+  users file with problems, 4 a store error.
+- Every user id is checked against `numUsers` before a query, because the `Network` queries
+  answer an unknown id with an empty result and the tool would print `none` for a typo.

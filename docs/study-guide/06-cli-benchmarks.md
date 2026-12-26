@@ -30,9 +30,11 @@ at `quit`, `exit` or the end of input, and prefixes every stderr line of a faile
 `load` reads the users file into a fresh `Network` with `Network::readUsers`, refuses the whole
 file if `readUsers` reports a problem, and then hands the `Network` to
 `DurableNetwork::replaceWith`, which writes a fresh snapshot of the store. A store that already
-holds users needs `--replace`. `generate` draws its rows with `benchdata::makeUsers` and
-`benchdata::randomPairs` in the order `benchdata::prepareStore` uses, writes them with
-`Network::writeUsers`, and reads the file back before it reports success.
+holds users needs `--replace`. `generate` builds the graph with `benchdata::seedNetwork`
+(`tools/bench/seed_network.h`), which draws rows in the order `benchdata::prepareStore` uses, so one
+seed gives the same graph in `generate`, `graphstore_graph_bench`, `graphstore_lookup` and
+`graphstore_read_threads`. It writes the users with `Network::writeUsers` and reads the file back
+before it reports success.
 
 Two output rules carry the crash story. An `added` or `removed` line is printed only after the
 store returned Ok for that change, and stdout is flushed after every command. So the lines a
@@ -43,7 +45,7 @@ killed shell printed are exactly the changes it confirmed, and a reopen must hol
 Mode first, store second follows `graphstore_crash`, and it means a shell line is the argv form
 without the store word, so both share one parser and one table.
 
-The commands write to `std::ostream&` instead of `std::cout`, so the GoogleTest suites run them
+The commands write to a `std::ostream&`, not directly to `std::cout`, so the GoogleTest suites run them
 in process with `std::ostringstream` and compare every answer with the `Network` method behind it,
 on many random graphs, without starting a process per check. The shell smokes still run the real
 binary for argv, stdin, exit codes and `kill -9`.
@@ -58,17 +60,17 @@ already names the store and the ids, and a copy of the rule in the tool could dr
 drops unknown friend ids. Storing that would persist an altered graph without saying so.
 `--replace` exists because `replaceWith` drops everything the store held.
 
-Exit codes 2 and 4 match the other tools, so scripts can branch on them: 2 is usage or a bad
-argument, 3 a users file with problems, 4 a store error. A shell runs many commands in one process
+Exit codes 2 (usage or a bad argument) and 4 (a store error) match the other tools, so scripts can
+branch on them; 3 is specific to this tool and marks a users file with problems. A shell runs many commands in one process
 and can return only one code, so it returns 1 when any command failed, and each failed line names
 its reason on stderr.
 
 ### Alternatives considered
 
 - A line-editing or REPL library. Ruled out by the rule that the engine and tools use only the
-  standard library and the operating system; `std::getline` is enough for fixed commands.
-- A query language with a parser. Out of scope and listed under Limits; fixed commands with
-  arguments cover the graph queries the engine has.
+  standard library and the operating system; `std::getline` is enough for a small command set.
+- A query language with a parser. Out of scope and listed under Limits; a short command list with
+  arguments covers the graph queries the engine has.
 - A store-first form, `graphstore <store> <command>`. A store named like a command would be
   ambiguous.
 - Printing a line before the store call returns, then a second line on failure. A kill between
@@ -84,7 +86,7 @@ its reason on stderr.
    That the change is durable. The line is printed only after `DurableNetwork` returned Ok, which
    happens after the log record is synced, and stdout is flushed after every command, so a kill
    cannot leave a promised change unprinted or an unconfirmed one printed.
-2. **Why does `user 9` on a store of nine users exit 2 instead of printing an empty answer?**
+2. **Why does `user 9` on a store of nine users exit 2 rather than print an empty answer?**
    The tool checks every id against `numUsers` first. The `Network` queries answer an unknown id
    with an empty result, which would look like a real "no answer".
 3. **Why is a users file with one bad friend id refused whole?**
@@ -152,10 +154,9 @@ copied unedited into `docs/measurements/`.
 
 ### Why this way
 
-The existing lookup, read-thread and harness recovery scripts already had a fixed method and
-locked smokes that pin their output, so the suite calls them unchanged instead of rewriting them.
-New scripts cover only what was missing: the load through the tool, recovery of a large store and
-graph queries.
+The lookup, read-thread and harness recovery scripts each have a set method and locked smokes that
+pin their output, so the suite calls them as they are. The scripts in `tools/bench` cover the rest:
+the load through the tool, recovery of a large store and graph queries.
 
 Running the real programs measures what a user runs: the same binaries, files and syncs. Printing
 the arguments, machine and build next to each value makes every number traceable to a command, and
@@ -166,8 +167,9 @@ Suggestions and distance run one search per user, so on the large set a single c
 longer than the rest of the suite. They are timed on a small set, and the large set times the
 queries whose cost grows linearly.
 
-A checkpoint runs before the write that finds 4096 records in the log, so the loaded-store
-recovery confirms at most 4096 changes, all of which stay in the log for the reopen to replay.
+The store checkpoints when its log reaches `checkpointRecords` (4096,
+`src/storage/durable_store.h`), so `cli_recovery_time.sh` confirms at most 4096 changes and every one
+is still in the log for the reopen to replay.
 
 ### Alternatives considered
 
@@ -283,10 +285,10 @@ ratio is a new number that no raw file holds.
    replaying the log records, checking the index and loading every user into the `Network`.
 4. **Why do suggestions cost so much more than a shortest path?**
    A suggestion runs a shortest path to every user, then scores the users at distance two. That is
-   one breadth-first search per user instead of one search.
+   one breadth-first search per user, not a single search.
 5. **How would you make suggestions fast?**
    Run one breadth-first search from the user to depth two, counting mutual friends on the way,
-   instead of one search per user. It needs a change to `src/graph`, with the graph property tests
+   which takes one search, not one per user. It needs a change to `src/graph`, with the graph property tests
    as the oracle.
 
 ### Exercises
