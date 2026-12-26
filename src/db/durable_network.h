@@ -11,6 +11,7 @@
 #include "graph/network.h"
 #include "storage/durable_store.h"
 #include "storage/recovery.h"
+#include "storage/shared_latch.h"
 #include "storage/status.h"
 #include "storage/user_store.h"
 
@@ -23,6 +24,17 @@ namespace graphstore {
 // names: Network::addConnection matches names by last hit. Posts are not
 // stored. The lookups read the store's pages (its index or its record pages),
 // not the in-memory Network.
+//
+// Threads: addUser, addFriendship, removeFriendship, replaceWith, checkpoint
+// and close hold this object's latch alone across the store call and the
+// Network update, so two threads never get the same new id and a query never
+// sees the Network half updated. numUsers, shortestPath, distanceUser,
+// suggestFriends and groups hold it shared and run in parallel, because those
+// Network methods write only locals. findUser, friendsOf, isFriend,
+// verifyIndex and recovery go straight to the store, which has its own latch.
+// The queries are wrappers, not a Network& handed out under a shared latch,
+// because a caller could mutate that Network while other readers run.
+// Lock order: this latch, then the store's.
 //
 // Not copyable or movable; held by std::unique_ptr.
 class DurableNetwork {
@@ -44,8 +56,23 @@ public:
     ~DurableNetwork() = default;
 
     // For reads and queries only: a change made directly on this Network is
-    // not written to the store and is lost on reopen.
+    // not written to the store and is lost on reopen. For single-threaded use:
+    // not safe while another thread uses this DurableNetwork; the queries
+    // below are the thread-safe way to read the graph.
     Network& network();
+
+    // Thread-safe queries: each answers what the Network method of the same
+    // name answers for network(). Non-const like those methods, which
+    // src/graph declares non-const.
+    std::size_t numUsers();
+    // post: what Network::shortestPath(from, to) returns
+    std::vector<std::size_t> shortestPath(std::size_t from, std::size_t to);
+    // post: what Network::distanceUser(from, to, distance) returns and sets
+    std::vector<std::size_t> distanceUser(std::size_t from, std::size_t& to, std::size_t distance);
+    // post: what Network::suggestFriends(who, score) returns and sets
+    std::vector<std::size_t> suggestFriends(std::size_t who, std::size_t& score);
+    // post: what Network::groups() returns
+    std::vector<std::vector<std::size_t>> groups();
 
     // post: the id of the new user once it is durable
     storage::Result<std::size_t> addUser(std::string name, std::size_t birthYear, std::size_t zip);
@@ -78,15 +105,10 @@ public:
                                    storage::LookupPath path = storage::LookupPath::Index);
     storage::Status verifyIndex();
 
-    std::size_t numUsers();
-    std::vector<std::size_t> shortestPath(std::size_t from, std::size_t to);
-    std::vector<std::size_t> distanceUser(std::size_t from, std::size_t& to, std::size_t distance);
-    std::vector<std::size_t> suggestFriends(std::size_t who, std::size_t& score);
-    std::vector<std::vector<std::size_t>> groups();
-
 private:
     std::unique_ptr<storage::DurableStore> store_;
     Network network_;
+    mutable storage::SharedLatch latch_;
 };
 
 }  // namespace graphstore
