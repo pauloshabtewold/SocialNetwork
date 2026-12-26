@@ -10,8 +10,8 @@
 #                that build
 # Prints an args line, uname -srm, the graphstore_crash info lines, the ctest
 # summary lines and tsan_warnings=<count of ThreadSanitizer warnings in the
-# ctest log>. Exits with ctest's status, 1 when the warning count is not 0,
-# or 2 on a usage error or a refused build dir.
+# output of every test except the TSan canary>. Exits with ctest's status, 1
+# when the warning count is not 0, or 2 on a usage error or a refused build dir.
 
 set -u
 
@@ -50,10 +50,23 @@ fi
 "$dir/tools/crash/graphstore_crash" info || exit 1
 
 log=$dir/ctest-tsan.log
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$dir" --output-on-failure > "$log" 2>&1
+# M-004-S4-dsru_measurementsRawFiles is excluded because it is
+# self-referential: it checks the measurement file that is this script's own
+# stdout, which is still half-written while this run is going. It still runs
+# in the normal Debug/ASan suite and in CI.
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$dir" --output-on-failure \
+  -E '^M-004-S4-dsru_measurementsRawFiles$' > "$log" 2>&1
 status=$?
 grep -E 'tests passed|Total Test time' "$log"
-warnings=$(grep -c 'WARNING: ThreadSanitizer' "$log")
+# --output-on-failure only prints the output of failing tests, so warnings are
+# counted in LastTest.log, which holds the output of every test. Each test's
+# section starts with an "<i>/<n> Test: <name>" line; the section of the TSan
+# canary is skipped because its seeded race is expected.
+warnings=$(awk '
+  /^[0-9]+\/[0-9]+ Test: / { canary = ($3 == "M_002_S3_dsru_tsan_canary") }
+  !canary && /WARNING: ThreadSanitizer/ { n++ }
+  END { print n + 0 }
+' "$dir/Testing/Temporary/LastTest.log")
 echo "tsan_warnings=$warnings"
 if [ "$status" -eq 0 ] && [ "$warnings" -ne 0 ]; then
   exit 1
