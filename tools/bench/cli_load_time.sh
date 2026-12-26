@@ -39,6 +39,9 @@ users=$3
 friendships=$4
 seed=$5
 whole "$users" && [ "$users" != 0 ] || usage
+# The programs take at most 4294967295 users; the digit count is checked
+# first so the comparison never overflows shell arithmetic.
+[ "${#users}" -le 10 ] && [ "$users" -le 4294967295 ] || usage
 whole "$friendships" || usage
 whole "$seed" || usage
 if [ "${#users}" -le 9 ]; then
@@ -78,8 +81,14 @@ echo "$load"
 "$graphstore" stats "$workdir/store.gsdb" || exit $?
 "$graphstore" verify "$workdir/store.gsdb" || exit $?
 for key in users friendships; do
-  if [ "$(field "$key" "$load")" != "$(field "$key" "$gen")" ]; then
-    echo "FAIL load $key=$(field "$key" "$load") differs from generated $key=$(field "$key" "$gen")"
+  got=$(field "$key" "$load")
+  want=$(field "$key" "$gen")
+  if [ -z "$got" ] || [ -z "$want" ]; then
+    echo "FAIL no $key= value in the load line '$load' or the generate line '$gen'"
+    exit 1
+  fi
+  if [ "$got" != "$want" ]; then
+    echo "FAIL load $key=$got differs from generated $key=$want"
     exit 1
   fi
 done

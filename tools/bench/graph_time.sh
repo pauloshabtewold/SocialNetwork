@@ -37,6 +37,9 @@ queries=$5
 slow=$6
 seed=$7
 whole "$users" && [ "$users" != 0 ] || usage
+# The programs take at most 4294967295 users; the digit count is checked
+# first so the comparison never overflows shell arithmetic.
+[ "${#users}" -le 10 ] && [ "$users" -le 4294967295 ] || usage
 whole "$friendships" || usage
 whole "$queries" && [ "$queries" != 0 ] || usage
 whole "$slow" || usage

@@ -9,12 +9,15 @@
 // DurableNetwork::replaceWith, closes it and times a fresh open. Then it
 // times Q shortestPath calls on seeded (from, to) pairs, Q groups calls, K
 // suggestFriends calls on seeded ids and K distanceUser(from, to, 2) calls on
-// the first K pairs, one steady_clock reading per call. suggestFriends and
+// the first K pairs. Each timed region holds only the query call and the move
+// of its answer into a local declared before the clock starts; hashing the
+// answer and freeing it happen after the clock stops. suggestFriends and
 // distanceUser run one breadth-first search per user, so K is kept apart from
 // Q and may be 0. Every value is printed raw, with a hash of every answer so
 // two runs can be compared.
 //
-// Exit codes: 0 done, 2 usage, 4 a store error.
+// Exit codes: 0 done, 2 usage, 4 a store error or a reopened store whose
+// friend records are not twice the friendships drawn.
 
 #include <algorithm>
 #include <chrono>
@@ -106,7 +109,9 @@ std::optional<Args> parseArgs(int argc, char** argv) {
     return args;
 }
 
-// Per-call nanoseconds of one query kind, with the hash of its answers.
+// Per-call nanoseconds of one query kind, with the hash of its answers. time
+// reads the clock just before and just after call, so call holds only the
+// query and the store of its answer.
 struct Timings {
     std::vector<std::uint64_t> nanos;
     ResultHash hash;
@@ -196,41 +201,44 @@ void runQueries(DurableNetwork& net, std::mt19937_64& rng, const Args& args) {
         whos.push_back(rng() % args.users);
     }
 
+    // Each answer goes into a local made empty in its loop body, so the
+    // timed move frees nothing; the local is destroyed after the hash.
     Timings path;
     for (const auto& [from, to] : pairs) {
-        path.time([&] { addIds(path.hash, net.shortestPath(from, to)); });
+        std::vector<std::size_t> found;
+        path.time([&] { found = net.shortestPath(from, to); });
+        addIds(path.hash, found);
     }
     printQuery("path", path);
 
     Timings groups;
     for (std::uint64_t i = 0; i < args.queries; ++i) {
-        groups.time([&] {
-            const auto found = net.groups();
-            groups.hash.add(found.size());
-            for (const auto& group : found) {
-                addIds(groups.hash, group);
-            }
-        });
+        std::vector<std::vector<std::size_t>> found;
+        groups.time([&] { found = net.groups(); });
+        groups.hash.add(found.size());
+        for (const auto& group : found) {
+            addIds(groups.hash, group);
+        }
     }
     printQuery("groups", groups);
 
     Timings suggest;
     for (const std::size_t who : whos) {
-        suggest.time([&] {
-            std::size_t score = 0;
-            addIds(suggest.hash, net.suggestFriends(who, score));
-            suggest.hash.add(score);
-        });
+        std::size_t score = 0;
+        std::vector<std::size_t> found;
+        suggest.time([&] { found = net.suggestFriends(who, score); });
+        addIds(suggest.hash, found);
+        suggest.hash.add(score);
     }
     printQuery("suggest", suggest);
 
     Timings distance;
     for (std::uint64_t i = 0; i < args.slowQueries; ++i) {
-        distance.time([&] {
-            std::size_t to = 0;
-            addIds(distance.hash, net.distanceUser(pairs[i].first, to, 2));
-            distance.hash.add(to);
-        });
+        std::size_t to = 0;
+        std::vector<std::size_t> found;
+        distance.time([&] { found = net.distanceUser(pairs[i].first, to, 2); });
+        addIds(distance.hash, found);
+        distance.hash.add(to);
     }
     printQuery("distance", distance);
 }
@@ -254,6 +262,17 @@ int run(const Args& args) {
     std::uint64_t records = 0;
     for (std::size_t id = 0; id < net.numUsers(); ++id) {
         records += net.network().getUser(id)->getFriends().size();
+    }
+    // The loaded line prints the friendships drawn, so it is printed only
+    // when the reopened store holds both records of each of them.
+    if (records != 2 * args.friendships) {
+        const Status closed = net.close();
+        if (!closed.ok()) {
+            fail(kExitStoreError, closed.message());
+        }
+        return fail(kExitStoreError, "reopened store holds " + std::to_string(records) +
+                                         " friend records, expected " +
+                                         std::to_string(2 * args.friendships));
     }
     std::cout << "loaded users=" << net.numUsers() << " friendships=" << args.friendships
               << " friend_records=" << records << "\n"

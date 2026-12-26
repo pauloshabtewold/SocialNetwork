@@ -48,6 +48,9 @@ friendships=$4
 seed=$5
 ops=$6
 whole "$users" && [ "$users" != 0 ] || usage
+# The programs take at most 4294967295 users; the digit count is checked
+# first so the comparison never overflows shell arithmetic.
+[ "${#users}" -le 10 ] && [ "$users" -le 4294967295 ] || usage
 whole "$friendships" || usage
 whole "$seed" || usage
 whole "$ops" && [ "$ops" != 0 ] && [ "${#ops}" -le 4 ] && [ "$ops" -le 4096 ] || usage
@@ -90,32 +93,54 @@ loaded_records=$(field friend_records "$load")
 
 # Odd changes add a user, even ones befriend the newest added user with the
 # one added before it, or with user 0 for the first.
+# The commands outgrow a FIFO's buffer, so the writer runs in the background:
+# a shell that stops reading blocks only the writer, and the poll loop below
+# still times out. This script keeps fd 3 open, so the shell sees no end of
+# input until it is killed, and a shell that exits early ends the writer with
+# SIGPIPE, not this script.
 fifo=$workdir/shell.in
 mkfifo "$fifo" || exit 1
 "$graphstore" shell "$store" < "$fifo" > "$workdir/shell.out" 2> "$workdir/shell.err" &
 pid=$!
 exec 3> "$fifo"
-i=1
-added=0
-while [ "$i" -le "$ops" ]; do
-  if [ $((i % 2)) -eq 1 ]; then
-    echo "add-user bench $i 1990 10001" >&3
-    added=$((added + 1))
-  else
-    newest=$((loaded_users + added - 1))
-    if [ "$added" -ge 2 ]; then previous=$((newest - 1)); else previous=0; fi
-    echo "add-friend $newest $previous" >&3
-  fi
-  i=$((i + 1))
-done
+(
+  i=1
+  added=0
+  while [ "$i" -le "$ops" ]; do
+    if [ $((i % 2)) -eq 1 ]; then
+      echo "add-user bench $i 1990 10001"
+      added=$((added + 1))
+    else
+      newest=$((loaded_users + added - 1))
+      if [ "$added" -ge 2 ]; then previous=$((newest - 1)); else previous=0; fi
+      echo "add-friend $newest $previous"
+    fi
+    i=$((i + 1))
+  done
+) >&3 &
+writer=$!
+# post: the writer is gone and reaped
+reap_writer() {
+  kill -9 "$writer" 2> /dev/null
+  wait "$writer"
+}
 waited=0
 while :; do
-  seen=$(grep -c '^added ' "$workdir/shell.out")
-  [ "$seen" -lt "$ops" ] || break
+  # Empty until the shell has created shell.out.
+  seen=$(grep -c '^added ' "$workdir/shell.out" 2> /dev/null)
+  [ -n "$seen" ] && [ "$seen" -ge "$ops" ] && break
+  if ! kill -0 "$pid" 2> /dev/null; then
+    wait "$pid"
+    status=$?
+    reap_writer
+    echo "FAIL shell exited with status $status after ${seen:-0} of $ops added lines"
+    exit 1
+  fi
   if [ "$waited" -ge "$poll_seconds" ]; then
     kill -9 "$pid"
     wait "$pid"
-    echo "FAIL saw $seen of $ops added lines after $poll_seconds polls of one second"
+    reap_writer
+    echo "FAIL saw ${seen:-0} of $ops added lines after $poll_seconds polls of one second"
     exit 1
   fi
   sleep 1
@@ -124,6 +149,7 @@ done
 kill -9 "$pid"
 wait "$pid"
 status=$?
+reap_writer
 exec 3>&-
 if [ "$status" -ne 137 ]; then
   echo "FAIL shell exit status $status, expected 137 (killed by kill -9)"

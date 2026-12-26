@@ -73,6 +73,11 @@ pairs_fit() {
 for value in "$users" "$lookups" "$thread_lookups" "$recovery_repeats" "$small_users" "$queries"; do
   [ "$value" != 0 ] || usage
 done
+# At most 4294967295 users; the digit count is checked first so the
+# comparison never overflows shell arithmetic.
+for value in "$users" "$small_users"; do
+  [ "${#value}" -le 10 ] && [ "$value" -le 4294967295 ] || usage
+done
 pairs_fit "$users" "$friendships" || usage
 pairs_fit "$small_users" "$small_friendships" || usage
 [ "$slow_queries" -le "$queries" ] 2> /dev/null || usage
