@@ -279,6 +279,44 @@ inline Status reportLoaded(const std::string& path, std::size_t friendships,
     return store.close();
 }
 
+// post: the seeded store loaded at dir and reported, and sample holding the
+//       seeded lookups; Ok or the store error
+inline Status prepareStore(const Args& args, Sample& sample) {
+    std::mt19937_64 rng(args.seed);
+    std::vector<UserRow> rows = makeUsers(rng, args.users);
+    const auto friendships = randomPairs(rng, args.users, args.friendships);
+    for (const auto& [a, b] : friendships) {
+        rows[a].friends.push_back(b);
+        rows[b].friends.push_back(a);
+    }
+    sample = drawSample(rng, args.lookups, args.users, friendships);
+
+    const std::string path = storePath(args.dir);
+    std::uint64_t loadUs = 0;
+    const Status loaded = loadStore(path, rows, loadUs);
+    if (!loaded.ok()) {
+        return loaded;
+    }
+    rows.clear();
+    return reportLoaded(path, friendships.size(), loadUs);
+}
+
+// post: the info lines of a bench program, from the build values its target
+//       defines; returns 0
+inline int printInfo() {
+    const std::string sanitizers = GRAPHSTORE_SANITIZE_LIST;
+#if defined(NDEBUG)
+    const char* ndebug = "yes";
+#else
+    const char* ndebug = "no";
+#endif
+    std::cout << "info compiler=" << __VERSION__ << "\n"
+              << "info build_type=" << GRAPHSTORE_BUILD_TYPE << "\n"
+              << "info sanitizers=" << (sanitizers.empty() ? "none" : sanitizers) << "\n"
+              << "info ndebug=" << ndebug << "\n";
+    return 0;
+}
+
 }  // namespace graphstore::benchdata
 
 #endif

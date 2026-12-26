@@ -500,9 +500,8 @@ struct Resolution {
 
 // post: applied or absent for the pending op of one log judged by its own
 //       user or pair alone, or nothing when it is neither
-std::optional<bool> resolveAlone(const Op& op, const Model& confirmed, const Actual& actual) {
+std::optional<bool> resolveAlone(const Op& op, std::size_t known, const Actual& actual) {
     if (op.kind == "U") {
-        const std::uint64_t known = confirmed.users.size();
         if (op.a == known && actual.users.size() == known + 1 && actual.users[known] == op.user) {
             return true;
         }
@@ -550,13 +549,14 @@ std::optional<std::vector<Replay>> replayAll(const ThreadArgs& args) {
 std::optional<std::vector<Resolution>> resolvePending(const std::vector<Replay>& replays,
                                                       const Actual& actual, Model& model) {
     std::vector<Resolution> resolutions;
-    const Model confirmed = model;
+    // Read before the loop applies anything: an applied add-user grows model.
+    const std::size_t confirmedUsers = model.users.size();
     for (std::uint64_t t = 0; t < replays.size(); ++t) {
         if (!replays[t].pending) {
             continue;
         }
         const auto& [seq, op] = *replays[t].pending;
-        const std::optional<bool> applied = resolveAlone(op, confirmed, actual);
+        const std::optional<bool> applied = resolveAlone(op, confirmedUsers, actual);
         if (!applied) {
             std::cout << "MISMATCH seq=" << seq << " in-flight attempt in ops-" << t
                       << ".log neither applied nor absent\n";

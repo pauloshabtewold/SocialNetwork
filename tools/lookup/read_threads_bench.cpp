@@ -28,7 +28,6 @@
 #include <iostream>
 #include <latch>
 #include <optional>
-#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,18 +35,14 @@
 #include "bench_data.h"
 #include "storage/durable_store.h"
 #include "storage/status.h"
-#include "storage/user_store.h"
 
 namespace {
 
 using graphstore::benchdata::Args;
-using graphstore::benchdata::drawSample;
 using graphstore::benchdata::Kind;
-using graphstore::benchdata::loadStore;
-using graphstore::benchdata::makeUsers;
 using graphstore::benchdata::parseArgs;
-using graphstore::benchdata::randomPairs;
-using graphstore::benchdata::reportLoaded;
+using graphstore::benchdata::prepareStore;
+using graphstore::benchdata::printInfo;
 using graphstore::benchdata::ResultHash;
 using graphstore::benchdata::runLookup;
 using graphstore::benchdata::Sample;
@@ -55,7 +50,6 @@ using graphstore::benchdata::storePath;
 using graphstore::storage::DurableStore;
 using graphstore::storage::LookupPath;
 using graphstore::storage::Status;
-using graphstore::storage::UserRow;
 
 constexpr int kExitDisagree = 1;
 constexpr int kExitUsage = 2;
@@ -197,48 +191,19 @@ int compareThreadCounts(const Args& args, const Sample& sample) {
 }
 
 int run(const Args& args) {
-    std::mt19937_64 rng(args.seed);
-    std::vector<UserRow> rows = makeUsers(rng, args.users);
-    const auto friendships = randomPairs(rng, args.users, args.friendships);
-    for (const auto& [a, b] : friendships) {
-        rows[a].friends.push_back(b);
-        rows[b].friends.push_back(a);
-    }
-    const Sample sample = drawSample(rng, args.lookups, args.users, friendships);
-
-    const std::string path = storePath(args.dir);
-    std::uint64_t loadUs = 0;
-    const Status loaded = loadStore(path, rows, loadUs);
-    if (!loaded.ok()) {
-        return fail(kExitStoreError, loaded.message());
-    }
-    rows.clear();
-    const Status reported = reportLoaded(path, friendships.size(), loadUs);
-    if (!reported.ok()) {
-        return fail(kExitStoreError, reported.message());
+    Sample sample;
+    const Status prepared = prepareStore(args, sample);
+    if (!prepared.ok()) {
+        return fail(kExitStoreError, prepared.message());
     }
     return compareThreadCounts(args, sample);
-}
-
-int infoMode() {
-    const std::string sanitizers = GRAPHSTORE_SANITIZE_LIST;
-#if defined(NDEBUG)
-    const char* ndebug = "yes";
-#else
-    const char* ndebug = "no";
-#endif
-    std::cout << "info compiler=" << __VERSION__ << "\n"
-              << "info build_type=" << GRAPHSTORE_BUILD_TYPE << "\n"
-              << "info sanitizers=" << (sanitizers.empty() ? "none" : sanitizers) << "\n"
-              << "info ndebug=" << ndebug << "\n";
-    return 0;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "info") {
-        return infoMode();
+        return printInfo();
     }
     const std::optional<Args> args = parseArgs(argc, argv);
     return args ? run(*args) : usage();
