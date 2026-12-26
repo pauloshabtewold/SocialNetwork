@@ -1,0 +1,8 @@
+args build-release build-release/m6meas build-release/m6out --users 100000 --friendships 500000 --lookups 1000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
+step load exit=0
+step lookup-time exit=0
+step read-threads exit=0
+step recovery-time exit=0
+step recovery-large exit=0
+step graph-large exit=0
+step graph-small exit=0
