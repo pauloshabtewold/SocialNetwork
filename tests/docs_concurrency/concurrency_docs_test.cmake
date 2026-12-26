@@ -448,9 +448,9 @@ elseif(SCENARIO STREQUAL "S4")
 
   # ThreadSanitizer suite: every test passed and no TSan warning.
   read_raw(tsan m5-tsan-suite.txt "")
-  count_matches(npassed "(^|\n)100% tests passed, 0 tests failed out of [1-9][0-9]*(\n|$)" "${tsan}")
+  count_matches(npassed "(^|\n)100% tests passed(, 0 tests failed)? out of [1-9][0-9]*(\n|$)" "${tsan}")
   if(NOT npassed EQUAL 1)
-    fail("m5-tsan-suite.txt does not hold one '100% tests passed, 0 tests failed out of N' line")
+    fail("m5-tsan-suite.txt does not hold one '100% tests passed[, 0 tests failed] out of N' line")
   endif()
   count_matches(nwarn "(^|[ \n])tsan_warnings=[0-9]+" "${tsan}")
   count_matches(nwarn0 "(^|[ \n])tsan_warnings=0([ \n]|$)" "${tsan}")
