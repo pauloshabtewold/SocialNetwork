@@ -16,7 +16,8 @@
 # suite; the slowest TSan test measured so far took 1171.84 s.
 # Exits:
 #   0  every test passed and the warning count is 0
-#   1  a test failed (ctest's status), the warning count is not 0, or the
+#   1  a test failed or timed out (any non-zero ctest status, such as its 8,
+#      maps to 1), the warning count is not 0, or the
 #      configure, build or graphstore_crash info step failed; a failed
 #      configure or build prints the last 30 lines of its log and then a
 #      "FAIL configure <dir>" or "FAIL build <dir>" line, which tells them apart
@@ -78,7 +79,7 @@ warnings=$(awk '
   END { print n + 0 }
 ' "$dir/Testing/Temporary/LastTest.log")
 echo "tsan_warnings=$warnings"
-if [ "$status" -eq 0 ] && [ "$warnings" -ne 0 ]; then
+if [ "$status" -ne 0 ] || [ "$warnings" -ne 0 ]; then
   exit 1
 fi
-exit "$status"
+exit 0
