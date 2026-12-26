@@ -25,3 +25,4 @@ add_subdirectory(tests)
 # here.
 add_subdirectory(tests/index_tools)
 add_subdirectory(tests/docs_index)
+add_subdirectory(tests/threads)

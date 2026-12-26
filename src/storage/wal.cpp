@@ -370,6 +370,10 @@ Status WriteAheadLog::flushTo(Lsn lsn) {
     return Status::okStatus();
 }
 
+void WriteAheadLog::setBeforeSyncHook(std::function<void()> hook) {
+    static_cast<void>(hook);
+}
+
 Lsn WriteAheadLog::startLsn() const {
     return startLsn_;
 }

@@ -125,6 +125,8 @@ public:
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
     Status flushTo(Lsn lsn);
 
+    void setBeforeSyncHook(std::function<void()> hook);
+
     Lsn startLsn() const;
     // post: the LSN the next appended record gets
     Lsn nextLsn() const;
