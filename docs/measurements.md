@@ -1,14 +1,23 @@
 # Measurements
 
-These numbers come from one machine and one run each. They are not a benchmark; benchmarks are
-milestone 6. Every value below is copied digit for digit from the raw output in
+These numbers come from one machine and one run each. Every value below is copied digit for digit
+from the raw output in
 `docs/measurements/m4-lookup-time.txt`, `docs/measurements/m4-kill9-loop.txt`,
 `docs/measurements/m4-recovery-time.txt`, `docs/measurements/m3-recovery-time.txt` and
 `docs/measurements/m3-kill9-loop.txt`, which hold the scripts' stdout unedited. The first three
 were measured on milestone 4 code, the last two on milestone 3 code.
 
-The milestone 5 sections at the end use `docs/measurements/m5-read-threads.txt`,
+The milestone 5 sections use `docs/measurements/m5-read-threads.txt`,
 `docs/measurements/m5-kill9-threads.txt` and `docs/measurements/m5-tsan-suite.txt`.
+
+The milestone 6 sections at the end come from one run of the benchmark suite,
+`tools/bench/bench_suite.sh`, on milestone 6 code. Its raw files are
+`docs/measurements/m6-suite.txt`, `docs/measurements/m6-load.txt`,
+`docs/measurements/m6-lookup-time.txt`, `docs/measurements/m6-read-threads.txt`,
+`docs/measurements/m6-recovery-time.txt`, `docs/measurements/m6-recovery-large.txt`,
+`docs/measurements/m6-graph-large.txt` and `docs/measurements/m6-graph-small.txt`, each a step's
+stdout copied unedited. The summary table at the very end lists the headline values and the line
+each one comes from.
 
 ## Machine and build, milestone 4
 
@@ -332,3 +341,227 @@ tsan_warnings=0
 ```
 
 All 255 tests run under ThreadSanitizer passed, and the warning count was 0.
+
+## Machine and build, milestone 6
+
+The machine lines come from `docs/measurements/m6-read-threads.txt` (`uname -srm`,
+`sysctl -n hw.model machdep.cpu.brand_string hw.memsize hw.ncpu hw.perflevel0.physicalcpu
+hw.perflevel1.physicalcpu` and `sw_vers -productVersion`). The other m6 step files that print
+machine lines hold the same ones, except that `docs/measurements/m6-lookup-time.txt` and
+`docs/measurements/m6-recovery-time.txt` print no `hw.ncpu` or `hw.perflevel` lines. The build lines are the program info lines. From the raw output:
+
+```
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+```
+
+Release build, from the repository root, with `-j2`:
+
+```sh
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j2 --target graphstore graphstore_graph_bench graphstore_lookup graphstore_read_threads graphstore_crash
+```
+
+No build and no other measurement ran during the suite run; `ps` was checked for ninja, cmake,
+clang and c++ first. The Mac is shared with other work, so other programs may have run.
+
+## Benchmark suite, milestone 6
+
+Command, from the repository root:
+
+```sh
+sh tools/bench/bench_suite.sh build-release build-release/m6meas build-release/m6out --users 100000 --friendships 500000 --lookups 1000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
+```
+
+Raw output: `docs/measurements/m6-suite.txt`, the args line and one `step <name> exit=<code>` line
+per step. The steps run in this order, each on its own fresh store in its own directory under
+`build-release/m6meas`, and each writes its stdout to its own file:
+
+| step | script | raw file |
+| ---- | ------ | -------- |
+| load | `tools/bench/cli_load_time.sh` | `docs/measurements/m6-load.txt` |
+| lookup-time | `tools/lookup/lookup_time.sh` | `docs/measurements/m6-lookup-time.txt` |
+| read-threads | `tools/lookup/read_threads_time.sh` | `docs/measurements/m6-read-threads.txt` |
+| recovery-time | `tools/crash/recovery_time.sh` | `docs/measurements/m6-recovery-time.txt` |
+| recovery-large | `tools/bench/cli_recovery_time.sh` | `docs/measurements/m6-recovery-large.txt` |
+| graph-large | `tools/bench/graph_time.sh`, slow queries 0 | `docs/measurements/m6-graph-large.txt` |
+| graph-small | `tools/bench/graph_time.sh` | `docs/measurements/m6-graph-small.txt` |
+
+The load, lookup-time, read-threads, recovery-large and graph-large steps generate the same users
+and friendships from seed 20261225; graph-small uses that seed on its smaller sizes, and
+recovery-time uses the harness's own seed per repeat. The OS file cache is warm
+from each step's own load, since dropping it needs root. Medians are the lower middle value and p99
+the nearest-rank percentile, both in integer arithmetic, as in the sections above.
+
+From the raw output:
+
+```
+step load exit=0
+step lookup-time exit=0
+step read-threads exit=0
+step recovery-time exit=0
+step recovery-large exit=0
+step graph-large exit=0
+step graph-small exit=0
+```
+
+## Load, milestone 6
+
+Raw output: `docs/measurements/m6-load.txt`.
+
+`graphstore generate` wrote the users file and `graphstore load` read it with `Network::readUsers`
+and stored it with one `DurableNetwork::replaceWith`. The load line: users 100000, friendships
+500000, friend records 1000000, `read_us=264617` for reading the file and `store_us=850017` for
+writing the store. A fresh `graphstore stats` reopened it in `open_us=385067` on 5967 data pages
+and 4429 index pages, and `graphstore verify` printed `verify index=ok`.
+
+## Lookup time, milestone 6
+
+Raw output: `docs/measurements/m6-lookup-time.txt`.
+
+Method: as in the milestone 4 lookup time section, on this run's store. Times are nanoseconds per
+lookup; `total_ns` is the sum over the lookups of the line.
+
+| kind | path | min_ns | median_ns | p99_ns | max_ns | total_ns | data_reads | index_reads |
+| ---- | ---- | ------ | --------- | ------ | ------ | -------- | ---------- | ----------- |
+| findUser | index | 875 | 23083 | 35417 | 92709 | 21468335 | 938 | 859 |
+| findUser | scan | 7375 | 5438167 | 11242292 | 14609916 | 5514079039 | 507758 | 0 |
+| friendsOf | index | 958 | 101125 | 557542 | 1945375 | 95253566 | 0 | 1208 |
+| friendsOf | scan | 57105458 | 57496208 | 65484375 | 73230292 | 58097752424 | 4927000 | 0 |
+| isFriend | index | 583 | 100708 | 273000 | 797792 | 82964331 | 0 | 1164 |
+| isFriend | scan | 57625 | 57232292 | 66039708 | 78298708 | 42769544331 | 3616399 | 0 |
+
+```
+agree kind=findUser equal=1
+agree kind=friendsOf equal=1
+agree kind=isFriend equal=1
+```
+
+## Read speed with 1, 2, 4 and 8 threads, milestone 6
+
+Raw output: `docs/measurements/m6-read-threads.txt`.
+
+Method: as in the milestone 5 read speed section, on this run's store.
+
+| threads | wall_ns | lookups_per_sec | min_ns | median_ns | p99_ns | max_ns | data_reads | index_reads |
+| ------- | ------- | --------------- | ------ | --------- | ------ | ------ | ---------- | ----------- |
+| 1 | 490739959 | 61132 | 500 | 20541 | 29166 | 118041 | 9421 | 36072 |
+| 2 | 268608166 | 111686 | 708 | 22416 | 30166 | 95334 | 9419 | 36035 |
+| 4 | 147154792 | 203866 | 708 | 23458 | 35750 | 473208 | 9402 | 36197 |
+| 8 | 211662125 | 141735 | 833 | 44292 | 186792 | 483625 | 9384 | 36269 |
+
+```
+scale threads=2 permille=1826
+scale threads=4 permille=3334
+scale threads=8 permille=2318
+agree equal=1
+```
+
+## Recovery time, milestone 6
+
+Harness store, raw output: `docs/measurements/m6-recovery-time.txt`. Method: as in the milestone 4
+recovery time section. The harness store is small, so this measures the length of the log more
+than the size of the store.
+
+| repeat | wal_records | images_applied | pages_repaired | recovery_us |
+| ------ | ----------- | -------------- | -------------- | ----------- |
+| 1 | 4096 | 8882 | 0 | 1211429 |
+| 2 | 4096 | 8898 | 0 | 1211216 |
+| 3 | 4096 | 8892 | 0 | 1258703 |
+| 4 | 4096 | 8844 | 0 | 1210779 |
+| 5 | 4096 | 8912 | 0 | 1190843 |
+
+Loaded store, raw output: `docs/measurements/m6-recovery-large.txt`. Method:
+`tools/bench/cli_recovery_time.sh` generates and loads the same store as the load step, starts a
+`graphstore shell` on it and feeds it changes that alternate adding a user and adding a
+friendship. Once the shell has printed an `added` line for every change, so each one is confirmed,
+the script kills it with `kill -9` and checks that the shell died of that signal. `graphstore stats` then reopens
+the store, which replays the log, and `graphstore verify` checks the index. No checkpoint runs in
+the shell, so the reopen replays every confirmed change.
+
+The recovery line:
+
+```
+recovery confirmed=4096 users=102048 expected_users=102048 friend_records=1004096 expected_friend_records=1004096 index=ok
+```
+
+The reopen after the kill, the last `open` line: `open_us=1414615`, `records_replayed=4096` and
+`images_applied=8069`. `open_us` is the whole `DurableNetwork::open` of the `stats` process: log replay, index check and loading the
+`Network`.
+
+## Graph query time, milestone 6
+
+Large set, raw output: `docs/measurements/m6-graph-large.txt`; small set, raw output:
+`docs/measurements/m6-graph-small.txt`. Each call is timed on its own; times are nanoseconds per
+call.
+
+The timer covers only the query call and the store of its answer. The hash of the answers, which
+the `hash=` field prints, is computed after the clock stops, so these times do not include it.
+
+`suggestFriends` and `distanceUser` run `shortestPath` to every user, so one call costs one
+breadth-first search per user. They are timed on the small set only; the large set runs
+`shortestPath` and `groups`, whose cost grows with the size of the graph.
+
+Large set:
+
+| kind | n | min_ns | median_ns | p99_ns | max_ns | total_ns |
+| ---- | - | ------ | --------- | ------ | ------ | -------- |
+| path | 100 | 31583 | 6052708 | 12174708 | 13080541 | 630380297 |
+| groups | 100 | 10841667 | 12541667 | 18639375 | 19012416 | 1288673455 |
+
+Small set:
+
+| kind | n | min_ns | median_ns | p99_ns | max_ns | total_ns |
+| ---- | - | ------ | --------- | ------ | ------ | -------- |
+| path | 100 | 2459 | 103041 | 169334 | 174167 | 9970418 |
+| groups | 100 | 138250 | 143500 | 165791 | 171542 | 14648332 |
+| suggest | 10 | 138087541 | 140519834 | 143818250 | 143818250 | 1409374999 |
+| distance | 10 | 180334 | 1400667 | 3327459 | 3327459 | 16424835 |
+
+## Summary, milestone 6
+
+Each value is the text after `<key>=` on the named line of the named raw file under
+`docs/measurements/`, copied digit for digit.
+
+| measurement | value | raw file | line | key |
+| ----------- | ----- | -------- | ---- | --- |
+| users loaded | 100000 | `m6-load.txt` | `load file=` | `users` |
+| friendships loaded | 500000 | `m6-load.txt` | `load file=` | `friendships` |
+| friend records stored | 1000000 | `m6-load.txt` | `load file=` | `friend_records` |
+| users file read time, microseconds | 264617 | `m6-load.txt` | `load file=` | `read_us` |
+| store write time, microseconds | 850017 | `m6-load.txt` | `load file=` | `store_us` |
+| reopen of the loaded store, microseconds | 385067 | `m6-load.txt` | `open open_us=` | `open_us` |
+| findUser median with index, nanoseconds | 23083 | `m6-lookup-time.txt` | `lookup kind=findUser path=index ` | `median_ns` |
+| findUser median without index (scan), nanoseconds | 5438167 | `m6-lookup-time.txt` | `lookup kind=findUser path=scan ` | `median_ns` |
+| friendsOf median with index, nanoseconds | 101125 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=index ` | `median_ns` |
+| friendsOf median without index (scan), nanoseconds | 57496208 | `m6-lookup-time.txt` | `lookup kind=friendsOf path=scan ` | `median_ns` |
+| isFriend median with index, nanoseconds | 100708 | `m6-lookup-time.txt` | `lookup kind=isFriend path=index ` | `median_ns` |
+| isFriend median without index (scan), nanoseconds | 57232292 | `m6-lookup-time.txt` | `lookup kind=isFriend path=scan ` | `median_ns` |
+| read speed with 1 thread, lookups per second | 61132 | `m6-read-threads.txt` | `read threads=1 ` | `lookups_per_sec` |
+| read speed with 2 threads, lookups per second | 111686 | `m6-read-threads.txt` | `read threads=2 ` | `lookups_per_sec` |
+| read speed with 4 threads, lookups per second | 203866 | `m6-read-threads.txt` | `read threads=4 ` | `lookups_per_sec` |
+| read speed with 8 threads, lookups per second | 141735 | `m6-read-threads.txt` | `read threads=8 ` | `lookups_per_sec` |
+| harness recovery after kill -9, repeat 1, microseconds | 1211429 | `m6-recovery-time.txt` | `repeat 1 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 2, microseconds | 1211216 | `m6-recovery-time.txt` | `repeat 2 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 3, microseconds | 1258703 | `m6-recovery-time.txt` | `repeat 3 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 4, microseconds | 1210779 | `m6-recovery-time.txt` | `repeat 4 verify ` | `recovery_us` |
+| harness recovery after kill -9, repeat 5, microseconds | 1190843 | `m6-recovery-time.txt` | `repeat 5 verify ` | `recovery_us` |
+| loaded-store recovery after kill -9, changes confirmed | 4096 | `m6-recovery-large.txt` | `recovery confirmed=` | `confirmed` |
+| loaded-store recovery reopen, microseconds | 1414615 | `m6-recovery-large.txt` | `open open_us=` | `open_us` |
+| loaded-store recovery, log records replayed | 4096 | `m6-recovery-large.txt` | `open open_us=` | `records_replayed` |
+| shortest path median, large set, nanoseconds | 6052708 | `m6-graph-large.txt` | `query kind=path ` | `median_ns` |
+| groups median, large set, nanoseconds | 12541667 | `m6-graph-large.txt` | `query kind=groups ` | `median_ns` |
+| shortest path median, small set, nanoseconds | 103041 | `m6-graph-small.txt` | `query kind=path ` | `median_ns` |
+| groups median, small set, nanoseconds | 143500 | `m6-graph-small.txt` | `query kind=groups ` | `median_ns` |
+| suggestions median, small set, nanoseconds | 140519834 | `m6-graph-small.txt` | `query kind=suggest ` | `median_ns` |
+| distance median, small set, nanoseconds | 1400667 | `m6-graph-small.txt` | `query kind=distance ` | `median_ns` |

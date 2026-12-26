@@ -1,0 +1,23 @@
+args build-release/tools/lookup/graphstore_read_threads build-release/m6meas/read-threads 100000 500000 30000 20261225
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+loaded users=100000 friendships=500000 friend_records=1000000 data_pages=5967 index_pages=4429 index_rebuilt=0
+load load_us=835131 open_us=252763
+read threads=1 lookups=30000 wall_ns=490739959 lookups_per_sec=61132 min_ns=500 median_ns=20541 p99_ns=29166 max_ns=118041 data_reads=9421 index_reads=36072 hash=16329421450693444078
+read threads=2 lookups=30000 wall_ns=268608166 lookups_per_sec=111686 min_ns=708 median_ns=22416 p99_ns=30166 max_ns=95334 data_reads=9419 index_reads=36035 hash=16329421450693444078
+read threads=4 lookups=30000 wall_ns=147154792 lookups_per_sec=203866 min_ns=708 median_ns=23458 p99_ns=35750 max_ns=473208 data_reads=9402 index_reads=36197 hash=16329421450693444078
+read threads=8 lookups=30000 wall_ns=211662125 lookups_per_sec=141735 min_ns=833 median_ns=44292 p99_ns=186792 max_ns=483625 data_reads=9384 index_reads=36269 hash=16329421450693444078
+scale threads=2 permille=1826
+scale threads=4 permille=3334
+scale threads=8 permille=2318
+agree equal=1
