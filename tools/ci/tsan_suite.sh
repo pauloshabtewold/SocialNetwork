@@ -1,0 +1,61 @@
+#!/bin/sh
+# Runs the full test suite under ThreadSanitizer in its own build directory:
+# clang rejects thread together with address, so the TSan build can never
+# share the ASan one.
+#
+# Usage: sh tools/ci/tsan_suite.sh <build-dir>
+#   <build-dir>  configured as Debug with GRAPHSTORE_SANITIZE=thread; a dir
+#                whose CMakeCache.txt holds another GRAPHSTORE_SANITIZE value
+#                is refused untouched, because reconfiguring it would drop
+#                that build
+# Prints an args line, uname -srm, the graphstore_crash info lines, the ctest
+# summary lines and tsan_warnings=<count of ThreadSanitizer warnings in the
+# ctest log>. Exits with ctest's status, 1 when the warning count is not 0,
+# or 2 on a usage error or a refused build dir.
+
+set -u
+
+me=tsan_suite.sh
+if [ "$#" -ne 1 ]; then
+  echo "usage: $me <build-dir>" >&2
+  exit 2
+fi
+dir=$1
+root=$(cd "$(dirname "$0")/../.." && pwd) || exit 2
+
+if [ -f "$dir/CMakeCache.txt" ]; then
+  value=$(sed -n 's/^GRAPHSTORE_SANITIZE:[A-Z]*=//p' "$dir/CMakeCache.txt")
+  if [ "$value" != thread ]; then
+    echo "$me: refusing $dir: GRAPHSTORE_SANITIZE is ${value:-empty}, not thread" >&2
+    exit 2
+  fi
+fi
+
+echo "args $*"
+uname -srm
+# Configure and build output goes to logs in the build dir, so stdout stays
+# the raw lines a measurement file quotes.
+mkdir -p "$dir" || exit 2
+if ! cmake -S "$root" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGRAPHSTORE_SANITIZE=thread \
+    > "$dir/tsan-configure.log" 2>&1; then
+  tail -n 30 "$dir/tsan-configure.log"
+  echo "FAIL configure $dir"
+  exit 1
+fi
+if ! cmake --build "$dir" -j2 > "$dir/tsan-build.log" 2>&1; then
+  tail -n 30 "$dir/tsan-build.log"
+  echo "FAIL build $dir"
+  exit 1
+fi
+"$dir/tools/crash/graphstore_crash" info || exit 1
+
+log=$dir/ctest-tsan.log
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$dir" --output-on-failure > "$log" 2>&1
+status=$?
+grep -E 'tests passed|Total Test time' "$log"
+warnings=$(grep -c 'WARNING: ThreadSanitizer' "$log")
+echo "tsan_warnings=$warnings"
+if [ "$status" -eq 0 ] && [ "$warnings" -ne 0 ]; then
+  exit 1
+fi
+exit "$status"

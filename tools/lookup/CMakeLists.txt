@@ -10,6 +10,8 @@ target_compile_definitions(graphstore_lookup PRIVATE
 )
 graphstore_target_warnings(graphstore_lookup)
 
+# graphstore_read_threads: read speed with 1, 2, 4 and 8 threads on one
+# shared store, driven by read_threads_time.sh.
 add_executable(graphstore_read_threads read_threads_bench.cpp)
 target_link_libraries(graphstore_read_threads PRIVATE graphstore_storage)
 target_compile_definitions(graphstore_read_threads PRIVATE
