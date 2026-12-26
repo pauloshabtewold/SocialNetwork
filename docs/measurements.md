@@ -309,4 +309,25 @@ sh tools/ci/tsan_suite.sh build-tsan
 
 Raw output: `docs/measurements/m5-tsan-suite.txt`.
 
-Results are pending: they are copied here from the raw file when the run finishes.
+Method: the script builds the Debug ThreadSanitizer tree, runs ctest there with `halt_on_error=1`
+and counts ThreadSanitizer warnings in `Testing/Temporary/LastTest.log`, which holds the output of
+every test, passing ones included. It skips one section of that log, the `tsan_canary` test, whose
+seeded data race is expected. It leaves one test out of the run: the milestone 5
+`measurementsRawFiles` docs check, which reads this raw file while the run is still writing it.
+That check still runs in the normal Debug and ASan suite and in CI.
+
+From the raw output:
+
+```
+args build-tsan
+Darwin 23.2.0 arm64
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Debug
+info sanitizers=thread
+info ndebug=no
+100% tests passed out of 255
+Total Test time (real) = 1984.89 sec
+tsan_warnings=0
+```
+
+All 255 tests run under ThreadSanitizer passed, and the warning count was 0.

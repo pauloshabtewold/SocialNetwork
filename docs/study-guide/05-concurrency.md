@@ -187,9 +187,11 @@ began. Writes are serialized today, so the engine does not batch commits; the ru
 ### How it works here
 
 `tools/ci/tsan_suite.sh` configures a Debug build with `GRAPHSTORE_SANITIZE=thread` in its own
-directory, builds it, runs the whole ctest suite with `halt_on_error=1` and prints the pass line
-and the number of ThreadSanitizer warnings in the ctest log. It refuses a directory configured for
-another sanitizer. No suppression file is used.
+directory, builds it, runs the ctest suite with `halt_on_error=1` and prints the pass line and a
+count of ThreadSanitizer warnings. The count covers the output of every test except the canary. The
+run leaves out one test, the milestone 5 docs check of the raw measurement files, because it reads
+the file this run is writing. The script refuses a directory configured for another sanitizer. No
+suppression file is used.
 
 The canary (`tests/tsan/tsan_canary.cpp`) has two threads increment a plain `int`. Its test passes
 only when the output holds a data race report, and it is registered only in a thread-sanitizer
@@ -214,9 +216,9 @@ still sees only the paths the tests execute, so it is evidence, not proof of abs
 would hide exactly what the run is for. The canary guards against a silent miss, such as a build
 where the flag never reached the compiler.
 
-The warning count reads the ctest log, which holds the output of failed tests only. A report
-normally fails its test through the exit status. Tests judged by their output alone ignore the exit
-status, so the milestone 5 tool smokes search their output for the word themselves.
+The warning count reads `Testing/Temporary/LastTest.log` rather than the console log, because
+`--output-on-failure` prints only failing tests. Some tests are judged by their output and ignore
+the exit status, so a report inside a passing test would otherwise go unseen.
 
 Splitting pairs between writers makes the logs independent: confirmed changes from different logs
 commute, and each log has at most one attempt in flight. No shared, ordered log is needed to know
