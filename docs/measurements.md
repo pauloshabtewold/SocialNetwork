@@ -265,7 +265,8 @@ scale threads=8 permille=2330
 agree equal=1
 ```
 
-`agree equal=1` means every thread count gave the same answers.
+`agree equal=1` means the order-free sum of per-lookup answer hashes was the same for every thread
+count.
 
 Read speed rose up to 4 threads. With 8 threads it was lower than with 4: 141225 against 200253
 lookups per second, with median 44375 ns against 23500 and p99 187750 ns against 41500. The
@@ -296,7 +297,7 @@ SUMMARY rounds=100 writers=4 readers=4 confirmed=7927 inflight_attempts=397 appl
 ```
 
 Of 397 attempts in flight, 83 were found applied and 314 absent. The store runs one write at a
-time, so at a kill the other writers are waiting for the latch and their attempts have not
+time, so at a kill the other writers are waiting for the `DurableNetwork` latch and their attempts have not
 started.
 
 ## ThreadSanitizer suite, milestone 5
@@ -310,7 +311,7 @@ sh tools/ci/tsan_suite.sh build-tsan
 Raw output: `docs/measurements/m5-tsan-suite.txt`.
 
 Method: the script builds the Debug ThreadSanitizer tree, runs ctest there with `halt_on_error=1`
-and counts ThreadSanitizer warnings in `Testing/Temporary/LastTest.log`, which holds the output of
+and counts ThreadSanitizer warnings in ctest's `LastTest.log` (in the build directory's Testing folder), which holds the output of
 every test, passing ones included. It skips one section of that log, the `tsan_canary` test, whose
 seeded data race is expected. It leaves one test out of the run: the milestone 5
 `measurementsRawFiles` docs check, which reads this raw file while the run is still writing it.

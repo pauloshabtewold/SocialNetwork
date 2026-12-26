@@ -62,6 +62,9 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - Readers hold the store latch shared. They change only buffer pool bookkeeping and the frames
   they load, and may write back a dirty victim. Every other store field changes only with the
   latch held alone.
+- Every read pin is released before a public read returns, so a writer holding the store latch
+  alone finds no reader pins and the writer pool minimums (`kMaxDataImages`, `kMaxIndexImages`)
+  still hold.
 - Locks are taken in one order: store latch, one buffer pool mutex, log mutex.
 - A loading frame is pinned by the thread reading it, so it is never an eviction victim.
 - The store latch is not reentrant: no public method of `DurableStore` calls another that takes

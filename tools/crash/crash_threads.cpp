@@ -358,9 +358,9 @@ void writerLoop(Shared& shared, ThreadPicker& picker, std::uint64_t owner, std::
         const std::uint64_t users = shared.users.load();
         const std::optional<Op> op = picker.next(users);
         if (!op) {
-            // No free pair yet: wait for writer 0 to confirm another user
-            // instead of spending an iteration; once writer 0 is done, an
-            // empty iteration counts so the loop still ends.
+            // No free pair yet: wait for writer 0 to confirm another user,
+            // which costs no iteration; once writer 0 is done, an empty
+            // iteration counts so the loop still ends.
             if (owner == 0 || !shared.users.waitAbove(users)) {
                 ++done;
             }

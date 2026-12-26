@@ -12,8 +12,8 @@
 # summary lines and tsan_warnings=<count of ThreadSanitizer warnings in the
 # output of every test except the TSan canary>.
 # Each test is bounded by ctest --timeout 1800 (seconds), so a hung test, such
-# as one stuck in TSan report symbolization, fails instead of stalling the
-# suite; the slowest TSan test measured so far took 1171.84 s.
+# as one stuck in TSan report symbolization, fails and the suite does not
+# stall; the slowest TSan test measured so far took 1171.84 s.
 # Exits:
 #   0  every test passed and the warning count is 0
 #   1  a test failed or timed out (any non-zero ctest status, such as its 8,

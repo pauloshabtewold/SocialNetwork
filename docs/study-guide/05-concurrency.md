@@ -119,7 +119,7 @@ reading the next LSN until the end offset moves, so two appends cannot take one 
 `flushTo` reads the target, the last LSN appended so far, releases the mutex, syncs, then raises
 `durableLsn` to that target. A record appended during the sync is not reported durable.
 
-Two smaller fixes: `DiskManager` keeps its page count in a `std::atomic`, and `errnoText` uses
+Two smaller points: `DiskManager` keeps its page count in a `std::atomic`, and `errnoText` uses
 `std::generic_category().message` because `std::strerror` may return a buffer shared between
 threads.
 
@@ -133,7 +133,7 @@ Write-back stays under the mutex because dirty frames exist only between a write
 checkpoint, so it is the rarer path and not worth a second in-between frame state.
 
 The `flushTo` target is the group commit rule: one sync covers every record appended before it
-began. Writes are serialized today, so the engine does not batch commits; the rule keeps
+began. Writes are serialized, so the engine does not batch commits; the rule keeps
 `durableLsn` honest when an append and a sync overlap.
 
 ### Alternatives considered
@@ -141,7 +141,7 @@ began. Writes are serialized today, so the engine does not batch commits; the ru
 - A pool mutex held over the disk read. Correct and short, but it serializes misses.
 - A latch per frame, or a partitioned page table. Less contention, more states and lock order
   rules. No measurement here shows the pool mutex to be the limit.
-- Waiting for a free frame instead of `PoolFull`. It adds an unbounded wait and can deadlock a
+- Waiting for a free frame, with no `PoolFull`. It adds an unbounded wait and can deadlock a
   thread that holds a pin while it waits.
 - Syncing with the log mutex held. Simpler, but `nextLsn` and `append` would stall for the sync.
 - `strerror_r`. Its signature differs between glibc and POSIX; the standard category call does not.
@@ -155,7 +155,9 @@ began. Writes are serialized today, so the engine does not batch commits; the ru
    A failed load then has only the loader's pin to undo, and the frame can be freed safely.
 3. **How can a reader end up writing to disk?**
    Its miss may need a frame whose page is dirty from an earlier mutation. It flushes the log as
-   far as that page needs, then writes the page, under the pool mutex.
+   far as that page needs, then writes the page, under the pool mutex. Committed pages carry an LSN
+   the log has already made durable, so in practice this flush syncs nothing; the rule keeps it
+   correct when it does.
 4. **Why must `flushTo` read its target before the sync?**
    A record appended while the sync runs may not be covered by it. Reporting `nextLsn` afterwards
    could call an unsynced record durable and break log before data.
@@ -190,7 +192,7 @@ began. Writes are serialized today, so the engine does not batch commits; the ru
 directory, builds it, runs the ctest suite with `halt_on_error=1` and prints the pass line and a
 count of ThreadSanitizer warnings. The count covers the output of every test except the canary. The
 run leaves out one test, the milestone 5 docs check of the raw measurement files, because it reads
-the file this run is writing. The script refuses a directory configured for another sanitizer. No
+`docs/measurements/m5-tsan-suite.txt`, which the suite is still writing. The script refuses a directory configured for another sanitizer. No
 suppression file is used.
 
 The canary (`tests/tsan/tsan_canary.cpp`) has two threads increment a plain `int`. Its test passes
@@ -206,7 +208,7 @@ asked for, that `friendsOf` is strictly ascending with known ids, and at interva
 own, merges the confirmed changes, compares that exactly with the store and checks the index.
 
 `graphstore_read_threads` (`tools/lookup/read_threads_bench.cpp`) answers one seeded set of index
-lookups with 1, 2, 4 and 8 threads and checks that all four give the same answers.
+lookups with 1, 2, 4 and 8 threads and checks that all four give the same sum of answer hashes.
 
 ### Why this way
 
@@ -216,8 +218,8 @@ still sees only the paths the tests execute, so it is evidence, not proof of abs
 would hide exactly what the run is for. The canary guards against a silent miss, such as a build
 where the flag never reached the compiler.
 
-The warning count reads `Testing/Temporary/LastTest.log` rather than the console log, because
-`--output-on-failure` prints only failing tests. Some tests are judged by their output and ignore
+The warning count reads ctest's `LastTest.log` (in the build directory's Testing folder) rather than
+the console log, because `--output-on-failure` prints only failing tests. Some tests are judged by their output and ignore
 the exit status, so a report inside a passing test would otherwise go unseen.
 
 Splitting pairs between writers makes the logs independent: confirmed changes from different logs

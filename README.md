@@ -187,11 +187,10 @@ milestone 6.
 - one process per durable store, with one open handle
 - one writer at a time: writes do not run in parallel, and lookups wait while a write and its log
   sync finish. Writers that arrive back to back can keep readers waiting
-- a reader that finds every buffer pool frame pinned gets `PoolFull` at once instead of waiting
+- a reader that finds every buffer pool frame pinned gets `PoolFull` at once; it does not wait
 - `DurableNetwork::network()` is for single-threaded use only; other threads must use the query
   methods
-- CI does not run ThreadSanitizer yet. It runs locally through `tools/ci/tsan_suite.sh`; a CI job
-  is pending approval
+- CI runs no ThreadSanitizer job; run it locally with `tools/ci/tsan_suite.sh <build-dir>`
 - `saveUsers` and `saveUsersToStore` refuse a store that has a write-ahead log; change it
   through the durable store
 - after a durable removal the order of a user's friends may differ
