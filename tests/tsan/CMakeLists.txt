@@ -43,13 +43,13 @@ set_tests_properties(M_002_S5_dsru_tsanCanaryListedExactlyWhenThreadSanitize PRO
   FAIL_REGULAR_EXPRESSION "FAIL"
   TIMEOUT 120)
 
-# M-002-S7-dsru: durable_network_test.cpp and the network() callers in
-# tools/crash keep their bytes, the DurableNetwork suite in that file passes,
-# and M_003_S4_rzxd_graphSourcesUnchanged's check passes.
+# M-002-S7-dsru: durable_network_test.cpp keeps its bytes, the DurableNetwork
+# suite in that file passes, and M_003_S4_rzxd_graphSourcesUnchanged's check
+# passes.
 add_test(NAME M_002_S7_dsru_durableNetworkTestAndGraphSourcesUnchanged
   COMMAND sh -c [=[
 "$1" -DSOURCE_DIR="$2" -P "$2/tests/tsan/durable_network_sources_unchanged.cmake" \
-  || { echo "FAIL durable_network_test.cpp or tools/crash changed"; exit 1; }
+  || { echo "FAIL durable_network_test.cpp changed"; exit 1; }
 "$1" -DSOURCE_DIR="$2" -P "$2/tests/storage/graph_sources_unchanged.cmake" \
   || { echo "FAIL M_003_S4_rzxd_graphSourcesUnchanged check"; exit 1; }
 "$3" --gtest_filter='DurableNetwork.*' --gtest_brief=1 \
