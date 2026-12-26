@@ -21,6 +21,7 @@ add_subdirectory(src/db)
 add_subdirectory(tools/crash)
 add_subdirectory(tools/lookup)
 add_subdirectory(tools/cli)
+add_subdirectory(tools/bench)
 add_subdirectory(tests)
 # Test directories added outside the locked tests/CMakeLists.txt register
 # here.
@@ -31,3 +32,4 @@ add_subdirectory(tests/tsan)
 add_subdirectory(tests/concurrency_tools)
 add_subdirectory(tests/docs_concurrency)
 add_subdirectory(tests/cli_tools)
+add_subdirectory(tests/bench_tools)
