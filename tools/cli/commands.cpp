@@ -34,6 +34,7 @@ namespace graphstore::cli {
 
 namespace {
 
+using benchdata::friendRecords;
 using storage::LookupPath;
 using storage::Status;
 
@@ -121,16 +122,6 @@ std::optional<std::size_t> userArg(const Call& call, const std::string& word) {
         return std::nullopt;
     }
     return static_cast<std::size_t>(*value);
-}
-
-// post: the friend list entries over all users; a friendship listed by both
-//       users counts twice
-std::uint64_t friendRecords(Network& network) {
-    std::uint64_t records = 0;
-    for (std::size_t id = 0; id < network.numUsers(); ++id) {
-        records += network.getUser(id)->getFriends().size();
-    }
-    return records;
 }
 
 // readUsers does not require both users of a friendship to list each other,
@@ -374,55 +365,62 @@ const char* pathName(LookupPath path) {
     return path == LookupPath::Index ? "index" : "scan";
 }
 
-int cmdFriends(const Call& call) {
-    if (call.args.empty()) {
-        return call.usage();
-    }
-    const std::optional<bool> scan = optionalFlag(call.args, 1, "--scan");
+struct Lookup {
+    std::size_t id;
+    LookupPath path;
+};
+
+// post: the arguments of '<id> [--scan]'; nothing after printing a usage line
+//       or 'unknown user <id>', both of which exit kExitUsage
+std::optional<Lookup> lookupArgs(const Call& call) {
+    const std::optional<bool> scan =
+        call.args.empty() ? std::nullopt : optionalFlag(call.args, 1, "--scan");
     if (!scan) {
-        return call.usage();
+        call.usage();
+        return std::nullopt;
     }
     const std::optional<std::size_t> id = userArg(call, call.args[0]);
     if (!id) {
+        return std::nullopt;
+    }
+    return Lookup{*id, *scan ? LookupPath::Scan : LookupPath::Index};
+}
+
+int cmdFriends(const Call& call) {
+    const std::optional<Lookup> lookup = lookupArgs(call);
+    if (!lookup) {
         return kExitUsage;
     }
-    const LookupPath path = *scan ? LookupPath::Scan : LookupPath::Index;
-    auto friends = call.session.net.friendsOf(*id, path);
+    const auto [id, path] = *lookup;
+    auto friends = call.session.net.friendsOf(id, path);
     if (!friends.ok()) {
         return call.storeError(friends.status());
     }
-    call.out << "friends id=" << *id << " path=" << pathName(path)
+    call.out << "friends id=" << id << " path=" << pathName(path)
              << " count=" << friends.value().size() << " ids=" << joinIds(friends.value()) << "\n";
     return kExitOk;
 }
 
 int cmdUser(const Call& call) {
-    if (call.args.empty()) {
-        return call.usage();
-    }
-    const std::optional<bool> scan = optionalFlag(call.args, 1, "--scan");
-    if (!scan) {
-        return call.usage();
-    }
-    const std::optional<std::size_t> id = userArg(call, call.args[0]);
-    if (!id) {
+    const std::optional<Lookup> lookup = lookupArgs(call);
+    if (!lookup) {
         return kExitUsage;
     }
-    const LookupPath path = *scan ? LookupPath::Scan : LookupPath::Index;
+    const auto [id, path] = *lookup;
     const auto started = std::chrono::steady_clock::now();
-    auto found = call.session.net.findUser(*id, path);
+    auto found = call.session.net.findUser(id, path);
     const std::uint64_t lookupNs = nanosSince(started);
     if (!found.ok()) {
         return call.storeError(found.status());
     }
     if (!found.value()) {
-        call.err << call.session.storePath << ": user " << *id
+        call.err << call.session.storePath << ": user " << id
                  << " is in the network but not in the store\n";
         return kExitStore;
     }
     const storage::UserRow& row = *found.value();
     // findUser leaves the friend list empty, so the count comes from the graph.
-    const std::size_t friends = call.session.net.network().getUser(*id)->getFriends().size();
+    const std::size_t friends = call.session.net.network().getUser(id)->getFriends().size();
     // The name is the last field because it may hold spaces.
     call.out << "user id=" << row.id << " path=" << pathName(path) << " lookup_ns=" << lookupNs
              << " birth_year=" << row.birthYear << " zip=" << row.zip << " friends=" << friends

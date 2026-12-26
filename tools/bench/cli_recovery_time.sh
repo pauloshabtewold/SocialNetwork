@@ -180,8 +180,9 @@ if ! verify=$("$graphstore" verify "$store" 2>&1); then
   exit 1
 fi
 echo "$verify"
-got_users=$(printf '%s\n' "$stats" | sed -n 1p | tr ' ' '\n' | sed -n 's/^users=//p')
-got_records=$(printf '%s\n' "$stats" | sed -n 1p | tr ' ' '\n' | sed -n 's/^friend_records=//p')
+counts=$(printf '%s\n' "$stats" | sed -n 1p)
+got_users=$(field users "$counts")
+got_records=$(field friend_records "$counts")
 want_users=$((loaded_users + (ops + 1) / 2))
 want_records=$((loaded_records + 2 * (ops / 2)))
 if [ "$got_users" != "$want_users" ]; then

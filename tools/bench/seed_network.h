@@ -2,7 +2,8 @@
 #define GRAPHSTORE_TOOLS_BENCH_SEED_NETWORK_H
 
 // The seeded graph build shared by graphstore generate and
-// graphstore_graph_bench, so one seed gives the same graph in both programs.
+// graphstore_graph_bench, so one seed gives the same graph in both programs,
+// and the friend record count both check it with.
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,16 @@ inline Network seedNetwork(std::mt19937_64& rng, std::uint64_t users, std::uint6
                                                std::move(friends)));
     }
     return network;
+}
+
+// post: the friend list entries over all users; a friendship listed by both
+//       users counts twice
+inline std::uint64_t friendRecords(Network& network) {
+    std::uint64_t records = 0;
+    for (std::size_t id = 0; id < network.numUsers(); ++id) {
+        records += network.getUser(id)->getFriends().size();
+    }
+    return records;
 }
 
 }  // namespace graphstore::benchdata

@@ -242,10 +242,7 @@ int run(const Args& args) {
         return fail(kExitStoreError, opened.status().message());
     }
     DurableNetwork& net = *opened.value();
-    std::uint64_t records = 0;
-    for (std::size_t id = 0; id < net.numUsers(); ++id) {
-        records += net.network().getUser(id)->getFriends().size();
-    }
+    const std::uint64_t records = graphstore::benchdata::friendRecords(net.network());
     // The loaded line prints the friendships drawn, so it is printed only
     // when the reopened store holds both records of each of them.
     if (records != 2 * args.friendships) {
