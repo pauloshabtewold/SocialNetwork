@@ -144,7 +144,7 @@ write and the in-memory update, and the queries `numUsers`, `shortestPath`, `dis
 Two checks back this up. The tests run under ThreadSanitizer, next to a canary with a deliberate
 data race that proves the tool is on. A second harness kills a process with `kill -9` while
 several writer and reader threads work, then verifies every confirmed change.
-[Part 5 of the study guide](docs/study-guide/05-concurrency.md) explains the design, and
+Part 5 of the study guide, listed under More, explains the design, and
 [docs/measurements.md](docs/measurements.md) has the runs.
 
 ## Roadmap

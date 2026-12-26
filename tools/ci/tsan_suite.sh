@@ -10,8 +10,18 @@
 #                that build
 # Prints an args line, uname -srm, the graphstore_crash info lines, the ctest
 # summary lines and tsan_warnings=<count of ThreadSanitizer warnings in the
-# output of every test except the TSan canary>. Exits with ctest's status, 1
-# when the warning count is not 0, or 2 on a usage error or a refused build dir.
+# output of every test except the TSan canary>.
+# Each test is bounded by ctest --timeout 1800 (seconds), so a hung test, such
+# as one stuck in TSan report symbolization, fails instead of stalling the
+# suite; the slowest TSan test measured so far took 1171.84 s.
+# Exits:
+#   0  every test passed and the warning count is 0
+#   1  a test failed (ctest's status), the warning count is not 0, or the
+#      configure, build or graphstore_crash info step failed; a failed
+#      configure or build prints the last 30 lines of its log and then a
+#      "FAIL configure <dir>" or "FAIL build <dir>" line, which tells them apart
+#   2  a usage error, a refused build dir, or a failed setup step (finding the
+#      repo root or creating the build dir)
 
 set -u
 
@@ -54,7 +64,7 @@ log=$dir/ctest-tsan.log
 # self-referential: it checks the measurement file that is this script's own
 # stdout, which is still half-written while this run is going. It still runs
 # in the normal Debug/ASan suite and in CI.
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$dir" --output-on-failure \
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$dir" --output-on-failure --timeout 1800 \
   -E '^M-004-S4-dsru_measurementsRawFiles$' > "$log" 2>&1
 status=$?
 grep -E 'tests passed|Total Test time' "$log"
