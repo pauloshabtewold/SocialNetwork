@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "bench_data.h"
+#include "seed_network.h"
 #include "db/durable_network.h"
 #include "graph/network.h"
 #include "graph/user.h"
@@ -46,7 +47,6 @@ using graphstore::benchdata::parseWhole;
 using graphstore::benchdata::ResultHash;
 using graphstore::benchdata::storePath;
 using graphstore::storage::Status;
-using graphstore::storage::UserRow;
 
 constexpr int kExitUsage = 2;
 constexpr int kExitStoreError = 4;
@@ -157,23 +157,6 @@ void printQuery(const char* kind, Timings& timings) {
               << " hash=" << timings.hash.value() << "\n";
 }
 
-// Rows in benchdata::prepareStore's call order, so a seed gives the same
-// graph as in graphstore_lookup and graphstore generate.
-Network makeNetwork(std::mt19937_64& rng, const Args& args) {
-    std::vector<UserRow> rows = graphstore::benchdata::makeUsers(rng, args.users);
-    for (const auto& [a, b] : graphstore::benchdata::randomPairs(rng, args.users, args.friendships)) {
-        rows[a].friends.push_back(b);
-        rows[b].friends.push_back(a);
-    }
-    Network network;
-    for (UserRow& row : rows) {
-        std::vector<std::size_t> friends(row.friends.begin(), row.friends.end());
-        network.addUser(std::make_unique<User>(row.id, std::move(row.name), row.birthYear, row.zip,
-                                               std::move(friends)));
-    }
-    return network;
-}
-
 // post: the store at path holds network and is closed, so the open that run
 //       times starts from disk
 Status loadStore(const std::string& path, Network network) {
@@ -245,7 +228,7 @@ void runQueries(DurableNetwork& net, std::mt19937_64& rng, const Args& args) {
 
 int run(const Args& args) {
     std::mt19937_64 rng(args.seed);
-    Network network = makeNetwork(rng, args);
+    Network network = graphstore::benchdata::seedNetwork(rng, args.users, args.friendships);
     const std::string path = storePath(args.dir);
     const Status loaded = loadStore(path, std::move(network));
     if (!loaded.ok()) {

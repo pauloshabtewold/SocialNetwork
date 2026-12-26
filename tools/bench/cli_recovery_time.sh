@@ -124,16 +124,31 @@ reap_writer() {
   kill -9 "$writer" 2> /dev/null
   wait "$writer"
 }
+# post: every shell.err line printed, each after "shell.err: "
+shell_errors() {
+  sed 's/^/shell.err: /' "$workdir/shell.err" 2> /dev/null
+}
 waited=0
 while :; do
   # Empty until the shell has created shell.out.
   seen=$(grep -c '^added ' "$workdir/shell.out" 2> /dev/null)
+  # A failed command leaves the shell running, so its error line is the only
+  # sign that the added count will never reach ops.
+  if [ -s "$workdir/shell.err" ]; then
+    kill -9 "$pid"
+    wait "$pid"
+    reap_writer
+    echo "FAIL shell reported errors after ${seen:-0} of $ops added lines"
+    shell_errors
+    exit 1
+  fi
   [ -n "$seen" ] && [ "$seen" -ge "$ops" ] && break
   if ! kill -0 "$pid" 2> /dev/null; then
     wait "$pid"
     status=$?
     reap_writer
     echo "FAIL shell exited with status $status after ${seen:-0} of $ops added lines"
+    shell_errors
     exit 1
   fi
   if [ "$waited" -ge "$poll_seconds" ]; then
@@ -141,6 +156,7 @@ while :; do
     wait "$pid"
     reap_writer
     echo "FAIL saw ${seen:-0} of $ops added lines after $poll_seconds polls of one second"
+    shell_errors
     exit 1
   fi
   sleep 1

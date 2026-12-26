@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "bench_data.h"
+#include "seed_network.h"
 #include "graph/network.h"
 #include "graph/user.h"
 #include "storage/page.h"
@@ -560,7 +562,12 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
             break;
         }
         std::ostringstream lineErr;
-        const int code = runCommand(session, words, out, lineErr);
+        int code = kExitStore;
+        try {
+            code = runCommand(session, words, out, lineErr);
+        } catch (const std::exception& e) {
+            lineErr << e.what() << "\n";
+        }
         // Flushed per command so a line the shell printed is never lost in a
         // buffer when the process is killed.
         out.flush();
@@ -573,8 +580,8 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
     return failed ? kExitShellFailed : kExitOk;
 }
 
-// Rows are drawn exactly as benchdata::prepareStore draws them, so one seed
-// gives the same graph here as in graphstore_lookup and
+// benchdata::seedNetwork builds the graph, so one seed gives the same graph
+// here as in graphstore_graph_bench, graphstore_lookup and
 // graphstore_read_threads. Network::writeUsers reports only a file it cannot
 // open, not a failed write, so the file is read back and compared before the command reports success.
 int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_t friendships,
@@ -596,18 +603,7 @@ int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_
         return kExitUsage;
     }
     std::mt19937_64 rng(seed);
-    std::vector<storage::UserRow> rows = benchdata::makeUsers(rng, users);
-    for (const auto& [a, b] : benchdata::randomPairs(rng, users, friendships)) {
-        rows[a].friends.push_back(b);
-        rows[b].friends.push_back(a);
-    }
-    Network network;
-    for (storage::UserRow& row : rows) {
-        std::vector<std::size_t> friends(row.friends.begin(), row.friends.end());
-        network.addUser(std::make_unique<User>(row.id, std::move(row.name), row.birthYear, row.zip,
-                                               std::move(friends)));
-    }
-    rows.clear();
+    Network network = benchdata::seedNetwork(rng, users, friendships);
     if (network.writeUsers(file.c_str()) != 0) {
         err << file << ": cannot write file\n";
         return kExitInput;

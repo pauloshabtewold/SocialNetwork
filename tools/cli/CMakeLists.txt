@@ -4,7 +4,7 @@
 add_library(graphstore_cli_core STATIC commands.cpp commands.h)
 target_include_directories(graphstore_cli_core
   PUBLIC ${PROJECT_SOURCE_DIR}/tools/cli
-  PRIVATE ${PROJECT_SOURCE_DIR}/tools/lookup
+  PRIVATE ${PROJECT_SOURCE_DIR}/tools/lookup ${PROJECT_SOURCE_DIR}/tools/bench
 )
 target_link_libraries(graphstore_cli_core PUBLIC graphstore_db)
 # bench_data.h's inline printInfo reads these, so every target including it

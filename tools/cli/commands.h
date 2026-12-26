@@ -44,7 +44,9 @@ int runCommand(Session& session, const std::vector<std::string>& words, std::ost
                std::ostream& err);
 
 // post: every line of in run as a command until quit, exit or the end of in;
-//       kExitShellFailed when any command failed, else kExitOk
+//       a command that throws std::exception is reported on err as a failed
+//       command and the next line runs; kExitShellFailed when any command
+//       failed, else kExitOk
 int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream& err,
              bool prompt);
 
