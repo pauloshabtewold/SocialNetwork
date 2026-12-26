@@ -1,9 +1,40 @@
 # GraphStore
 
-GraphStore is a small graph engine in C++20 that is growing into a graph database with its own
-storage engine. It has no Qt front end, and the GitHub repo keeps the name SocialNetwork.
-Users, friendships and posts live in an in-memory graph today; the interesting part is
-`Network`, which answers reachability, distance, community and recommendation queries over it.
+## What it is
+
+GraphStore is a small graph database in C++20. It keeps users and friendships in its own paged
+storage engine with checksummed pages and a buffer pool, makes every change durable through a
+write-ahead log that survives `kill -9`, finds users and friendships through an on-disk B+ tree
+index, and lets many readers work beside one writer. A command-line tool, `graphstore`, loads data
+and runs graph queries, one command at a time or in an interactive shell. The engine uses only the
+C++ standard library and the operating system. The GitHub repo keeps the name SocialNetwork.
+
+## Architecture
+
+```
+  graphstore (tools/cli)          bench programs and scripts (tools/bench,
+  one command or a shell          tools/lookup, tools/crash)
+              |                                 |
+              +----------------+----------------+
+                               |
+                               v
+              DurableNetwork (src/db): ids, latch, durable changes
+                    |                              |
+                    v                              v
+     Network (src/graph)                DurableStore (src/storage)
+     in-memory graph and queries:       store latch, records, recovery
+     shortest path, groups,                 |           |           |
+     suggestions, distance                  v           v           v
+                                       data buffer   write-ahead  index buffer
+                                       pool          log          pool, B+ trees
+                                            |           |           |
+                                            v           v           v
+                                         <store>   <store>.wal  <store>.idx
+```
+
+A change goes to the store first, is logged and synced, and only then reaches the in-memory
+`Network`, so a confirmed change is on disk. Graph queries run on the `Network`; lookups by id read
+the store's pages through the index or by scanning the records.
 
 ## Quickstart
 
@@ -17,6 +48,62 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
+
+Then load the sample users into a store and query it:
+
+```bash
+build/tools/cli/graphstore load demo.gsdb tests/data/small_users.txt
+build/tools/cli/graphstore path demo.gsdb 0 4
+build/tools/cli/graphstore generate random.txt --users 9 --friendships 8 --seed 7
+build/tools/cli/graphstore shell demo.gsdb
+```
+
+A short shell session on `demo.gsdb`:
+
+```
+graphstore> path 0 4
+path from=0 to=4 hops=2 ids=0,2,4
+graphstore> suggest 0
+suggest who=0 score=2 ids=3
+graphstore> groups
+groups count=3 largest=6
+graphstore> add-friend 0 8
+added friendship a=0 b=8
+graphstore> quit
+```
+
+## Command-line tool
+
+`graphstore` (`tools/cli`) drives `DurableNetwork`. The mode comes first and the store second:
+
+- `graphstore info` prints the build: compiler, build type, sanitizers and NDEBUG.
+- `graphstore generate <users-file> --users N --friendships M --seed S` writes a users file in the
+  original text format, drawn from the seed exactly as the benchmark programs draw their data, and
+  reads it back before it reports success.
+- `graphstore <command> <store> [args]` opens the store, runs one command and closes it.
+- `graphstore shell <store>` opens the store and reads commands from stdin, one per line, without
+  the store word. Blank lines and lines starting with `#` are skipped, `quit` or `exit` ends the
+  session, and the store is closed at the end of input too.
+
+Commands: `load <users-file> [--replace]`, `add-user <name...> <birth-year> <zip>`,
+`add-friend <a> <b>`, `remove-friend <a> <b>`, `path <from> <to>`, `distance <from> <distance>`,
+`groups [--list]`, `suggest <who>`, `friends <id> [--scan]`, `user <id> [--scan]`, `stats`,
+`verify`, `checkpoint` and `help`. Each answer is one line of `key=value` fields, id lists are
+joined with commas, `none` stands for no answer and a user's name is always the last field.
+
+- `load` reads the file with `Network::readUsers`. A file it reports any problem for is refused
+  whole, with every `<file>:<line>:` diagnostic on stderr, and the store is left as it was. A store
+  that already holds users is replaced only with `--replace`.
+- An `added` or `removed` line is printed only after the store confirmed the change, and stdout is
+  flushed after every command, so each printed line is a change that survives `kill -9`.
+- Every user id is checked first, so a typo gets `unknown user <id>` instead of an empty answer.
+- In the shell a failed command prints `error <command>: <reason>` on stderr and the session goes
+  on.
+
+Exit codes: 0 done; 1 a shell session in which a command failed; 2 usage or a bad argument; 3 a
+users file with problems; 4 a store error, including a refusal by the store such as a friendship
+that already exists. One process opens a store at a time: a second `graphstore` on a store a shell
+holds exits with 4 and names the store.
 
 ## The graph engine
 
@@ -63,6 +150,9 @@ tests/storage/        GoogleTest suites for the page store (graphstore_storage_t
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list; tsan_suite.sh, which runs the tests under
                       ThreadSanitizer
+tools/cli/            graphstore, the command-line tool and shell
+tools/bench/          graphstore_graph_bench, which times graph queries, and the benchmark
+                      scripts, with bench_suite.sh running the whole suite
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
 tools/lookup/         graphstore_lookup, which times lookups with and without the index, and
                       graphstore_read_threads, which times them from several threads
@@ -147,6 +237,57 @@ several writer and reader threads work, then verifies every confirmed change.
 Part 5 of the study guide, listed under More, explains the design, and
 [docs/measurements.md](docs/measurements.md) has the runs.
 
+## Design choices
+
+- Fixed-size pages, each carrying a CRC32 of its bytes, read through a buffer pool with a size
+  limit, so a torn or damaged page is detected and memory use is bounded.
+- A redo-only write-ahead log of full page images, synced before a call returns: recovery only
+  has to write each logged image over its page, and a change is either wholly there or absent.
+- The B+ tree index in its own file, `<store>.idx`, so the data file keeps the format of earlier
+  milestones and the index can be rebuilt from the records.
+- One writer at a time with many readers, behind a latch that prefers writers, so a stream of
+  readers cannot starve a change.
+- No third-party code in the engine: the standard library and POSIX calls only, checked by
+  `tools/ci/check_std_only.sh`.
+- A command-line tool over `DurableNetwork` instead of a GUI, so the demo runs the same code the
+  tests run, on any terminal, and can be killed with `kill -9` to show recovery.
+- Benchmarks that run the real programs and print every raw value with the arguments, the machine
+  and the build, instead of a benchmark library, so each number can be traced to the line and the
+  command that produced it.
+
+## Numbers
+
+No performance numbers are published in this README; the measured values, with the machine, the
+commands and the raw output, are in [docs/measurements.md](docs/measurements.md), and its milestone
+6 summary table lists each headline value with the raw line it comes from. Each value lives only
+next to the raw line it comes from, so a number cannot drift from its measurement; the docs tests
+enforce this. They were measured on an Apple M2 Mac with a Release build; the exact model, memory
+and OS version are in the raw files.
+
+One run of `tools/bench/bench_suite.sh` measured:
+
+- users and friendships loaded from a generated users file with `graphstore load`, and the time to
+  read the file and write the store:
+  [docs/measurements/m6-load.txt](docs/measurements/m6-load.txt)
+- lookup time with and without the index for `findUser`, `friendsOf` and `isFriend`:
+  [docs/measurements/m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt)
+- read speed with 1, 2, 4 and 8 threads on one store:
+  [docs/measurements/m6-read-threads.txt](docs/measurements/m6-read-threads.txt)
+- recovery time after `kill -9` on the crash harness store:
+  [docs/measurements/m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt)
+- recovery time after `kill -9` of a `graphstore shell` on the loaded store:
+  [docs/measurements/m6-recovery-large.txt](docs/measurements/m6-recovery-large.txt)
+- graph query time on the loaded store for shortest path and groups:
+  [docs/measurements/m6-graph-large.txt](docs/measurements/m6-graph-large.txt)
+- graph query time on a smaller store for all four kinds, suggestions and distance included:
+  [docs/measurements/m6-graph-small.txt](docs/measurements/m6-graph-small.txt)
+- the suite's own arguments and the exit code of each step:
+  [docs/measurements/m6-suite.txt](docs/measurements/m6-suite.txt)
+
+The suite command, with every size it used, is in the benchmark suite section of
+[docs/measurements.md](docs/measurements.md). Part 6 of the study guide explains how to read the
+results.
+
 ## Roadmap
 
 Each milestone is built, tested in CI and merged to `main` before the next one starts.
@@ -161,21 +302,23 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    by scanning, explained in [part 4 of the study guide](docs/study-guide/04-btree-index.md).
 5. Concurrency (done): safe use from several threads at once, tested with ThreadSanitizer,
    explained in [part 5 of the study guide](docs/study-guide/05-concurrency.md).
-6. Benchmarks and a command-line tool with an interactive shell to load data, add users and
-   friendships, and run shortest path, groups, suggestions and stats. This shell is the demo.
-
-No performance numbers are published in this README. Lookup times with and without the index,
-read speed from several threads, recovery time and the kill -9 loop results, with the machine, the
-commands and the raw output, are in [docs/measurements.md](docs/measurements.md). Benchmarks are
-milestone 6.
+6. Benchmarks and a command-line tool (done): `graphstore` loads data, adds users and friendships
+   and runs shortest path, groups, suggestions and stats in an interactive shell, which is the
+   demo; explained in [part 6 of the study guide](docs/study-guide/06-cli-benchmarks.md).
 
 ## Limits
 
-- no GUI (the original Qt app is kept in git history)
+- no GUI: the Qt app was dropped and is kept in git history; the demo is the `graphstore` CLI
+  shell
 - no networking: GraphStore is an in-process C++ library, not a server
-- no query language: queries are C++ function calls
+- no query language: the shell takes fixed commands with arguments, and the library takes C++ calls
 - no replication
 - no multi-step transactions
+- suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
+  time grows with users times friendships; the measurements time them on a smaller store
+- `load` replaces the whole store; there is no merge of a users file into a store
+- `graphstore` creates a new empty store when the store path does not exist, so a mistyped store
+  path gives an empty store instead of an error
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of
@@ -208,6 +351,7 @@ milestone 6.
   the indexed entries, so an index for other records whose sum happens to match would be accepted
   at open; `verifyIndex` compares key by key
 - the lookup program's exit for disagreeing answers has no test
+- the measurements are single runs on one shared Mac, not averages over repeated runs
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
 
 ## More
@@ -217,6 +361,7 @@ milestone 6.
 - [Study guide, part 3: write-ahead log and crash recovery](docs/study-guide/03-wal-recovery.md)
 - [Study guide, part 4: B+ tree index](docs/study-guide/04-btree-index.md)
 - [Study guide, part 5: concurrency](docs/study-guide/05-concurrency.md)
+- [Study guide, part 6: command-line tool and benchmarks](docs/study-guide/06-cli-benchmarks.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)
