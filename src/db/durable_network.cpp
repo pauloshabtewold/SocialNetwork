@@ -117,4 +117,26 @@ storage::Status DurableNetwork::verifyIndex() {
     return store_->verifyIndex();
 }
 
+std::size_t DurableNetwork::numUsers() {
+    return 0;
+}
+
+std::vector<std::size_t> DurableNetwork::shortestPath(std::size_t /*from*/, std::size_t /*to*/) {
+    return {};
+}
+
+std::vector<std::size_t> DurableNetwork::distanceUser(std::size_t /*from*/, std::size_t& /*to*/,
+                                                      std::size_t /*distance*/) {
+    return {};
+}
+
+std::vector<std::size_t> DurableNetwork::suggestFriends(std::size_t /*who*/,
+                                                        std::size_t& /*score*/) {
+    return {};
+}
+
+std::vector<std::vector<std::size_t>> DurableNetwork::groups() {
+    return {};
+}
+
 }  // namespace graphstore

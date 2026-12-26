@@ -78,6 +78,12 @@ public:
                                    storage::LookupPath path = storage::LookupPath::Index);
     storage::Status verifyIndex();
 
+    std::size_t numUsers();
+    std::vector<std::size_t> shortestPath(std::size_t from, std::size_t to);
+    std::vector<std::size_t> distanceUser(std::size_t from, std::size_t& to, std::size_t distance);
+    std::vector<std::size_t> suggestFriends(std::size_t who, std::size_t& score);
+    std::vector<std::vector<std::size_t>> groups();
+
 private:
     std::unique_ptr<storage::DurableStore> store_;
     Network network_;
