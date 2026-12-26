@@ -1,6 +1,7 @@
 // Each result line is key=value fields with fixed keys per command; a user's
 // name, which may hold spaces, is always the last field, so scripts split the
-// line on spaces up to the name.
+// line on spaces up to the name. A file= value is printed as given, so a
+// users file path must not hold spaces for the line to split this way.
 
 #include "commands.h"
 
@@ -212,8 +213,17 @@ int cmdLoad(const Call& call) {
     return kExitOk;
 }
 
+// post: whether c is an ASCII control character
+bool isControl(char c) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return u < 0x20 || u == 0x7F;
+}
+
 // The name may hold spaces, as in tests/data/small_users.txt, so the last two
-// words are the numbers and every word before them is the name.
+// words are the numbers and every word before them is the name. A users file
+// holds one name per line, so a name word that holds a control character, or
+// a name that is empty once its words are joined by single spaces, is refused
+// before any write.
 int cmdAddUser(const Call& call) {
     if (call.args.size() < 3) {
         return call.usage();
@@ -224,9 +234,21 @@ int cmdAddUser(const Call& call) {
     if (!year || !zip) {
         return call.usage();
     }
-    std::string name = call.args[0];
-    for (std::size_t i = 1; i + 2 < n; ++i) {
-        name += " " + call.args[i];
+    std::string name;
+    for (std::size_t i = 0; i + 2 < n; ++i) {
+        const std::string& arg = call.args[i];
+        if (std::any_of(arg.begin(), arg.end(), isControl)) {
+            return call.usage();
+        }
+        for (const std::string& word : splitWords(arg)) {
+            if (!name.empty()) {
+                name += " ";
+            }
+            name += word;
+        }
+    }
+    if (name.empty()) {
+        return call.usage();
     }
     auto added = call.session.net.addUser(name, static_cast<std::size_t>(*year),
                                           static_cast<std::size_t>(*zip));
@@ -392,8 +414,9 @@ int cmdUser(const Call& call) {
         return call.storeError(found.status());
     }
     if (!found.value()) {
-        call.err << "unknown user " << *id << "\n";
-        return kExitUsage;
+        call.err << call.session.storePath << ": user " << *id
+                 << " is in the network but not in the store\n";
+        return kExitStore;
     }
     const storage::UserRow& row = *found.value();
     // findUser leaves the friend list empty, so the count comes from the graph.
@@ -486,7 +509,7 @@ std::vector<std::string> splitWords(const std::string& line) {
     std::vector<std::string> words;
     std::string word;
     for (const char c : line) {
-        if (c == ' ' || c == '\t') {
+        if (c == ' ' || c == '\t' || c == '\r') {
             if (!word.empty()) {
                 words.push_back(word);
                 word.clear();
@@ -552,8 +575,8 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
 
 // Rows are drawn exactly as benchdata::prepareStore draws them, so one seed
 // gives the same graph here as in graphstore_lookup and
-// graphstore_read_threads. Network::writeUsers does not check its writes, so
-// the file is read back and compared before the command reports success.
+// graphstore_read_threads. Network::writeUsers reports only a file it cannot
+// open, not a failed write, so the file is read back and compared before the command reports success.
 int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_t friendships,
                       std::uint64_t seed, std::ostream& out, std::ostream& err) {
     // Above 2^32 users the pair count would overflow u64.
@@ -585,7 +608,10 @@ int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_
                                                std::move(friends)));
     }
     rows.clear();
-    network.writeUsers(file.c_str());
+    if (network.writeUsers(file.c_str()) != 0) {
+        err << file << ": cannot write file\n";
+        return kExitInput;
+    }
 
     Network back;
     std::ostringstream diag;

@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -30,6 +31,7 @@
 namespace {
 
 using graphstore::DurableNetwork;
+using graphstore::cli::kExitInput;
 using graphstore::cli::kExitStore;
 using graphstore::cli::kExitUsage;
 using graphstore::cli::Session;
@@ -62,12 +64,21 @@ int generate(int argc, char** argv) {
             return usage();
         }
     }
-    return graphstore::cli::generateUsersFile(argv[2], *values[0], *values[1], *values[2],
-                                              std::cout, std::cerr);
+    // generateUsersFile prints its generated line last, so an exception
+    // leaves no success line.
+    try {
+        return graphstore::cli::generateUsersFile(argv[2], *values[0], *values[1], *values[2],
+                                                  std::cout, std::cerr);
+    } catch (const std::exception& e) {
+        std::cerr << argv[2] << ": " << e.what() << "\n";
+        return kExitInput;
+    }
 }
 
 // One process opens exactly one DurableNetwork and closes it on every path,
-// so the flock on <store>.lock is released before the process exits.
+// an exception from a command included, so the flock on <store>.lock is
+// released before the process exits. Opening a path where no store exists
+// creates an empty store there.
 int runOnStore(const std::string& store, const std::vector<std::string>& words, bool shell) {
     const auto started = std::chrono::steady_clock::now();
     auto opened = DurableNetwork::open(store);
@@ -78,9 +89,15 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     }
     DurableNetwork& net = *opened.value();
     Session session{store, net, openUs};
-    const int code = shell ? graphstore::cli::runShell(session, std::cin, std::cout, std::cerr,
-                                                       isatty(STDIN_FILENO) == 1)
-                           : graphstore::cli::runCommand(session, words, std::cout, std::cerr);
+    int code = kExitStore;
+    try {
+        code = shell ? graphstore::cli::runShell(session, std::cin, std::cout, std::cerr,
+                                                 isatty(STDIN_FILENO) == 1)
+                     : graphstore::cli::runCommand(session, words, std::cout, std::cerr);
+    } catch (const std::exception& e) {
+        std::cerr << store << ": " << e.what() << "\n";
+        code = kExitStore;
+    }
     std::cout.flush();
     const Status closed = net.close();
     if (!closed.ok()) {
@@ -106,8 +123,9 @@ int main(int argc, char** argv) {
     if (mode == "shell" && argc == 3) {
         return runOnStore(argv[2], {}, true);
     }
-    // An unknown command is refused before the store is opened, so a typo
-    // never creates a store.
+    // Only an unknown command is refused before the store is opened, so a
+    // typo never creates a store; a known command on a missing store path
+    // opens, and so creates, an empty store.
     if (argc >= 3 && mode != "shell" && graphstore::cli::isCommand(mode)) {
         std::vector<std::string> words{mode};
         for (int i = 3; i < argc; ++i) {

@@ -31,7 +31,7 @@ struct Session {
     std::uint64_t openUs = 0;
 };
 
-// post: the words of line, split on runs of spaces and tabs
+// post: the words of line, split on runs of spaces, tabs and carriage returns
 std::vector<std::string> splitWords(const std::string& line);
 
 // post: whether name is one of the commands runCommand runs
@@ -51,7 +51,7 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
 // post: file holds users users and friendships friendships drawn from seed
 //       the way graphstore_lookup draws them, and the generated line is on
 //       out; kExitUsage for an existing file or out-of-range sizes, kExitInput
-//       when the file does not read back
+//       when the file cannot be written or does not read back
 int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_t friendships,
                       std::uint64_t seed, std::ostream& out, std::ostream& err);
 
