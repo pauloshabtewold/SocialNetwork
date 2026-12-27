@@ -516,7 +516,7 @@ elseif(SCENARIO STREQUAL "S5")
 # ---------------------------------------------------------------------------
 elseif(SCENARIO STREQUAL "S6")
   # Built from two strings so this file never holds the path it searches for.
-  set(proofs_path "/Users/habtewoldfirew")
+  set(proofs_path "~")
   string(APPEND proofs_path "/code/cos/proofs")
   find_program(GIT_EXE git)
   if(NOT GIT_EXE)
