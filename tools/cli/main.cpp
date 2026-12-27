@@ -108,7 +108,7 @@ bool storeExists(const std::string& store) {
 // data file, log or index is a regular file beside it, so it guards no store.
 void removeUnusedLock(const std::string& store) {
     const std::string lockPath = store + ".lock";
-    const int fd = ::open(lockPath.c_str(), O_RDWR | O_CLOEXEC);
+    const int fd = ::open(lockPath.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         return;
     }
@@ -162,11 +162,24 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     return code;
 }
 
+// post: exit 4 with a line naming store, before any file is opened, when a
+//       log or index is at store but its data file is not
+int refuseLostDataFile(const std::string& store) {
+    std::cerr << store << ": the data file is missing but " << store << ".wal or " << store
+              << ".idx remains\n";
+    return kExitStore;
+}
+
 // A load on a path with no store reads its users file before it opens the
 // store, so a load refused for its arguments or its file creates nothing
 // there and no file of another process's store is ever removed. A refused
-// load also removes a lock file it created that guards no store.
+// load also removes a lock file it created that guards no store. A load on a
+// store whose data file is lost is refused before the open, which would write
+// a new empty data file and hide the loss.
 int runLoad(const std::string& store, const std::vector<std::string>& words) {
+    if (storeExists(store) && !pathPresent(store)) {
+        return refuseLostDataFile(store);
+    }
     const bool lockWasAbsent = !pathPresent(store + ".lock");
     int code = kExitOk;
     if (storeExists(store)) {
@@ -177,7 +190,7 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
             code = graphstore::cli::readLoadInput(words, input, std::cerr);
         } catch (const std::exception& e) {
             std::cerr << store << ": " << e.what() << "\n";
-            code = kExitInput;
+            code = kExitStore;
         }
         if (code != kExitOk) {
             return code;
@@ -199,9 +212,7 @@ int runOnExisting(const std::string& store, const std::vector<std::string>& word
         return kExitStore;
     }
     if (!pathPresent(store)) {
-        std::cerr << store << ": the data file is missing but " << store << ".wal or " << store
-                  << ".idx remains\n";
-        return kExitStore;
+        return refuseLostDataFile(store);
     }
     return runOnStore(store, words, shell, nullptr);
 }
