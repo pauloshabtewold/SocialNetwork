@@ -68,11 +68,22 @@ std::string dataFile(const std::string& name) {
     return std::string(GRAPHSTORE_TEST_DATA_DIR) + "/" + name;
 }
 
-// post: graphstore run with args, its exit code and its stdout and stderr
-ProgramResult runGraphstore(const ScratchDir& dir, const std::vector<std::string>& args) {
+// One started graphstore process and the files its stdout and stderr go to.
+struct Started {
+    pid_t pid = -1;
+    std::string outPath;
+    std::string errPath;
+    std::string error;
+};
+
+// post: graphstore started with args, its stdout and stderr in files of the
+//       io directory named after tag
+Started startGraphstore(const ScratchDir& dir, const std::vector<std::string>& args,
+                        const std::string& tag) {
     const std::string program = GRAPHSTORE_CLI_PROGRAM;
-    const std::string outPath = (dir.ioDir() / "out").string();
-    const std::string errPath = (dir.ioDir() / "err").string();
+    Started started;
+    started.outPath = (dir.ioDir() / (tag + "out")).string();
+    started.errPath = (dir.ioDir() / (tag + "err")).string();
     std::vector<std::string> words{program};
     words.insert(words.end(), args.begin(), args.end());
     std::vector<char*> argv;
@@ -84,27 +95,41 @@ ProgramResult runGraphstore(const ScratchDir& dir, const std::vector<std::string
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, outPath.c_str(),
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, started.outPath.c_str(),
                                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, errPath.c_str(),
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, started.errPath.c_str(),
                                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    pid_t pid = 0;
-    const int spawned = posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
+    const int spawned =
+        posix_spawn(&started.pid, program.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
-    ProgramResult result;
     if (spawned != 0) {
-        result.err = "posix_spawn failed: " + std::to_string(spawned);
+        started.pid = -1;
+        started.error = "posix_spawn failed: " + std::to_string(spawned);
+    }
+    return started;
+}
+
+// post: the exit code, stdout and stderr of the started process once it ended
+ProgramResult finishGraphstore(const Started& started) {
+    ProgramResult result;
+    if (started.pid < 0) {
+        result.err = started.error;
         return result;
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) != pid) {
+    if (waitpid(started.pid, &status, 0) != started.pid) {
         result.err = "waitpid failed";
         return result;
     }
     result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    result.out = readFile(outPath);
-    result.err = readFile(errPath);
+    result.out = readFile(started.outPath);
+    result.err = readFile(started.errPath);
     return result;
+}
+
+// post: graphstore run with args, its exit code and its stdout and stderr
+ProgramResult runGraphstore(const ScratchDir& dir, const std::vector<std::string>& args) {
+    return finishGraphstore(startGraphstore(dir, args, ""));
 }
 
 // post: the names of the entries in dir
@@ -236,6 +261,82 @@ TEST(MissingStore, D9_refusedLoadOnMissingPathRemovesItsFiles) {
     EXPECT_EQ(usage.code, 2) << usage.err;
     EXPECT_EQ(entriesOf(dir.storeDir()), std::set<std::string>{})
         << "a load with no users file left files on a new store path";
+}
+
+// post: a store at store loaded from the small users file with its data
+//       file and the sidecars not named in keep removed
+void storeWithOnly(const ScratchDir& dir, const std::string& store,
+                   const std::set<std::string>& keep) {
+    ASSERT_EQ(runGraphstore(dir, {"load", store, dataFile("small_users.txt")}).code, 0);
+    for (const std::string& suffix : {"", ".wal", ".idx", ".lock"}) {
+        if (keep.count(suffix) == 0) {
+            fs::remove(store + suffix);
+        }
+    }
+}
+
+TEST(MissingStore, D9_lostDataFileBesideLogOrIndexIsRefusedAndCreatesNothing) {
+    for (const std::string& kept : {".wal", ".idx"}) {
+        ScratchDir dir;
+        const std::string store = (dir.storeDir() / "lost.gsdb").string();
+        storeWithOnly(dir, store, {kept});
+        const std::set<std::string> names = entriesOf(dir.storeDir());
+        ASSERT_EQ(names, std::set<std::string>{"lost.gsdb" + kept});
+        std::map<std::string, std::vector<std::string>> calls = nonLoadCalls();
+        calls["shell"] = {};
+        for (const auto& [name, args] : calls) {
+            std::vector<std::string> argv{name, store};
+            argv.insert(argv.end(), args.begin(), args.end());
+            const ProgramResult result = runGraphstore(dir, argv);
+            EXPECT_EQ(result.code, 4) << kept << " " << name << ": " << result.err;
+            EXPECT_NE(result.err.find(store + ": the data file is missing but "),
+                      std::string::npos)
+                << kept << " " << name << ": " << result.err;
+            EXPECT_EQ(entriesOf(dir.storeDir()), names) << kept << " " << name;
+        }
+    }
+}
+
+TEST(MissingStore, D9_loadRefusedOnDanglingLinkOrDirectoryLeavesNoLockFile) {
+    ScratchDir dir;
+    const std::string link = (dir.storeDir() / "link.gsdb").string();
+    fs::create_symlink(dir.storeDir() / "nowhere.gsdb", link);
+    const std::string folder = (dir.storeDir() / "folder.gsdb").string();
+    fs::create_directory(folder);
+    const std::set<std::string> names = entriesOf(dir.storeDir());
+    for (const std::string& store : {link, folder}) {
+        const ProgramResult load = runGraphstore(dir, {"load", store, dataFile("small_users.txt")});
+        EXPECT_EQ(load.code, 4) << store << ": " << load.err;
+        EXPECT_EQ(entriesOf(dir.storeDir()), names) << "a refused load on " << store;
+    }
+}
+
+// Two loads of one users file start together on a path with no store. One
+// wins the store's lock and stores the file; the other must fail without
+// touching the winner's files. The race is run a bounded number of times so
+// both orders of the two opens are likely to occur.
+TEST(MissingStore, D9_concurrentLoadsOnNewPathKeepTheWinnersStore) {
+    ScratchDir dir;
+    const std::string users = (dir.ioDir() / "users.txt").string();
+    const ProgramResult generated = runGraphstore(
+        dir, {"generate", users, "--users", "20000", "--friendships", "40000", "--seed", "7"});
+    ASSERT_EQ(generated.code, 0) << generated.err;
+    constexpr int kRounds = 10;
+    for (int round = 0; round < kRounds; ++round) {
+        const std::string store =
+            (dir.storeDir() / ("race" + std::to_string(round) + ".gsdb")).string();
+        const Started first = startGraphstore(dir, {"load", store, users}, "a");
+        const Started second = startGraphstore(dir, {"load", store, users}, "b");
+        const ProgramResult a = finishGraphstore(first);
+        const ProgramResult b = finishGraphstore(second);
+        EXPECT_EQ((a.code == 0 ? 1 : 0) + (b.code == 0 ? 1 : 0), 1)
+            << "round " << round << ": exits " << a.code << " and " << b.code << "\n"
+            << a.err << b.err;
+        const ProgramResult stats = runGraphstore(dir, {"stats", store});
+        EXPECT_EQ(stats.code, 0) << "round " << round << ": " << stats.err;
+        EXPECT_EQ(stats.out.rfind("stats users=20000 friend_records=80000 ", 0), 0u)
+            << "round " << round << ": " << stats.out;
+    }
 }
 
 TEST(MissingStore, D9_refusedLoadOnExistingStoreLeavesItsFiles) {
