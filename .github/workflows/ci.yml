@@ -1,7 +1,9 @@
-# Two Linux jobs: asan-ubsan (clang, Debug) runs the tests under
+# Three Linux jobs: asan-ubsan (clang, Debug) runs the tests under
 # AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer and checks that
-# src/ includes only allowed headers; release (gcc) treats warnings as errors.
-# There is no ThreadSanitizer job because the code starts no threads.
+# src/ includes only allowed headers; release (gcc) treats warnings as errors;
+# tsan (clang, Debug) runs the suite under ThreadSanitizer through
+# tools/ci/tsan_suite.sh, which fails on any warning outside the TSan canary.
+# actions/checkout is pinned to a commit SHA and keeps no token on disk.
 name: ci
 
 on:
@@ -23,7 +25,9 @@ jobs:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Install ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Configure (address;undefined)
@@ -50,7 +54,9 @@ jobs:
       CC: gcc
       CXX: g++
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Install ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Configure (Release, warnings as errors)
@@ -59,3 +65,22 @@ jobs:
         run: cmake --build build -j2
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  tsan:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      # Newer runner kernels use 32 bits of mmap randomization, which places
+      # mappings where ThreadSanitizer's shadow memory expects to be, and TSan
+      # binaries then abort at startup; 28 bits is the older default.
+      - name: Lower mmap randomization for ThreadSanitizer
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: ThreadSanitizer suite
+        run: sh tools/ci/tsan_suite.sh build-tsan
