@@ -156,6 +156,17 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
     return code;
 }
 
+// post: a store at store opened and words or the shell run on it; exit 4
+//       with a line naming store when no store is there, before any file is
+//       opened
+int runOnExisting(const std::string& store, const std::vector<std::string>& words, bool shell) {
+    if (!storeExists(store)) {
+        std::cerr << store << ": no store at this path; only load creates a store\n";
+        return kExitStore;
+    }
+    return runOnStore(store, words, shell);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -170,11 +181,11 @@ int main(int argc, char** argv) {
         return generate(argc, argv);
     }
     if (mode == "shell" && argc == 3) {
-        return runOnStore(argv[2], {}, true);
+        return runOnExisting(argv[2], {}, true);
     }
     // An unknown command is refused before the store is opened, and only
     // load opens a path where no store exists, so a mistyped command or store
-    // path never creates a store.
+    // path never creates a store; shell refuses such a path too.
     if (argc >= 3 && mode != "shell" && graphstore::cli::isCommand(mode)) {
         const std::string store = argv[2];
         std::vector<std::string> words{mode};
@@ -184,11 +195,7 @@ int main(int argc, char** argv) {
         if (mode == "load") {
             return runLoad(store, words);
         }
-        if (!storeExists(store)) {
-            std::cerr << store << ": no store at this path; only load creates a store\n";
-            return kExitStore;
-        }
-        return runOnStore(store, words, false);
+        return runOnExisting(store, words, false);
     }
     return usage();
 }

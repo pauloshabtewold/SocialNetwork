@@ -319,8 +319,8 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - `load` overwrites the whole store; there is no merge of a users file into a store
 - only `load` creates a store. Every other command on a store path that does not exist fails with
   `<store>: no store at this path; only load creates a store` and creates no file, and a `load`
-  refused on such a path removes every file it created. `graphstore shell` on a missing path still
-  opens a new empty store
+  refused on such a path removes every file it created. `graphstore shell` on a missing path fails
+  the same way
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of

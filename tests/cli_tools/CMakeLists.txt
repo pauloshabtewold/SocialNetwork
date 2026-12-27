@@ -191,6 +191,8 @@ echo "M-001-S3-nqlr PASS"
 # PD-019) and prints FAIL with the shell output on timeout.
 graphstore_cli_tools_test(M_001_S4_sxcl_shellKill9 M-001-S4-nqlr [=[
 trap '' PIPE
+printf '0\n' > "$D/empty_users.txt"
+gs load "$S" "$D/empty_users.txt"; want_rc 0 "load empty users file"
 mkfifo "$D/in" || { echo "FAIL mkfifo"; exit 1; }
 "$G" shell "$S" < "$D/in" > "$D/out" 2> "$D/err" &
 pid=$!
