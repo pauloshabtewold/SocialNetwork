@@ -236,3 +236,30 @@ set_tests_properties(D6_crashHoldReportsFailedWrite PROPERTIES
   TIMEOUT 60
   PASS_REGULAR_EXPRESSION "D6 hold PASS"
   FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: an ops-<n>.log that exists but cannot be read stops write-threads
+# and verify-threads with exit 4, the store error code single-writer write
+# and verify use, and the log is left unchanged.
+graphstore_crash_test(D6_crashThreadsRefuseUnreadableOpsLog [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D" || { echo "FAIL setup"; exit 1; }
+if [ "$(id -u)" -eq 0 ]; then echo "D6 threads unreadable PASS (skipped: root reads any file)"; exit 0; fi
+"$H" write-threads "$D" --seed 7 --writers 2 --readers 0 --max-ops 5 || { echo "FAIL first write-threads exit $?"; exit 1; }
+cp "$D/ops-0.log" "$D/ops-0.ok" || { echo "FAIL copy ops-0.log"; exit 1; }
+chmod 000 "$D/ops-0.log" || { echo "FAIL chmod"; exit 1; }
+"$H" write-threads "$D" --seed 7 --writers 2 --readers 0 --max-ops 1 > "$D/write.out" 2> "$D/write.err"
+wrc=$?
+"$H" verify-threads "$D" --writers 2 > "$D/verify.out" 2> "$D/verify.err"
+vrc=$?
+chmod 600 "$D/ops-0.log"
+cat "$D/write.out" "$D/write.err" "$D/verify.out" "$D/verify.err"
+[ "$wrc" -eq 4 ] || { echo "FAIL write-threads on unreadable ops-0.log exit $wrc"; exit 1; }
+grep -q "cannot read $D/ops-0.log" "$D/write.err" || { echo "FAIL write-threads stderr lacks cannot read"; exit 1; }
+[ "$vrc" -eq 4 ] || { echo "FAIL verify-threads on unreadable ops-0.log exit $vrc"; exit 1; }
+grep -q "cannot read $D/ops-0.log" "$D/verify.err" || { echo "FAIL verify-threads stderr lacks cannot read"; exit 1; }
+cmp "$D/ops-0.log" "$D/ops-0.ok" || { echo "FAIL ops-0.log changed"; exit 1; }
+echo "D6 threads unreadable PASS"
+]=])
+set_tests_properties(D6_crashThreadsRefuseUnreadableOpsLog PROPERTIES
+  PASS_REGULAR_EXPRESSION "D6 threads unreadable PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
