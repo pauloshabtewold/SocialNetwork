@@ -314,12 +314,12 @@ fails if leak detection stops working.
 ### Why this way
 
 `main` stays green only if CI checks what matters: memory errors, undefined behavior, leaks,
-warnings on a second compiler, and the standard-library-only rule. `-fno-sanitize-recover=all`
+data races, warnings on a second compiler, and the standard-library-only rule. `-fno-sanitize-recover=all`
 makes every UBSan report fatal, so a report fails the run and cannot scroll past unnoticed in the log.
 Sanitizer flags are global because an uninstrumented `gtest_main` can hide reports that cross
 the library boundary, while warnings stay per target. LeakSanitizer runs on Linux but not with
 Apple clang on this arm64 Mac, so the Linux job is the leak proof. ThreadSanitizer runs in a
-third job, `tsan`, added after milestone 5 gave the code threads for it to test.
+third job, `tsan`, added after milestone 6, once milestone 5 had given the code threads to test.
 
 ### Alternatives considered
 
@@ -328,7 +328,8 @@ third job, `tsan`, added after milestone 5 gave the code threads for it to test.
   "AddressSanitizer: detect_leaks is not supported on this platform.", so a macOS job could
   not carry the leak check.
 - A ThreadSanitizer job from milestone 1. Rejected: the code had no threads until milestone 5,
-  so the job would have tested nothing; the `tsan` job came once the threads did.
+  so the job would have tested nothing; the `tsan` job was added after milestone 6, once the
+  threads were in place.
 - Branch protection with required status checks and reviews. Rejected: it would block the
   direct push used to land changes. Instead, a ruleset that blocks force-push and deletion of
   `main` is added at land, which enforces the history rule without that.
