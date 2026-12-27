@@ -302,7 +302,9 @@ edit one, but the full `ctest` run would fail. Write each exercise in its own ne
 `GRAPHSTORE_SANITIZE=address;undefined` and `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1`,
 runs ctest, then configures an address-only build and checks that `asan_canary` is listed and
 `ubsan_canary` is not (on Linux that build also registers `M_002_S9_yrcj_lsan_canary`), and finally runs `tools/ci/check_std_only.sh` over `src`. The `release` job builds
-with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. In
+with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. The `tsan` job builds with
+clang, lowers `vm.mmap_rnd_bits` to 28 so ThreadSanitizer binaries can start on the runner
+kernel, and runs `tools/ci/tsan_suite.sh build-tsan`. In
 `cmake/GraphStoreBuild.cmake` the sanitizer list is joined into one `-fsanitize=` flag with
 `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, applied as global compile and link
 options so GoogleTest is instrumented too. On Linux, an address build also registers the
@@ -312,22 +314,22 @@ fails if leak detection stops working.
 ### Why this way
 
 `main` stays green only if CI checks what matters: memory errors, undefined behavior, leaks,
-warnings on a second compiler, and the standard-library-only rule. `-fno-sanitize-recover=all`
+data races, warnings on a second compiler, and the standard-library-only rule. `-fno-sanitize-recover=all`
 makes every UBSan report fatal, so a report fails the run and cannot scroll past unnoticed in the log.
 Sanitizer flags are global because an uninstrumented `gtest_main` can hide reports that cross
 the library boundary, while warnings stay per target. LeakSanitizer runs on Linux but not with
-Apple clang on this arm64 Mac, so the Linux job is the leak proof. There are no threads yet,
-so ThreadSanitizer joins in milestone 5, when there is something for it to test.
+Apple clang on this arm64 Mac, so the Linux job is the leak proof. ThreadSanitizer runs in a
+third job, `tsan`, added after milestone 6, once milestone 5 had given the code threads to test.
 
 ### Alternatives considered
 
 - A macOS CI runner. Rejected: the Linux sanitizer jobs are the CI source of truth, and a
   local run of the ASan test binary with `detect_leaks=1` on the arm64 Mac (Apple clang) printed
-  "AddressSanitizer: detect_leaks is not supported on this platform." (saved output:
-  `~/code/cos/proofs/cli_10754-graphstore-cpp-graph-db/m1-lsan-mac-check.txt`), so a macOS
-  job could not carry the leak check.
-- A ThreadSanitizer job now. Rejected: the code has no threads until milestone 5, so the job
-  would test nothing.
+  "AddressSanitizer: detect_leaks is not supported on this platform.", so a macOS job could
+  not carry the leak check.
+- A ThreadSanitizer job from milestone 1. Rejected: the code had no threads until milestone 5,
+  so the job would have tested nothing; the `tsan` job was added after milestone 6, once the
+  threads were in place.
 - Branch protection with required status checks and reviews. Rejected: it would block the
   direct push used to land changes. Instead, a ruleset that blocks force-push and deletion of
   `main` is added at land, which enforces the history rule without that.
@@ -337,8 +339,9 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
 1. **What do ASan and UBSan catch, and why not run TSan in the same build?**
    ASan finds memory errors such as use after free and buffer overflows, and UBSan finds
    undefined behavior such as signed overflow. ASan and TSan cannot be combined in one binary,
-   so TSan needs a build of its own. `.github/workflows/ci.yml` has no TSan job yet because the
-   code starts no threads; a TSan job is added in milestone 5, together with the concurrency work.
+   so TSan needs a build of its own. The `tsan` job in `.github/workflows/ci.yml` runs
+   `tools/ci/tsan_suite.sh`, which builds with `GRAPHSTORE_SANITIZE=thread` in a separate build
+   directory and fails on any ThreadSanitizer warning outside the TSan canary.
 2. **Why `-fno-sanitize-recover=all`?**
    By default many UBSan checks print a report and keep running, so a run can pass with
    errors in its log. `cmake/GraphStoreBuild.cmake` adds the flag so the first report stops
@@ -350,8 +353,7 @@ so ThreadSanitizer joins in milestone 5, when there is something for it to test.
    code we own, so `cmake/GraphStoreBuild.cmake` applies them only to the project targets.
 4. **Why are leaks checked on Linux and not on your Mac?**
    A local run of the ASan test binary with `detect_leaks=1` on the arm64 Mac printed
-   "AddressSanitizer: detect_leaks is not supported on this platform." (saved output:
-   `~/code/cos/proofs/cli_10754-graphstore-cpp-graph-db/m1-lsan-mac-check.txt`). So the
+   "AddressSanitizer: detect_leaks is not supported on this platform." So the
    `asan-ubsan` job in `.github/workflows/ci.yml` sets `detect_leaks=1` on Linux, where LeakSanitizer works, and local commands leave it unset.
 5. **Why a separate gcc Release job with `-Werror`?**
    A second compiler and optimization level find warnings and bugs that clang Debug misses.
