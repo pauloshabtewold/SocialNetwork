@@ -174,10 +174,17 @@ std::string walPathFor(const std::string& storePath) {
     return storePath + ".wal";
 }
 
-bool logFileHasRecords(const std::string& walPath) {
+Result<bool> logFileHasRecords(const std::string& walPath) {
     struct stat info {};
-    return ::lstat(walPath.c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
-           static_cast<std::uint64_t>(info.st_size) > kWalHeaderSize;
+    if (::lstat(walPath.c_str(), &info) != 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            return false;
+        }
+        return Status(StatusCode::IoError,
+                      walPath + ": cannot read file status: " + errnoText(err));
+    }
+    return S_ISREG(info.st_mode) && static_cast<std::uint64_t>(info.st_size) > kWalHeaderSize;
 }
 
 WriteAheadLog::WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn)

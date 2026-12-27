@@ -281,8 +281,12 @@ Status DurableStore::openFiles() {
 // index is rebuilt from the records after replay.
 Status DurableStore::openIndexFile() {
     const Status regular = refuseNonRegularPath(indexPath_);
-    if (!regular.ok() || !pathExists(indexPath_)) {
+    if (!regular.ok()) {
         return regular;
+    }
+    const Result<bool> exists = pathExists(indexPath_);
+    if (!exists.ok() || !exists.value()) {
+        return exists.status();
     }
     Result<DiskManager> index = DiskManager::openForRecovery(indexPath_, kIndexPageFlag);
     if (!index.ok()) {
@@ -297,8 +301,16 @@ Status DurableStore::prepareFiles() {
     if (!regular.ok()) {
         return regular;
     }
-    if (!pathExists(path_)) {
-        if (logFileHasRecords(walPath_)) {
+    const Result<bool> dataExists = pathExists(path_);
+    if (!dataExists.ok()) {
+        return dataExists.status();
+    }
+    if (!dataExists.value()) {
+        const Result<bool> logged = logFileHasRecords(walPath_);
+        if (!logged.ok()) {
+            return logged.status();
+        }
+        if (logged.value()) {
             return Status(StatusCode::Corruption, path_ + ": the data file is missing but " +
                                                       walPath_ + " holds log records");
         }
@@ -308,8 +320,9 @@ Status DurableStore::prepareFiles() {
         }
         return WriteAheadLog::createAtomically(walPath_, 1);
     }
-    if (pathExists(walPath_)) {
-        return Status::okStatus();
+    const Result<bool> walExists = pathExists(walPath_);
+    if (!walExists.ok() || walExists.value()) {
+        return walExists.status();
     }
     // A store written by saveUsers: its log starts after the largest page LSN
     // in the file, so no later record can be skipped as already applied.
