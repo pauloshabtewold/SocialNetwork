@@ -122,7 +122,8 @@ Status syncFile(int fd, const std::string& path) {
     const int rc = ::fsync(fd);
 #endif
     if (rc != 0) {
-        return Status(StatusCode::IoError, path + ": sync failed: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": sync failed: " + errnoText(err));
     }
     return Status::okStatus();
 }

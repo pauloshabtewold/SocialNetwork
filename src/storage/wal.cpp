@@ -90,7 +90,8 @@ Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t 
     const std::int64_t gotHeader =
         readFully(fd, header.data(), header.size(), static_cast<off_t>(offset));
     if (gotHeader < 0) {
-        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(err));
     }
     if (static_cast<std::size_t>(gotHeader) != header.size()) {
         return RecordBytes{};
@@ -103,7 +104,8 @@ Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t 
     std::vector<std::byte> record(length);
     const std::int64_t got = readFully(fd, record.data(), record.size(), static_cast<off_t>(offset));
     if (got < 0) {
-        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read log record: " + errnoText(err));
     }
     if (static_cast<std::size_t>(got) != record.size()) {
         return RecordBytes{};
@@ -237,7 +239,8 @@ Status WriteAheadLog::writeFresh(const std::string& path, Lsn startLsn) {
     }
     const HeaderBytes header = encodeHeader(startLsn);
     if (!writeFully(created.value().get(), header.data(), header.size(), 0)) {
-        return Status(StatusCode::IoError, path + ": cannot write log header: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot write log header: " + errnoText(err));
     }
     return syncFile(created.value().get(), path);
 }
@@ -259,7 +262,8 @@ Result<WriteAheadLog> WriteAheadLog::open(const std::string& path) {
     HeaderBytes header{};
     const std::int64_t got = readFully(opened.value().get(), header.data(), header.size(), 0);
     if (got < 0) {
-        return Status(StatusCode::IoError, path + ": cannot read log header: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read log header: " + errnoText(err));
     }
     Result<Lsn> start = decodeHeader(
         path, std::span<const std::byte>(header).first(static_cast<std::size_t>(got)));
@@ -289,7 +293,8 @@ Status WriteAheadLog::scanRecords() {
     durableLsn_ = nextLsn_ - 1;
     struct stat info {};
     if (::fstat(fd_.get(), &info) != 0) {
-        return Status(StatusCode::IoError, path_ + ": cannot read file size: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path_ + ": cannot read file size: " + errnoText(err));
     }
     const auto size = static_cast<std::uint64_t>(info.st_size);
     cutOffset_ = endOffset_;
@@ -311,7 +316,8 @@ Status WriteAheadLog::scanRecords() {
     const std::int64_t got =
         readFully(fd_.get(), tail.data(), tail.size(), static_cast<off_t>(endOffset_));
     if (got < 0) {
-        return Status(StatusCode::IoError, path_ + ": cannot read log tail: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path_ + ": cannot read log tail: " + errnoText(err));
     }
     const std::optional<LaterRecord> later = findLaterRecord(
         std::span<const std::byte>(tail).first(static_cast<std::size_t>(got)), nextLsn_);
@@ -323,8 +329,9 @@ Status WriteAheadLog::scanRecords() {
     }
     // Cut the torn tail so a later append never follows garbage.
     if (::ftruncate(fd_.get(), static_cast<off_t>(endOffset_)) != 0) {
+        const int err = errno;
         return Status(StatusCode::IoError,
-                      path_ + ": cannot cut the torn log tail: " + errnoText(errno));
+                      path_ + ": cannot cut the torn log tail: " + errnoText(err));
     }
     tornBytesCut_ = remaining;
     recordsCut_ = 1;
@@ -384,8 +391,9 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images) {
     }
     putU32(bytes, 0, crc32(bytes.subspan(kRecordChecksumBytes)));
     if (!writeFully(fd_.get(), record.data(), record.size(), static_cast<off_t>(endOffset_))) {
+        const int err = errno;
         return Status(StatusCode::IoError, path_ + ": cannot append log record " +
-                                               std::to_string(lsn) + ": " + errnoText(errno));
+                                               std::to_string(lsn) + ": " + errnoText(err));
     }
     endOffset_ += record.size();
     ++nextLsn_;

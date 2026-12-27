@@ -1160,6 +1160,11 @@ Status DurableStore::replaceAll(const std::vector<UserRow>& rows) {
         });
     const Status reopened = reopenData(written.ok());
     if (!written.ok()) {
+        if (!reopened.ok()) {
+            return poison(Status(written.code(), written.message() +
+                                                     "; reopening the data file then failed: " +
+                                                     reopened.message()));
+        }
         return poison(written);
     }
     return reopened.ok() ? reopened : poison(reopened);
