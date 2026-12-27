@@ -294,6 +294,21 @@ TEST(MissingStore, D9_lostDataFileBesideLogOrIndexIsRefusedAndCreatesNothing) {
                 << kept << " " << name << ": " << result.err;
             EXPECT_EQ(entriesOf(dir.storeDir()), names) << kept << " " << name;
         }
+        const std::vector<std::vector<std::string>> loads{
+            {"load", store, dataFile("small_users.txt")},
+            {"load", store, dataFile("defects/bad_id_users.txt")},
+            {"load", store}};
+        for (const std::vector<std::string>& argv : loads) {
+            const std::string shape = kept + " load with " + std::to_string(argv.size() - 2) +
+                                      " file argument(s) " + argv.back();
+            const ProgramResult result = runGraphstore(dir, argv);
+            EXPECT_EQ(result.code, 4) << shape << ": " << result.err;
+            EXPECT_NE(result.err.find(store + ": the data file is missing but " + store +
+                                      ".wal or " + store + ".idx remains\n"),
+                      std::string::npos)
+                << shape << ": " << result.err;
+            EXPECT_EQ(entriesOf(dir.storeDir()), names) << shape;
+        }
     }
 }
 
