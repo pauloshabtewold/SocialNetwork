@@ -333,7 +333,8 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - a reader that finds every buffer pool frame pinned gets `PoolFull` at once; it does not wait
 - `DurableNetwork::network()` is for single-threaded use only; other threads must use the query
   methods
-- CI runs no ThreadSanitizer job; run it locally with `tools/ci/tsan_suite.sh <build-dir>`
+- the ThreadSanitizer suite runs in CI on Linux only; on macOS run it locally with
+  `tools/ci/tsan_suite.sh <build-dir>`
 - `saveUsers` and `saveUsersToStore` refuse a store that has a write-ahead log; change it
   through the durable store
 - after a durable removal the order of a user's friends may differ
