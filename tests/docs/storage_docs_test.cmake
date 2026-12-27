@@ -382,8 +382,8 @@ elseif(SCENARIO STREQUAL "S5_keep" OR SCENARIO STREQUAL "S5_names")
   # 1-14, 16, 19-60, 63-64, 68-85, 90-196, 199-374): line count and SHA-256.
   # The gaps between them are the lines M-004 may rewrite. The last block was
   # re-locked after the end-sheet D3/D8 edits (the tsan CI job, no local
-  # proofs paths), which also made it one line shorter.
-  set(block_lines 14 1 42 2 18 107 175)
+  # proofs paths), which also changed its line count.
+  set(block_lines 14 1 42 2 18 107 177)
   set(block_hash
     746c22333da5f5399685cd0944bfbc5d9064a1ceb225de039758882597c51eb7
     40e8ba8398072b16945067994ad9fc85350b3f4e3dd7b390f08e8d70b4c2afaf
@@ -391,7 +391,7 @@ elseif(SCENARIO STREQUAL "S5_keep" OR SCENARIO STREQUAL "S5_names")
     d03f92ffc71b707b1f0a9225fc94d1a7f479a7342f1ac0250c69178f46d1132a
     1125d7db7c83f2147068b65f0f50f70c62b2ba6b82d1d756448dfaa49e519fdf
     20b7d3415467efe9c3dc016c6e7b84aae30ead55291749e1b09734a2a056ee10
-    fc184be8c073a9b95ea3ef2b441c231737fa28d77ef9987a15928745145ec0c2)
+    5c6c6e61a10aef4dd5664706cbbe2cda22a0d648ee11d1eb49b23f442d45417c)
   set(graph_readme_sha256
     7adafe7fb2ba62732c650d27535df565d182880a24c56c320f8107ee103fe9ef)
 

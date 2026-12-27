@@ -302,7 +302,9 @@ edit one, but the full `ctest` run would fail. Write each exercise in its own ne
 `GRAPHSTORE_SANITIZE=address;undefined` and `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1`,
 runs ctest, then configures an address-only build and checks that `asan_canary` is listed and
 `ubsan_canary` is not (on Linux that build also registers `M_002_S9_yrcj_lsan_canary`), and finally runs `tools/ci/check_std_only.sh` over `src`. The `release` job builds
-with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. In
+with gcc in Release with `GRAPHSTORE_WERROR=ON` and runs the tests. The `tsan` job builds with
+clang, lowers `vm.mmap_rnd_bits` to 28 so ThreadSanitizer binaries can start on the runner
+kernel, and runs `tools/ci/tsan_suite.sh build-tsan`. In
 `cmake/GraphStoreBuild.cmake` the sanitizer list is joined into one `-fsanitize=` flag with
 `-fno-sanitize-recover=all` and `-fno-omit-frame-pointer`, applied as global compile and link
 options so GoogleTest is instrumented too. On Linux, an address build also registers the
