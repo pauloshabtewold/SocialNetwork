@@ -54,6 +54,19 @@ Status checkBulkHeight(const std::string& indexPath, std::uint16_t maxHeight, Tr
                       ", above indexMaxHeight " + std::to_string(maxHeight));
 }
 
+// post: InvalidArgument naming indexPath when a kind tree of height is
+//       taller than maxHeight
+Status checkTreeHeight(const std::string& indexPath, std::uint16_t maxHeight, TreeKind kind,
+                       std::uint16_t height) {
+    if (height <= maxHeight) {
+        return Status::okStatus();
+    }
+    return Status(StatusCode::InvalidArgument,
+                  indexPath + ": the " + kindName(kind) + " index has height " +
+                      std::to_string(height) + ", above indexMaxHeight " +
+                      std::to_string(maxHeight));
+}
+
 }  // namespace
 
 std::string_view crashPointName(CrashPoint point) {
@@ -406,7 +419,18 @@ Result<bool> DurableStore::loadOrRebuildIndex(const StoreContents& contents) {
             return false;
         }
     }
-    Status status = rebuildIndexFile(contents, dataLsn.value());
+    // Refused before the build, so open never publishes a <path>.idx whose
+    // trees it would then refuse.
+    Status status = checkTreeHeight(indexPath_, options_.indexMaxHeight, TreeKind::Users,
+                                    bulkBuildHeight(TreeKind::Users, contents.rows.size()));
+    if (status.ok()) {
+        status = checkTreeHeight(
+            indexPath_, options_.indexMaxHeight, TreeKind::Friends,
+            bulkBuildHeight(TreeKind::Friends, contents.friendLocations.size()));
+    }
+    if (status.ok()) {
+        status = rebuildIndexFile(contents, dataLsn.value());
+    }
     if (status.ok()) {
         status = checkIndexHeights();
     }
@@ -454,11 +478,10 @@ Status DurableStore::loadIndexMeta() {
 Status DurableStore::checkIndexHeights() const {
     for (const auto& [kind, root] : {std::pair{TreeKind::Users, indexMeta_.users},
                                      std::pair{TreeKind::Friends, indexMeta_.friends}}) {
-        if (root.height > options_.indexMaxHeight) {
-            return Status(StatusCode::InvalidArgument,
-                          indexPath_ + ": the " + kindName(kind) + " index has height " +
-                              std::to_string(root.height) + ", above indexMaxHeight " +
-                              std::to_string(options_.indexMaxHeight));
+        const Status checked = checkTreeHeight(indexPath_, options_.indexMaxHeight, kind,
+                                               root.height);
+        if (!checked.ok()) {
+            return checked;
         }
     }
     return Status::okStatus();

@@ -134,7 +134,8 @@ public:
     //       Errors: InvalidArgument for a cache below kMaxDataImages pages,
     //       InvalidArgument for indexCacheBytes below kMaxIndexImages pages,
     //       for indexMaxHeight outside 1 to kMaxIndexHeight, or for a tree in
-    //       <path>.idx taller than indexMaxHeight,
+    //       <path>.idx, or one a rebuild of it would build, taller than
+    //       indexMaxHeight (a rebuild is refused before <path>.idx is written),
     //       IoError "<path>: the store is open in another handle or process",
     //       IoError "<path>.idx: not a regular file" for a symlink or other
     //       non-regular index file,
