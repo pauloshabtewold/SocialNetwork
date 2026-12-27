@@ -1,0 +1,206 @@
+args build-release/tools/crash/graphstore_crash build-release/d6meas/k9 100 20261225 64
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+tools/crash/kill9_loop.sh: line 61: 65058 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 1/100 delay=0.136s verify confirmed=37 inflight=38 resolved=applied users=13 friendships=9 wal_records=38 images_applied=76 pages_repaired=0 torn_bytes_cut=0 recovery_us=22596 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65100 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 2/100 delay=0.070s verify confirmed=60 inflight=62 resolved=applied users=19 friendships=21 wal_records=24 images_applied=48 pages_repaired=0 torn_bytes_cut=0 recovery_us=18933 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65123 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 3/100 delay=0.455s verify confirmed=188 inflight=191 resolved=absent users=62 friendships=66 wal_records=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 recovery_us=359 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65188 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 4/100 delay=0.166s verify confirmed=232 inflight=236 resolved=applied users=76 friendships=77 wal_records=45 images_applied=90 pages_repaired=0 torn_bytes_cut=0 recovery_us=40935 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65245 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 5/100 delay=0.102s verify confirmed=250 inflight=255 resolved=applied users=83 friendships=81 wal_records=19 images_applied=38 pages_repaired=0 torn_bytes_cut=0 recovery_us=26899 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65266 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 6/100 delay=0.266s verify confirmed=324 inflight=330 resolved=applied users=107 friendships=98 wal_records=11 images_applied=22 pages_repaired=0 torn_bytes_cut=0 recovery_us=16075 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65309 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 7/100 delay=0.426s verify confirmed=446 inflight=453 resolved=applied users=149 friendships=135 wal_records=59 images_applied=125 pages_repaired=0 torn_bytes_cut=0 recovery_us=31037 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65356 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 8/100 delay=0.138s verify confirmed=484 inflight=492 resolved=applied users=160 friendships=141 wal_records=39 images_applied=88 pages_repaired=0 torn_bytes_cut=0 recovery_us=29686 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65390 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 9/100 delay=0.074s verify confirmed=501 inflight=510 resolved=applied users=166 friendships=139 wal_records=18 images_applied=42 pages_repaired=0 torn_bytes_cut=0 recovery_us=18198 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65411 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 10/100 delay=0.461s verify confirmed=607 inflight=617 resolved=applied users=199 friendships=175 wal_records=43 images_applied=92 pages_repaired=0 torn_bytes_cut=0 recovery_us=34800 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65515 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 11/100 delay=0.396s verify confirmed=674 inflight=685 resolved=applied users=214 friendships=200 wal_records=4 images_applied=9 pages_repaired=0 torn_bytes_cut=0 recovery_us=21934 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65553 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 12/100 delay=0.107s verify confirmed=692 inflight=704 resolved=applied users=219 friendships=204 wal_records=19 images_applied=42 pages_repaired=0 torn_bytes_cut=0 recovery_us=22847 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65570 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 13/100 delay=0.270s verify confirmed=750 inflight=none resolved=none users=231 friendships=226 wal_records=58 images_applied=127 pages_repaired=0 torn_bytes_cut=0 recovery_us=36145 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65603 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 14/100 delay=0.432s verify confirmed=856 inflight=869 resolved=applied users=264 friendships=252 wal_records=43 images_applied=92 pages_repaired=0 torn_bytes_cut=0 recovery_us=28599 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65675 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 15/100 delay=0.141s verify confirmed=901 inflight=915 resolved=applied users=282 friendships=266 wal_records=46 images_applied=99 pages_repaired=0 torn_bytes_cut=0 recovery_us=26095 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65695 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 16/100 delay=0.078s verify confirmed=923 inflight=938 resolved=applied users=292 friendships=277 wal_records=23 images_applied=47 pages_repaired=0 torn_bytes_cut=0 recovery_us=20163 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65707 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 17/100 delay=0.464s verify confirmed=1056 inflight=1072 resolved=applied users=337 friendships=314 wal_records=6 images_applied=13 pages_repaired=0 torn_bytes_cut=0 recovery_us=14277 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65767 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 18/100 delay=0.400s verify confirmed=1168 inflight=1185 resolved=absent users=362 friendships=371 wal_records=48 images_applied=105 pages_repaired=0 torn_bytes_cut=0 recovery_us=29351 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65871 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 19/100 delay=0.109s verify confirmed=1203 inflight=1221 resolved=applied users=370 friendships=379 wal_records=36 images_applied=82 pages_repaired=0 torn_bytes_cut=0 recovery_us=26398 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65889 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 20/100 delay=0.498s verify confirmed=1349 inflight=1368 resolved=applied users=412 friendships=406 wal_records=19 images_applied=42 pages_repaired=0 torn_bytes_cut=0 recovery_us=20964 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65938 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 21/100 delay=0.434s verify confirmed=1464 inflight=1484 resolved=applied users=450 friendships=444 wal_records=52 images_applied=113 pages_repaired=0 torn_bytes_cut=0 recovery_us=38182 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 65992 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 22/100 delay=0.371s verify confirmed=1529 inflight=none resolved=none users=474 friendships=465 wal_records=1 images_applied=3 pages_repaired=0 torn_bytes_cut=0 recovery_us=18734 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66037 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 23/100 delay=0.082s verify confirmed=1542 inflight=1563 resolved=applied users=480 friendships=471 wal_records=14 images_applied=29 pages_repaired=0 torn_bytes_cut=0 recovery_us=21698 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66048 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 24/100 delay=0.467s verify confirmed=1616 inflight=1638 resolved=applied users=497 friendships=507 wal_records=11 images_applied=24 pages_repaired=0 torn_bytes_cut=0 recovery_us=16571 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66117 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 25/100 delay=0.179s verify confirmed=1646 inflight=none resolved=none users=507 friendships=517 wal_records=30 images_applied=64 pages_repaired=0 torn_bytes_cut=0 recovery_us=30582 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66134 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 26/100 delay=0.341s verify confirmed=1720 inflight=1743 resolved=applied users=533 friendships=546 wal_records=11 images_applied=22 pages_repaired=0 torn_bytes_cut=0 recovery_us=15490 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66379 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 27/100 delay=0.499s verify confirmed=1813 inflight=1837 resolved=applied users=560 friendships=573 wal_records=30 images_applied=65 pages_repaired=0 torn_bytes_cut=0 recovery_us=30432 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66435 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 28/100 delay=0.438s verify confirmed=1917 inflight=1942 resolved=applied users=590 friendships=600 wal_records=41 images_applied=89 pages_repaired=0 torn_bytes_cut=0 recovery_us=23869 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66621 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 29/100 delay=0.375s verify confirmed=2017 inflight=2043 resolved=applied users=622 friendships=625 wal_records=37 images_applied=83 pages_repaired=0 torn_bytes_cut=0 recovery_us=30795 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66754 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 30/100 delay=0.087s verify confirmed=2036 inflight=2063 resolved=applied users=628 friendships=631 wal_records=20 images_applied=42 pages_repaired=0 torn_bytes_cut=0 recovery_us=26007 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66769 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 31/100 delay=0.473s verify confirmed=2113 inflight=2141 resolved=applied users=651 friendships=654 wal_records=14 images_applied=29 pages_repaired=0 torn_bytes_cut=0 recovery_us=26446 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66810 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 32/100 delay=0.409s verify confirmed=2197 inflight=2226 resolved=applied users=683 friendships=681 wal_records=21 images_applied=46 pages_repaired=0 torn_bytes_cut=0 recovery_us=26024 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66847 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 33/100 delay=0.119s verify confirmed=2217 inflight=2247 resolved=applied users=688 friendships=683 wal_records=21 images_applied=49 pages_repaired=0 torn_bytes_cut=0 recovery_us=21794 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66872 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 34/100 delay=0.280s verify confirmed=2266 inflight=2297 resolved=applied users=701 friendships=702 wal_records=50 images_applied=109 pages_repaired=0 torn_bytes_cut=0 recovery_us=31928 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66895 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 35/100 delay=0.443s verify confirmed=2347 inflight=2379 resolved=applied users=726 friendships=735 wal_records=18 images_applied=40 pages_repaired=0 torn_bytes_cut=0 recovery_us=27950 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66961 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 36/100 delay=0.377s verify confirmed=2411 inflight=2444 resolved=applied users=749 friendships=757 wal_records=1 images_applied=2 pages_repaired=0 torn_bytes_cut=0 recovery_us=37167 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 66988 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 37/100 delay=0.315s verify confirmed=2454 inflight=2488 resolved=applied users=760 friendships=770 wal_records=44 images_applied=99 pages_repaired=0 torn_bytes_cut=0 recovery_us=39865 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67020 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 38/100 delay=0.253s verify confirmed=2495 inflight=2530 resolved=applied users=773 friendships=781 wal_records=42 images_applied=92 pages_repaired=0 torn_bytes_cut=0 recovery_us=42015 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67034 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 39/100 delay=0.188s verify confirmed=2523 inflight=2559 resolved=applied users=779 friendships=796 wal_records=29 images_applied=62 pages_repaired=0 torn_bytes_cut=0 recovery_us=36251 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67059 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 40/100 delay=0.346s verify confirmed=2573 inflight=2610 resolved=applied users=792 friendships=820 wal_records=51 images_applied=112 pages_repaired=0 torn_bytes_cut=0 recovery_us=31042 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67085 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 41/100 delay=0.060s verify confirmed=2584 inflight=2622 resolved=applied users=795 friendships=825 wal_records=12 images_applied=26 pages_repaired=0 torn_bytes_cut=0 recovery_us=25451 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67093 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 42/100 delay=0.221s verify confirmed=2617 inflight=2656 resolved=applied users=807 friendships=823 wal_records=34 images_applied=78 pages_repaired=0 torn_bytes_cut=0 recovery_us=24458 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67107 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 43/100 delay=0.159s verify confirmed=2641 inflight=2681 resolved=applied users=815 friendships=826 wal_records=25 images_applied=57 pages_repaired=0 torn_bytes_cut=0 recovery_us=26648 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67119 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 44/100 delay=0.094s verify confirmed=2657 inflight=2698 resolved=applied users=823 friendships=831 wal_records=17 images_applied=36 pages_repaired=0 torn_bytes_cut=0 recovery_us=26645 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67127 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 45/100 delay=0.480s verify confirmed=2732 inflight=2774 resolved=applied users=845 friendships=857 wal_records=12 images_applied=25 pages_repaired=0 torn_bytes_cut=0 recovery_us=27607 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67164 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 46/100 delay=0.190s verify confirmed=2765 inflight=2808 resolved=applied users=853 friendships=875 wal_records=34 images_applied=72 pages_repaired=0 torn_bytes_cut=0 recovery_us=31336 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67183 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 47/100 delay=0.355s verify confirmed=2819 inflight=2863 resolved=applied users=869 friendships=886 wal_records=55 images_applied=122 pages_repaired=0 torn_bytes_cut=0 recovery_us=38096 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67206 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 48/100 delay=0.063s verify confirmed=2829 inflight=2874 resolved=applied users=871 friendships=893 wal_records=11 images_applied=23 pages_repaired=0 torn_bytes_cut=0 recovery_us=20604 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67221 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 49/100 delay=0.450s verify confirmed=2895 inflight=2941 resolved=applied users=895 friendships=914 wal_records=3 images_applied=7 pages_repaired=0 torn_bytes_cut=0 recovery_us=28393 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67251 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 50/100 delay=0.386s verify confirmed=2967 inflight=3014 resolved=applied users=911 friendships=933 wal_records=9 images_applied=18 pages_repaired=0 torn_bytes_cut=0 recovery_us=23656 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67305 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 51/100 delay=0.321s verify confirmed=3018 inflight=none resolved=none users=931 friendships=936 wal_records=51 images_applied=115 pages_repaired=0 torn_bytes_cut=0 recovery_us=35792 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67325 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 52/100 delay=0.257s verify confirmed=3063 inflight=3111 resolved=applied users=943 friendships=946 wal_records=46 images_applied=104 pages_repaired=0 torn_bytes_cut=0 recovery_us=30896 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67344 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 53/100 delay=0.194s verify confirmed=3091 inflight=3140 resolved=applied users=949 friendships=955 wal_records=29 images_applied=65 pages_repaired=0 torn_bytes_cut=0 recovery_us=36826 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67358 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 54/100 delay=0.132s verify confirmed=3110 inflight=3160 resolved=applied users=952 friendships=964 wal_records=20 images_applied=44 pages_repaired=0 torn_bytes_cut=0 recovery_us=30302 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67371 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 55/100 delay=0.066s verify confirmed=3123 inflight=3174 resolved=applied users=953 friendships=967 wal_records=14 images_applied=33 pages_repaired=0 torn_bytes_cut=0 recovery_us=28440 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67382 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 56/100 delay=0.455s verify confirmed=3189 inflight=3241 resolved=applied users=972 friendships=989 wal_records=3 images_applied=6 pages_repaired=0 torn_bytes_cut=0 recovery_us=32740 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67407 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 57/100 delay=0.164s verify confirmed=3215 inflight=3268 resolved=applied users=979 friendships=993 wal_records=27 images_applied=62 pages_repaired=0 torn_bytes_cut=0 recovery_us=43010 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67422 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 58/100 delay=0.101s verify confirmed=3231 inflight=3285 resolved=absent users=985 friendships=995 wal_records=16 images_applied=36 pages_repaired=0 torn_bytes_cut=0 recovery_us=25281 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67436 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 59/100 delay=0.263s verify confirmed=3269 inflight=3324 resolved=applied users=994 friendships=1011 wal_records=39 images_applied=85 pages_repaired=0 torn_bytes_cut=0 recovery_us=35250 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67454 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 60/100 delay=0.424s verify confirmed=3328 inflight=3384 resolved=applied users=1011 friendships=1022 wal_records=60 images_applied=136 pages_repaired=0 torn_bytes_cut=0 recovery_us=42148 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67480 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 61/100 delay=0.136s verify confirmed=3344 inflight=3401 resolved=applied users=1016 friendships=1028 wal_records=17 images_applied=37 pages_repaired=0 torn_bytes_cut=0 recovery_us=34216 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67486 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 62/100 delay=0.297s verify confirmed=3383 inflight=3441 resolved=applied users=1032 friendships=1040 wal_records=40 images_applied=86 pages_repaired=0 torn_bytes_cut=0 recovery_us=34427 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67502 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 63/100 delay=0.233s verify confirmed=3436 inflight=3495 resolved=applied users=1057 friendships=1051 wal_records=54 images_applied=116 pages_repaired=0 torn_bytes_cut=0 recovery_us=30227 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67568 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 64/100 delay=0.168s verify confirmed=3462 inflight=3522 resolved=applied users=1062 friendships=1067 wal_records=27 images_applied=58 pages_repaired=0 torn_bytes_cut=0 recovery_us=38523 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67577 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 65/100 delay=0.104s verify confirmed=3485 inflight=3546 resolved=applied users=1067 friendships=1076 wal_records=24 images_applied=53 pages_repaired=0 torn_bytes_cut=0 recovery_us=22816 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67659 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 66/100 delay=0.491s verify confirmed=3636 inflight=3698 resolved=applied users=1113 friendships=1138 wal_records=24 images_applied=50 pages_repaired=0 torn_bytes_cut=0 recovery_us=20334 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67867 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 67/100 delay=0.428s verify confirmed=3748 inflight=3811 resolved=applied users=1154 friendships=1164 wal_records=49 images_applied=109 pages_repaired=0 torn_bytes_cut=0 recovery_us=35114 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67926 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 68/100 delay=0.363s verify confirmed=3845 inflight=3909 resolved=applied users=1174 friendships=1196 wal_records=34 images_applied=71 pages_repaired=0 torn_bytes_cut=0 recovery_us=24534 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67961 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 69/100 delay=0.074s verify confirmed=3869 inflight=3934 resolved=applied users=1181 friendships=1206 wal_records=25 images_applied=54 pages_repaired=0 torn_bytes_cut=0 recovery_us=23283 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67970 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 70/100 delay=0.236s verify confirmed=3933 inflight=3999 resolved=absent users=1205 friendships=1228 wal_records=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 recovery_us=1557 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 67996 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 71/100 delay=0.398s verify confirmed=4044 inflight=4111 resolved=applied users=1246 friendships=1259 wal_records=48 images_applied=104 pages_repaired=0 torn_bytes_cut=0 recovery_us=34025 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68026 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 72/100 delay=0.335s verify confirmed=4144 inflight=4212 resolved=applied users=1274 friendships=1296 wal_records=37 images_applied=78 pages_repaired=0 torn_bytes_cut=0 recovery_us=28272 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68057 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 73/100 delay=0.271s verify confirmed=4215 inflight=4284 resolved=applied users=1298 friendships=1322 wal_records=8 images_applied=18 pages_repaired=0 torn_bytes_cut=0 recovery_us=20897 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68064 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 74/100 delay=0.206s verify confirmed=4276 inflight=4346 resolved=applied users=1313 friendships=1351 wal_records=62 images_applied=136 pages_repaired=0 torn_bytes_cut=0 recovery_us=33867 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68076 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 75/100 delay=0.143s verify confirmed=4322 inflight=4393 resolved=applied users=1329 friendships=1364 wal_records=47 images_applied=104 pages_repaired=0 torn_bytes_cut=0 recovery_us=28888 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68086 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 76/100 delay=0.080s verify confirmed=4347 inflight=4419 resolved=applied users=1333 friendships=1372 wal_records=26 images_applied=58 pages_repaired=0 torn_bytes_cut=0 recovery_us=24582 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68094 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 77/100 delay=0.239s verify confirmed=4411 inflight=4484 resolved=absent users=1348 friendships=1381 wal_records=64 images_applied=0 pages_repaired=0 torn_bytes_cut=0 recovery_us=24512 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68101 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 78/100 delay=0.178s verify confirmed=4465 inflight=4539 resolved=applied users=1362 friendships=1394 wal_records=55 images_applied=124 pages_repaired=0 torn_bytes_cut=0 recovery_us=31973 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68117 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 79/100 delay=0.114s verify confirmed=4503 inflight=4578 resolved=applied users=1371 friendships=1392 wal_records=39 images_applied=94 pages_repaired=0 torn_bytes_cut=0 recovery_us=23786 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68137 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 80/100 delay=0.275s verify confirmed=4584 inflight=4660 resolved=absent users=1401 friendships=1409 wal_records=17 images_applied=36 pages_repaired=0 torn_bytes_cut=0 recovery_us=18491 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68167 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 81/100 delay=0.434s verify confirmed=4713 inflight=4790 resolved=applied users=1436 friendships=1462 wal_records=2 images_applied=4 pages_repaired=0 torn_bytes_cut=0 recovery_us=15677 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68206 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 82/100 delay=0.371s verify confirmed=4823 inflight=4901 resolved=applied users=1464 friendships=1487 wal_records=47 images_applied=107 pages_repaired=0 torn_bytes_cut=0 recovery_us=30224 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68256 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 83/100 delay=0.307s verify confirmed=4917 inflight=4996 resolved=applied users=1491 friendships=1521 wal_records=31 images_applied=68 pages_repaired=0 torn_bytes_cut=0 recovery_us=24379 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68273 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 84/100 delay=0.245s verify confirmed=4997 inflight=5077 resolved=applied users=1514 friendships=1539 wal_records=17 images_applied=38 pages_repaired=0 torn_bytes_cut=0 recovery_us=19214 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68291 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 85/100 delay=0.405s verify confirmed=5119 inflight=5200 resolved=applied users=1557 friendships=1565 wal_records=59 images_applied=127 pages_repaired=0 torn_bytes_cut=0 recovery_us=44126 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68312 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 86/100 delay=0.115s verify confirmed=5156 inflight=5238 resolved=applied users=1567 friendships=1577 wal_records=38 images_applied=84 pages_repaired=0 torn_bytes_cut=0 recovery_us=29436 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68331 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 87/100 delay=0.277s verify confirmed=5237 inflight=5320 resolved=applied users=1591 friendships=1599 wal_records=18 images_applied=41 pages_repaired=0 torn_bytes_cut=0 recovery_us=20443 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68367 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 88/100 delay=0.214s verify confirmed=5304 inflight=5388 resolved=applied users=1605 friendships=1619 wal_records=4 images_applied=11 pages_repaired=0 torn_bytes_cut=0 recovery_us=16335 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68403 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 89/100 delay=0.375s verify confirmed=5418 inflight=5503 resolved=applied users=1638 friendships=1653 wal_records=51 images_applied=112 pages_repaired=0 torn_bytes_cut=0 recovery_us=30511 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68451 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 90/100 delay=0.311s verify confirmed=5508 inflight=5594 resolved=applied users=1668 friendships=1684 wal_records=27 images_applied=60 pages_repaired=0 torn_bytes_cut=0 recovery_us=22376 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68484 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 91/100 delay=0.473s verify confirmed=5663 inflight=5750 resolved=applied users=1715 friendships=1739 wal_records=28 images_applied=58 pages_repaired=0 torn_bytes_cut=0 recovery_us=24783 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68563 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 92/100 delay=0.410s verify confirmed=5790 inflight=5878 resolved=applied users=1749 friendships=1789 wal_records=64 images_applied=141 pages_repaired=0 torn_bytes_cut=0 recovery_us=36754 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68608 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 93/100 delay=0.121s verify confirmed=5833 inflight=5922 resolved=applied users=1772 friendships=1798 wal_records=44 images_applied=94 pages_repaired=0 torn_bytes_cut=0 recovery_us=26910 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68628 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 94/100 delay=0.282s verify confirmed=5910 inflight=6000 resolved=applied users=1789 friendships=1827 wal_records=14 images_applied=31 pages_repaired=0 torn_bytes_cut=0 recovery_us=19593 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68654 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 95/100 delay=0.445s verify confirmed=6038 inflight=6129 resolved=absent users=1831 friendships=1861 wal_records=64 images_applied=0 pages_repaired=0 torn_bytes_cut=0 recovery_us=32846 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68695 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 96/100 delay=0.154s verify confirmed=6086 inflight=6178 resolved=applied users=1849 friendships=1870 wal_records=49 images_applied=110 pages_repaired=0 torn_bytes_cut=0 recovery_us=31496 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68717 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 97/100 delay=0.317s verify confirmed=6185 inflight=6278 resolved=applied users=1878 friendships=1901 wal_records=36 images_applied=77 pages_repaired=0 torn_bytes_cut=0 recovery_us=23990 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68749 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 98/100 delay=0.252s verify confirmed=6260 inflight=6354 resolved=applied users=1902 friendships=1925 wal_records=12 images_applied=28 pages_repaired=0 torn_bytes_cut=0 recovery_us=20921 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68773 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 99/100 delay=0.189s verify confirmed=6315 inflight=6410 resolved=applied users=1926 friendships=1935 wal_records=56 images_applied=123 pages_repaired=0 torn_bytes_cut=0 recovery_us=31896 index=ok index_rebuilt=0
+tools/crash/kill9_loop.sh: line 61: 68794 Killed: 9               "$harness" write "$workdir" --seed $((seed * 1000 + r)) --checkpoint-records "$checkpoint"
+round 100/100 delay=0.124s verify confirmed=6357 inflight=6453 resolved=applied users=1940 friendships=1958 wal_records=43 images_applied=89 pages_repaired=0 torn_bytes_cut=0 recovery_us=32835 index=ok index_rebuilt=0
+SUMMARY rounds=100 confirmed=6357 inflight_rounds=96 applied=89 absent=7 recovery_us_min=359 recovery_us_median=26910 recovery_us_max=44126
