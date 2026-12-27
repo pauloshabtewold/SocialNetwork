@@ -194,6 +194,19 @@ TEST(MissingStore, D9_nonLoadCommandOnMissingPathFailsAndCreatesNothing) {
     }
 }
 
+TEST(MissingStore, D9_shellOnMissingPathFailsAndCreatesNothing) {
+    ScratchDir dir;
+    const std::string store = (dir.storeDir() / "mistyped.gsdb").string();
+    const ProgramResult result = runGraphstore(dir, {"shell", store});
+    EXPECT_NE(result.code, 0) << "shell exited 0 on a missing store path";
+    EXPECT_NE(result.err.find(store), std::string::npos)
+        << "shell stderr does not name the path: " << result.err;
+    EXPECT_NE(result.err.find("no store"), std::string::npos)
+        << "shell stderr does not say there is no store: " << result.err;
+    EXPECT_EQ(entriesOf(dir.storeDir()), std::set<std::string>{})
+        << "shell created files on a missing store path";
+}
+
 TEST(MissingStore, D9_loadOnMissingPathCreatesTheStore) {
     ScratchDir dir;
     const std::string store = (dir.storeDir() / "new.gsdb").string();
