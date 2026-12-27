@@ -1,4 +1,4 @@
-args build-release/tools/lookup/graphstore_read_threads build-release/d9meas2/read-threads 100000 500000 30000 20261225
+args build-release/tools/lookup/graphstore_read_threads build-release/d9meas4/read-threads 100000 500000 30000 20261225
 Darwin 23.2.0 arm64
 Mac14,7
 Apple M2
@@ -12,12 +12,12 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000 data_pages=5967 index_pages=4429 index_rebuilt=0
-load load_us=1125537 open_us=391065
-read threads=1 lookups=30000 wall_ns=692902833 lookups_per_sec=43296 min_ns=625 median_ns=23542 p99_ns=73291 max_ns=1646042 data_reads=9421 index_reads=36072 hash=16329421450693444078
-read threads=2 lookups=30000 wall_ns=358286625 lookups_per_sec=83731 min_ns=708 median_ns=24083 p99_ns=72625 max_ns=336333 data_reads=9433 index_reads=36010 hash=16329421450693444078
-read threads=4 lookups=30000 wall_ns=239544458 lookups_per_sec=125237 min_ns=750 median_ns=26292 p99_ns=116208 max_ns=457250 data_reads=9427 index_reads=36174 hash=16329421450693444078
-read threads=8 lookups=30000 wall_ns=222746500 lookups_per_sec=134682 min_ns=916 median_ns=48125 p99_ns=225375 max_ns=675041 data_reads=9400 index_reads=36294 hash=16329421450693444078
-scale threads=2 permille=1933
-scale threads=4 permille=2892
-scale threads=8 permille=3110
+load load_us=838802 open_us=274143
+read threads=1 lookups=30000 wall_ns=503807334 lookups_per_sec=59546 min_ns=542 median_ns=21083 p99_ns=29292 max_ns=72417 data_reads=9421 index_reads=36072 hash=16329421450693444078
+read threads=2 lookups=30000 wall_ns=271287667 lookups_per_sec=110583 min_ns=708 median_ns=22417 p99_ns=28875 max_ns=733750 data_reads=9425 index_reads=36051 hash=16329421450693444078
+read threads=4 lookups=30000 wall_ns=166296709 lookups_per_sec=180400 min_ns=708 median_ns=23708 p99_ns=66583 max_ns=163250 data_reads=9399 index_reads=36179 hash=16329421450693444078
+read threads=8 lookups=30000 wall_ns=219547666 lookups_per_sec=136644 min_ns=875 median_ns=46458 p99_ns=201458 max_ns=502208 data_reads=9407 index_reads=36331 hash=16329421450693444078
+scale threads=2 permille=1857
+scale threads=4 permille=3029
+scale threads=8 permille=2294
 agree equal=1

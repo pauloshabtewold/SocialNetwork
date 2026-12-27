@@ -1,4 +1,4 @@
-args build-release/tools/lookup/graphstore_lookup build-release/d9meas2/lookup-time 100000 500000 1000 20261225
+args build-release/tools/lookup/graphstore_lookup build-release/d9meas4/lookup-time 100000 500000 1000 20261225
 Darwin 23.2.0 arm64
 Mac14,7
 Apple M2
@@ -9,13 +9,13 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000 data_pages=5967 index_pages=4429 index_rebuilt=0
-load load_us=843882 open_us=292672
-lookup kind=findUser path=index n=1000 min_ns=833 median_ns=22292 p99_ns=26916 max_ns=69083 total_ns=20529165 data_reads=938 index_reads=859 hash=15615887247614948031
-lookup kind=findUser path=scan n=1000 min_ns=7584 median_ns=5938375 p99_ns=12355375 max_ns=13738500 total_ns=6044949920 data_reads=507758 index_reads=0 hash=15615887247614948031
-lookup kind=friendsOf path=index n=1000 min_ns=1166 median_ns=120917 p99_ns=1597959 max_ns=1805541 total_ns=342405751 data_reads=0 index_reads=1208 hash=8447694961630565838
-lookup kind=friendsOf path=scan n=1000 min_ns=59174625 median_ns=65310916 p99_ns=84936375 max_ns=169399667 total_ns=66579823686 data_reads=4927000 index_reads=0 hash=8447694961630565838
-lookup kind=isFriend path=index n=1000 min_ns=959 median_ns=116125 p99_ns=1595792 max_ns=2076084 total_ns=358859522 data_reads=0 index_reads=1164 hash=7055057276295054757
-lookup kind=isFriend path=scan n=1000 min_ns=67708 median_ns=63237834 p99_ns=79343125 max_ns=194032625 total_ns=49233811907 data_reads=3616399 index_reads=0 hash=7055057276295054757
+load load_us=919300 open_us=320975
+lookup kind=findUser path=index n=1000 min_ns=875 median_ns=23500 p99_ns=29209 max_ns=72291 total_ns=21683334 data_reads=938 index_reads=859 hash=15615887247614948031
+lookup kind=findUser path=scan n=1000 min_ns=8250 median_ns=6120209 p99_ns=12713292 max_ns=14458416 total_ns=6193115259 data_reads=507758 index_reads=0 hash=15615887247614948031
+lookup kind=friendsOf path=index n=1000 min_ns=1125 median_ns=119458 p99_ns=1578291 max_ns=2939375 total_ns=346264388 data_reads=0 index_reads=1208 hash=8447694961630565838
+lookup kind=friendsOf path=scan n=1000 min_ns=61202709 median_ns=64512417 p99_ns=72785792 max_ns=166675500 total_ns=65031665021 data_reads=4927000 index_reads=0 hash=8447694961630565838
+lookup kind=isFriend path=index n=1000 min_ns=917 median_ns=135750 p99_ns=1523667 max_ns=2494875 total_ns=355327753 data_reads=0 index_reads=1164 hash=7055057276295054757
+lookup kind=isFriend path=scan n=1000 min_ns=85875 median_ns=62658250 p99_ns=80366167 max_ns=110064916 total_ns=50633412986 data_reads=3616399 index_reads=0 hash=7055057276295054757
 agree kind=findUser equal=1
 agree kind=friendsOf equal=1
 agree kind=isFriend equal=1

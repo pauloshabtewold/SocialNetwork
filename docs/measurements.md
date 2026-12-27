@@ -569,7 +569,7 @@ Each value is the text after `<key>=` on the named line of the named raw file un
 ## Rerun after the missing store path change
 
 The same suite, rerun with the arguments of the milestone 6 run but its own work and output
-directories, on commit `5f0a1c6` (branch `graphstore/d9-missing-store`), where only `load` creates a
+directories, on commit `99b0728` (branch `graphstore/d9-missing-store`), where only `load` creates a
 store, `shell` and every other command refuse a missing store path, and `load` on a new path reads
 its users file before it opens the store. The milestone 6 sections
 above and their raw files are unchanged; this rerun shows the suite still runs to completion on the
@@ -578,10 +578,10 @@ changed `graphstore` program.
 Command, from the repository root:
 
 ```sh
-sh tools/bench/bench_suite.sh build-release build-release/d9meas2 build-release/d9out2 --users 100000 --friendships 500000 --lookups 1000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
+sh tools/bench/bench_suite.sh build-release build-release/d9meas4 build-release/d9out4 --users 100000 --friendships 500000 --lookups 1000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
 ```
 
-Raw output, copied unedited from `build-release/d9out2` into `docs/measurements/d9-rerun/`:
+Raw output, copied unedited from `build-release/d9out4` into `docs/measurements/d9-rerun/`:
 `m6-suite.txt`, `m6-load.txt`, `m6-lookup-time.txt`, `m6-read-threads.txt`, `m6-recovery-time.txt`,
 `m6-recovery-large.txt`, `m6-graph-large.txt` and `m6-graph-small.txt`. The file names are the ones
 `bench_suite.sh` writes.
