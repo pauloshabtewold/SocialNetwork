@@ -1,4 +1,4 @@
-args build-release/tools/bench/graphstore_graph_bench build-release/d9meas/graph-large 100000 500000 100 0 20261225
+args build-release/tools/bench/graphstore_graph_bench build-release/d9meas2/graph-large 100000 500000 100 0 20261225
 Darwin 23.2.0 arm64
 Mac14,7
 Apple M2
@@ -12,6 +12,6 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=100000 friendships=500000 friend_records=1000000
-open open_us=473252
-query kind=path n=100 min_ns=46500 median_ns=11119250 p99_ns=23631250 max_ns=26703542 total_ns=1133367136 hash=5946226958251938055
-query kind=groups n=100 min_ns=17153458 median_ns=21763250 p99_ns=28261292 max_ns=28442083 total_ns=2223395709 hash=95803391980304717
+open open_us=514869
+query kind=path n=100 min_ns=47125 median_ns=12628542 p99_ns=25057000 max_ns=26577084 total_ns=1291434964 hash=5946226958251938055
+query kind=groups n=100 min_ns=23494709 median_ns=25610292 p99_ns=31610167 max_ns=38492750 total_ns=2601153208 hash=95803391980304717

@@ -1,4 +1,4 @@
-args build-release/tools/bench/graphstore_graph_bench build-release/d9meas/graph-small 2000 10000 100 10 20261225
+args build-release/tools/bench/graphstore_graph_bench build-release/d9meas2/graph-small 2000 10000 100 10 20261225
 Darwin 23.2.0 arm64
 Mac14,7
 Apple M2
@@ -12,8 +12,8 @@ info build_type=Release
 info sanitizers=none
 info ndebug=yes
 loaded users=2000 friendships=10000 friend_records=20000
-open open_us=6606
-query kind=path n=100 min_ns=2584 median_ns=104834 p99_ns=195833 max_ns=209167 total_ns=10109797 hash=9951546726462574102
-query kind=groups n=100 min_ns=140959 median_ns=155292 p99_ns=186083 max_ns=245541 total_ns=15887834 hash=2505483734364653893
-query kind=suggest n=10 min_ns=151614958 median_ns=153984625 p99_ns=157878250 max_ns=157878250 total_ns=1539986166 hash=8100457598859795030
-query kind=distance n=10 min_ns=182792 median_ns=1450000 p99_ns=3582208 max_ns=3582208 total_ns=17207874 hash=1248422372378036213
+open open_us=7101
+query kind=path n=100 min_ns=2333 median_ns=99833 p99_ns=171417 max_ns=176958 total_ns=9748415 hash=9951546726462574102
+query kind=groups n=100 min_ns=142166 median_ns=154667 p99_ns=385667 max_ns=450834 total_ns=16724706 hash=2505483734364653893
+query kind=suggest n=10 min_ns=162607792 median_ns=169368334 p99_ns=238318708 max_ns=238318708 total_ns=1820437169 hash=8100457598859795030
+query kind=distance n=10 min_ns=204000 median_ns=1549709 p99_ns=4123125 max_ns=4123125 total_ns=19135793 hash=1248422372378036213
