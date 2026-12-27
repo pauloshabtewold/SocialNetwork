@@ -71,14 +71,6 @@ int threadsUsage() {
 }
 
 // post: the value of a string of decimal digits that fits u64, else nothing
-std::optional<std::uint64_t> parseCount(const std::string& text) {
-    if (text.empty() || text.size() > 19 ||
-        !std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-        return std::nullopt;
-    }
-    return std::stoull(text);
-}
-
 bool setFlag(ThreadArgs& args, const std::string& flag, std::uint64_t value) {
     if (flag == "--seed") {
         args.seed = value;
@@ -149,7 +141,12 @@ std::string checkWriters(const std::string& dir, std::uint64_t writers, bool may
     }
     std::string recorded = "unknown";
     if (std::filesystem::exists(writersPath(dir))) {
-        std::string text = readFile(writersPath(dir));
+        std::string problem;
+        std::optional<std::string> read = readFile(writersPath(dir), problem);
+        if (!read) {
+            return "error: " + problem;
+        }
+        std::string text = std::move(*read);
         if (!text.empty() && text.back() == '\n') {
             text.pop_back();
         }
@@ -440,8 +437,12 @@ std::optional<std::vector<std::uint64_t>> firstSeqs(const ThreadArgs& args) {
     for (std::uint64_t t = 0; t < args.writers; ++t) {
         std::string problem;
         const std::string name = "ops-" + std::to_string(t) + ".log";
-        const std::optional<std::uint64_t> first =
-            nextSeq(readFile(threadLogPath(args.dir, t)), problem, name);
+        const std::optional<std::string> text = readFile(threadLogPath(args.dir, t), problem);
+        if (!text) {
+            fail(kExitStoreError, problem);
+            return std::nullopt;
+        }
+        const std::optional<std::uint64_t> first = nextSeq(*text, problem, name);
         if (!first) {
             fail(kExitUnresolved, problem);
             return std::nullopt;
@@ -533,8 +534,14 @@ std::optional<std::vector<Replay>> replayAll(const ThreadArgs& args) {
     std::vector<Replay> replays;
     for (std::uint64_t t = 0; t < args.writers; ++t) {
         const std::string path = threadLogPath(args.dir, t);
-        const std::string text = std::filesystem::exists(path) ? cutTornLine(path) : std::string();
-        Replay replay = replayLog(completeLines(text));
+        std::string problem;
+        const std::optional<std::string> text =
+            std::filesystem::exists(path) ? cutTornLine(path, problem) : std::string();
+        if (!text) {
+            fail(kExitStoreError, problem);
+            return std::nullopt;
+        }
+        Replay replay = replayLog(completeLines(*text));
         if (!replay.error.empty()) {
             std::cout << replay.error << " in ops-" << t << ".log\n";
             return std::nullopt;
