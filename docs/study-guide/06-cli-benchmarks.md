@@ -14,7 +14,9 @@ results are in [docs/measurements.md](../measurements.md).
 
 `tools/cli/main.cpp` parses argv and nothing else. The mode comes first: `info`, `generate`,
 `shell`, or a command name, and then the store path. An unknown command is refused before the
-store is opened, so a typo never creates a store. For a store command, `main` times
+store is opened, so a typo never creates a store. Only `load` opens a path where no data file, log
+or index exists, and it reads its users file before it opens the store, so a refused load creates
+no file there; every other command and the shell refuse such a path. For a store command, `main` times
 `DurableNetwork::open`, builds a `Session` (the store path, the open `DurableNetwork` and that open
 time), runs the command or the shell, and calls `close` on every path.
 

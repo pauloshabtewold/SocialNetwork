@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "db/durable_network.h"
+#include "graph/network.h"
 
 namespace graphstore::cli {
 
@@ -30,6 +31,28 @@ struct Session {
     DurableNetwork& net;
     std::uint64_t openUs = 0;
 };
+
+// A load's arguments and its users file, read before the store is opened.
+// load on a path with no store reads the file first, so a load refused for
+// its arguments or its file creates no store file there.
+struct LoadInput {
+    std::string file;
+    bool replace = false;
+    Network network;
+    std::uint64_t readUs = 0;
+};
+
+// pre: words[0] is load; the store is not among the words
+// post: the arguments parsed and the users file read into input; kExitOk,
+//       else kExitUsage after the usage line or kExitInput after every
+//       diagnostic of the file on err
+int readLoadInput(const std::vector<std::string>& words, LoadInput& input, std::ostream& err);
+
+// post: the users of input stored in the session's store and the load line
+//       on out, as the load command does after reading its file; kExitUsage
+//       for a store that holds users without replace, kExitStore when the
+//       store fails
+int storeLoad(Session& session, LoadInput& input, std::ostream& out, std::ostream& err);
 
 // post: the words of line, split on runs of spaces, tabs and carriage returns
 std::vector<std::string> splitWords(const std::string& line);

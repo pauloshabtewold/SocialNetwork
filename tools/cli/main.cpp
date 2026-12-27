@@ -23,6 +23,8 @@
 #include <system_error>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include "bench_data.h"
@@ -34,6 +36,8 @@ namespace {
 
 using graphstore::DurableNetwork;
 using graphstore::cli::kExitInput;
+using graphstore::cli::kExitOk;
+using graphstore::cli::LoadInput;
 using graphstore::cli::kExitStore;
 using graphstore::cli::kExitUsage;
 using graphstore::cli::Session;
@@ -84,25 +88,48 @@ bool pathPresent(const std::string& path) {
     return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
 }
 
-// The data file, its log and its index each mark a store: a data file lost
-// beside a log with records is a damaged store, which DurableNetwork::open
-// reports. A lone lock file is not a store.
+// post: whether a regular file, not a symlink, is at path
+bool regularFile(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::regular;
+}
+
+// The data file, its log and its index each mark a store, so a lone lock
+// file is not one. DurableNetwork::open reports a missing data file only when
+// the log holds records and otherwise writes a new empty one, so runOnExisting
+// refuses a store whose data file is gone before it opens anything.
 bool storeExists(const std::string& store) {
     return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
 }
 
-// post: the files a store at store may write: the data file, log, index and
-//       lock file and the temporary files an atomic save renames into place
-std::vector<std::string> storeFiles(const std::string& store) {
-    return {store,          store + ".wal",     store + ".idx",    store + ".lock",
-            store + ".tmp", store + ".wal.tmp", store + ".idx.tmp"};
+// DurableNetwork::open creates <store>.lock before it checks anything else,
+// so a load refused at open leaves one. It is removed only while this
+// process holds its flock, so no other process is using it, and only when no
+// data file, log or index is a regular file beside it, so it guards no store.
+void removeUnusedLock(const std::string& store) {
+    const std::string lockPath = store + ".lock";
+    const int fd = ::open(lockPath.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && !regularFile(store) &&
+        !regularFile(store + ".wal") && !regularFile(store + ".idx")) {
+        std::error_code ec;
+        std::filesystem::remove(lockPath, ec);
+        if (ec) {
+            std::cerr << lockPath << ": cannot remove: " << ec.message() << "\n";
+        }
+    }
+    ::close(fd);
 }
 
 // One process opens exactly one DurableNetwork and closes it on every path,
 // an exception from a command included, so the flock on <store>.lock is
 // released before the process exits. Opening a path where no store exists
-// creates an empty store there, so only load reaches it on such a path.
-int runOnStore(const std::string& store, const std::vector<std::string>& words, bool shell) {
+// creates an empty store there, so only load reaches it on such a path. With
+// input, the store gets the users load read before the open.
+int runOnStore(const std::string& store, const std::vector<std::string>& words, bool shell,
+               LoadInput* input) {
     const auto started = std::chrono::steady_clock::now();
     auto opened = DurableNetwork::open(store);
     const std::uint64_t openUs = graphstore::benchdata::microsSince(started);
@@ -114,9 +141,14 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     Session session{store, net, openUs};
     int code = kExitStore;
     try {
-        code = shell ? graphstore::cli::runShell(session, std::cin, std::cout, std::cerr,
-                                                 isatty(STDIN_FILENO) == 1)
-                     : graphstore::cli::runCommand(session, words, std::cout, std::cerr);
+        if (input != nullptr) {
+            code = graphstore::cli::storeLoad(session, *input, std::cout, std::cerr);
+        } else if (shell) {
+            code = graphstore::cli::runShell(session, std::cin, std::cout, std::cerr,
+                                             isatty(STDIN_FILENO) == 1);
+        } else {
+            code = graphstore::cli::runCommand(session, words, std::cout, std::cerr);
+        }
     } catch (const std::exception& e) {
         std::cerr << store << ": " << e.what() << "\n";
         code = kExitStore;
@@ -130,28 +162,30 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     return code;
 }
 
-// A load on a path with no store creates the store, so a load that fails
-// there removes every store file that was not present before it ran, and a
-// mistyped path is left as it was.
+// A load on a path with no store reads its users file before it opens the
+// store, so a load refused for its arguments or its file creates nothing
+// there and no file of another process's store is ever removed. A refused
+// load also removes a lock file it created that guards no store.
 int runLoad(const std::string& store, const std::vector<std::string>& words) {
+    const bool lockWasAbsent = !pathPresent(store + ".lock");
+    int code = kExitOk;
     if (storeExists(store)) {
-        return runOnStore(store, words, false);
-    }
-    std::vector<std::string> absent;
-    for (const std::string& file : storeFiles(store)) {
-        if (!pathPresent(file)) {
-            absent.push_back(file);
+        code = runOnStore(store, words, false, nullptr);
+    } else {
+        LoadInput input;
+        try {
+            code = graphstore::cli::readLoadInput(words, input, std::cerr);
+        } catch (const std::exception& e) {
+            std::cerr << store << ": " << e.what() << "\n";
+            code = kExitInput;
         }
-    }
-    const int code = runOnStore(store, words, false);
-    if (code != graphstore::cli::kExitOk) {
-        for (const std::string& file : absent) {
-            std::error_code ec;
-            std::filesystem::remove(file, ec);
-            if (ec) {
-                std::cerr << file << ": cannot remove: " << ec.message() << "\n";
-            }
+        if (code != kExitOk) {
+            return code;
         }
+        code = runOnStore(store, words, false, &input);
+    }
+    if (code != kExitOk && lockWasAbsent) {
+        removeUnusedLock(store);
     }
     return code;
 }
@@ -164,7 +198,12 @@ int runOnExisting(const std::string& store, const std::vector<std::string>& word
         std::cerr << store << ": no store at this path; only load creates a store\n";
         return kExitStore;
     }
-    return runOnStore(store, words, shell);
+    if (!pathPresent(store)) {
+        std::cerr << store << ": the data file is missing but " << store << ".wal or " << store
+                  << ".idx remains\n";
+        return kExitStore;
+    }
+    return runOnStore(store, words, shell, nullptr);
 }
 
 }  // namespace
