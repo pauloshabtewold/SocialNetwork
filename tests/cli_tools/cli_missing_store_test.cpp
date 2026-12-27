@@ -268,7 +268,7 @@ TEST(MissingStore, D9_refusedLoadOnMissingPathRemovesItsFiles) {
 void storeWithOnly(const ScratchDir& dir, const std::string& store,
                    const std::set<std::string>& keep) {
     ASSERT_EQ(runGraphstore(dir, {"load", store, dataFile("small_users.txt")}).code, 0);
-    for (const std::string& suffix : {"", ".wal", ".idx", ".lock"}) {
+    for (const std::string suffix : {"", ".wal", ".idx", ".lock"}) {
         if (keep.count(suffix) == 0) {
             fs::remove(store + suffix);
         }
@@ -276,7 +276,7 @@ void storeWithOnly(const ScratchDir& dir, const std::string& store,
 }
 
 TEST(MissingStore, D9_lostDataFileBesideLogOrIndexIsRefusedAndCreatesNothing) {
-    for (const std::string& kept : {".wal", ".idx"}) {
+    for (const std::string kept : {".wal", ".idx"}) {
         ScratchDir dir;
         const std::string store = (dir.storeDir() / "lost.gsdb").string();
         storeWithOnly(dir, store, {kept});
