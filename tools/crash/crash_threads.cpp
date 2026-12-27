@@ -70,7 +70,6 @@ int threadsUsage() {
                 "(W 1 to 8, R 0 to 8)");
 }
 
-// post: the value of a string of decimal digits that fits u64, else nothing
 bool setFlag(ThreadArgs& args, const std::string& flag, std::uint64_t value) {
     if (flag == "--seed") {
         args.seed = value;
@@ -431,20 +430,21 @@ void readerLoop(Shared& shared, std::uint64_t reader, std::uint64_t seed) {
 }
 
 // post: the first sequence number of each writer's log, or nothing after
-//       printing why a log cannot be built on
-std::optional<std::vector<std::uint64_t>> firstSeqs(const ThreadArgs& args) {
+//       printing why a log cannot be built on, with exitCode set to the code
+//       the process exits with
+std::optional<std::vector<std::uint64_t>> firstSeqs(const ThreadArgs& args, int& exitCode) {
     std::vector<std::uint64_t> seqs;
     for (std::uint64_t t = 0; t < args.writers; ++t) {
         std::string problem;
         const std::string name = "ops-" + std::to_string(t) + ".log";
         const std::optional<std::string> text = readFile(threadLogPath(args.dir, t), problem);
         if (!text) {
-            fail(kExitStoreError, problem);
+            exitCode = fail(kExitStoreError, problem);
             return std::nullopt;
         }
         const std::optional<std::uint64_t> first = nextSeq(*text, problem, name);
         if (!first) {
-            fail(kExitUnresolved, problem);
+            exitCode = fail(kExitUnresolved, problem);
             return std::nullopt;
         }
         seqs.push_back(*first);
@@ -529,8 +529,9 @@ Model mergeModels(const std::vector<Replay>& replays) {
 }
 
 // post: every log replayed after its torn line was cut, or nothing after
-//       printing the first replay error
-std::optional<std::vector<Replay>> replayAll(const ThreadArgs& args) {
+//       printing the first read, cut or replay error, with exitCode set to
+//       the code the process exits with
+std::optional<std::vector<Replay>> replayAll(const ThreadArgs& args, int& exitCode) {
     std::vector<Replay> replays;
     for (std::uint64_t t = 0; t < args.writers; ++t) {
         const std::string path = threadLogPath(args.dir, t);
@@ -538,12 +539,13 @@ std::optional<std::vector<Replay>> replayAll(const ThreadArgs& args) {
         const std::optional<std::string> text =
             std::filesystem::exists(path) ? cutTornLine(path, problem) : std::string();
         if (!text) {
-            fail(kExitStoreError, problem);
+            exitCode = fail(kExitStoreError, problem);
             return std::nullopt;
         }
         Replay replay = replayLog(completeLines(*text));
         if (!replay.error.empty()) {
             std::cout << replay.error << " in ops-" << t << ".log\n";
+            exitCode = kExitMismatch;
             return std::nullopt;
         }
         replays.push_back(std::move(replay));
@@ -604,9 +606,10 @@ int printVerified(const ThreadArgs& args, const std::vector<Replay>& replays, co
 }
 
 int verifyThreads(const ThreadArgs& args) {
-    const std::optional<std::vector<Replay>> replays = replayAll(args);
+    int exitCode = kExitMismatch;
+    const std::optional<std::vector<Replay>> replays = replayAll(args, exitCode);
     if (!replays) {
-        return kExitMismatch;
+        return exitCode;
     }
     const auto started = std::chrono::steady_clock::now();
     auto opened = DurableNetwork::open(storePath(args.dir));
@@ -657,9 +660,10 @@ int writeThreadsMain(int argc, char** argv) {
         std::cerr << refused << "\n";
         return kExitUsage;
     }
-    const std::optional<std::vector<std::uint64_t>> seqs = firstSeqs(*args);
+    int exitCode = kExitUnresolved;
+    const std::optional<std::vector<std::uint64_t>> seqs = firstSeqs(*args, exitCode);
     if (!seqs) {
-        return kExitUnresolved;
+        return exitCode;
     }
     DurableOptions options;
     options.checkpointRecords = args->checkpointRecords;
