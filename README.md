@@ -317,8 +317,10 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
   time grows with users times friendships; the measurements time them on a smaller store
 - `load` overwrites the whole store; there is no merge of a users file into a store
-- `graphstore` creates a new empty store when the store path does not exist, so a mistyped store
-  path gives an empty store, not an error
+- only `load` creates a store. Every other command on a store path that does not exist fails with
+  `<store>: no store at this path; only load creates a store` and creates no file, and a `load`
+  refused on such a path removes every file it created. `graphstore shell` on a missing path still
+  opens a new empty store
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of

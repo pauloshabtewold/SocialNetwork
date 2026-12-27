@@ -15,10 +15,12 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <unistd.h>
@@ -75,10 +77,31 @@ int generate(int argc, char** argv) {
     }
 }
 
+// post: whether anything is at path; a path whose status cannot be read
+//       counts as present, so DurableNetwork::open reports why
+bool pathPresent(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
+}
+
+// The data file, its log and its index each mark a store: a data file lost
+// beside a log with records is a damaged store, which DurableNetwork::open
+// reports. A lone lock file is not a store.
+bool storeExists(const std::string& store) {
+    return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
+}
+
+// post: the files a store at store may write: the data file, log, index and
+//       lock file and the temporary files an atomic save renames into place
+std::vector<std::string> storeFiles(const std::string& store) {
+    return {store,          store + ".wal",     store + ".idx",    store + ".lock",
+            store + ".tmp", store + ".wal.tmp", store + ".idx.tmp"};
+}
+
 // One process opens exactly one DurableNetwork and closes it on every path,
 // an exception from a command included, so the flock on <store>.lock is
 // released before the process exits. Opening a path where no store exists
-// creates an empty store there.
+// creates an empty store there, so only load reaches it on such a path.
 int runOnStore(const std::string& store, const std::vector<std::string>& words, bool shell) {
     const auto started = std::chrono::steady_clock::now();
     auto opened = DurableNetwork::open(store);
@@ -107,6 +130,32 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     return code;
 }
 
+// A load on a path with no store creates the store, so a load that fails
+// there removes every store file that was not present before it ran, and a
+// mistyped path is left as it was.
+int runLoad(const std::string& store, const std::vector<std::string>& words) {
+    if (storeExists(store)) {
+        return runOnStore(store, words, false);
+    }
+    std::vector<std::string> absent;
+    for (const std::string& file : storeFiles(store)) {
+        if (!pathPresent(file)) {
+            absent.push_back(file);
+        }
+    }
+    const int code = runOnStore(store, words, false);
+    if (code != graphstore::cli::kExitOk) {
+        for (const std::string& file : absent) {
+            std::error_code ec;
+            std::filesystem::remove(file, ec);
+            if (ec) {
+                std::cerr << file << ": cannot remove: " << ec.message() << "\n";
+            }
+        }
+    }
+    return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -123,15 +172,23 @@ int main(int argc, char** argv) {
     if (mode == "shell" && argc == 3) {
         return runOnStore(argv[2], {}, true);
     }
-    // Only an unknown command is refused before the store is opened, so a
-    // typo never creates a store; a known command on a missing store path
-    // opens, and so creates, an empty store.
+    // An unknown command is refused before the store is opened, and only
+    // load opens a path where no store exists, so a mistyped command or store
+    // path never creates a store.
     if (argc >= 3 && mode != "shell" && graphstore::cli::isCommand(mode)) {
+        const std::string store = argv[2];
         std::vector<std::string> words{mode};
         for (int i = 3; i < argc; ++i) {
             words.emplace_back(argv[i]);
         }
-        return runOnStore(argv[2], words, false);
+        if (mode == "load") {
+            return runLoad(store, words);
+        }
+        if (!storeExists(store)) {
+            std::cerr << store << ": no store at this path; only load creates a store\n";
+            return kExitStore;
+        }
+        return runOnStore(store, words, false);
     }
     return usage();
 }
