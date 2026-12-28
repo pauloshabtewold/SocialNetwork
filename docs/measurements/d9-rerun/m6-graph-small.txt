@@ -1,0 +1,19 @@
+args build-release/tools/bench/graphstore_graph_bench build-release/d9meas4/graph-small 2000 10000 100 10 20261225
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+loaded users=2000 friendships=10000 friend_records=20000
+open open_us=10308
+query kind=path n=100 min_ns=3000 median_ns=125125 p99_ns=215166 max_ns=225916 total_ns=12422210 hash=9951546726462574102
+query kind=groups n=100 min_ns=161333 median_ns=171291 p99_ns=203625 max_ns=207833 total_ns=17379246 hash=2505483734364653893
+query kind=suggest n=10 min_ns=143254209 median_ns=144780375 p99_ns=149851958 max_ns=149851958 total_ns=1464716709 hash=8100457598859795030
+query kind=distance n=10 min_ns=189375 median_ns=1390833 p99_ns=3608917 max_ns=3608917 total_ns=17226584 hash=1248422372378036213

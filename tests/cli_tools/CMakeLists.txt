@@ -15,6 +15,18 @@ target_compile_definitions(graphstore_cli_tests PRIVATE
 graphstore_target_warnings(graphstore_cli_tests)
 gtest_discover_tests(graphstore_cli_tests)
 
+# The built graphstore program on store paths that do not exist: only load
+# creates a store, and a refused load removes the files it created.
+add_executable(graphstore_cli_missing_store_tests cli_missing_store_test.cpp)
+target_link_libraries(graphstore_cli_missing_store_tests PRIVATE graphstore_cli_core GTest::gtest_main)
+add_dependencies(graphstore_cli_missing_store_tests graphstore)
+target_compile_definitions(graphstore_cli_missing_store_tests PRIVATE
+  GRAPHSTORE_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
+  GRAPHSTORE_CLI_PROGRAM="$<TARGET_FILE:graphstore>"
+)
+graphstore_target_warnings(graphstore_cli_missing_store_tests)
+gtest_discover_tests(graphstore_cli_missing_store_tests)
+
 # Real-program smokes for the graphstore tool. Each test runs
 # sh -c '<script>' sh G D R [extra] with G the graphstore binary, D the test's
 # own work dir under this build dir (removed and recreated first) and R the
@@ -179,6 +191,8 @@ echo "M-001-S3-nqlr PASS"
 # PD-019) and prints FAIL with the shell output on timeout.
 graphstore_cli_tools_test(M_001_S4_sxcl_shellKill9 M-001-S4-nqlr [=[
 trap '' PIPE
+printf '0\n' > "$D/empty_users.txt"
+gs load "$S" "$D/empty_users.txt"; want_rc 0 "load empty users file"
 mkfifo "$D/in" || { echo "FAIL mkfifo"; exit 1; }
 "$G" shell "$S" < "$D/in" > "$D/out" 2> "$D/err" &
 pid=$!
