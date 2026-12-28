@@ -161,49 +161,66 @@ std::uint64_t pagesOf(const std::string& path) {
     return ec ? 0 : static_cast<std::uint64_t>(bytes / storage::kPageSize);
 }
 
+// post: the load arguments parsed into input; false for any other words,
+//       which the caller reports as usage
+bool parseLoadArgs(const std::vector<std::string>& args, LoadInput& input) {
+    if (args.empty()) {
+        return false;
+    }
+    const std::optional<bool> replace = optionalFlag(args, 1, "--replace");
+    if (!replace) {
+        return false;
+    }
+    input.file = args[0];
+    input.replace = *replace;
+    return true;
+}
+
 // DurableNetwork::replaceWith drops every user of the store, so a mistyped
 // store path would lose data silently: a store that holds users is replaced
-// only with --replace. readUsers keeps the users read before it stops and
-// drops unknown friend ids, so a file it reports problems for is refused
-// whole rather than stored partly.
-int cmdLoad(const Call& call) {
-    if (call.args.empty()) {
-        return call.usage();
+// only with --replace.
+// post: whether the store may be replaced; false after the refusal on err
+bool mayReplace(const Session& session, bool replace, std::ostream& err) {
+    const std::size_t held = session.net.numUsers();
+    if (held > 0 && !replace) {
+        err << session.storePath << " holds " << held
+            << " users; load replaces them only with --replace\n";
+        return false;
     }
-    const std::optional<bool> replace = optionalFlag(call.args, 1, "--replace");
-    if (!replace) {
-        return call.usage();
-    }
-    DurableNetwork& net = call.session.net;
-    const std::size_t held = net.numUsers();
-    if (held > 0 && !*replace) {
-        call.err << call.session.storePath << " holds " << held
-                 << " users; load replaces them only with --replace\n";
-        return kExitUsage;
-    }
-    const std::string& file = call.args[0];
-    Network fresh;
+    return true;
+}
+
+// readUsers keeps the users read before it stops and drops unknown friend
+// ids, so a file it reports problems for is refused whole rather than stored
+// partly.
+// post: input.file read into input.network; kExitInput after its diagnostics
+int readLoadFile(LoadInput& input, std::ostream& err) {
     std::ostringstream diag;
     const auto readStarted = std::chrono::steady_clock::now();
-    const int read = fresh.readUsers(file.c_str(), diag);
-    const std::uint64_t readUs = benchdata::microsSince(readStarted);
+    const int read = input.network.readUsers(input.file.c_str(), diag);
+    input.readUs = benchdata::microsSince(readStarted);
     if (read != 0) {
-        copyLines(call.err, "", diag.str());
+        copyLines(err, "", diag.str());
         return kExitInput;
     }
-    const std::size_t users = fresh.numUsers();
-    const std::uint64_t pairs = friendshipPairs(fresh);
-    const std::uint64_t records = friendRecords(fresh);
-    const auto storeStarted = std::chrono::steady_clock::now();
-    const Status replaced = net.replaceWith(std::move(fresh));
-    const std::uint64_t storeUs = benchdata::microsSince(storeStarted);
-    if (!replaced.ok()) {
-        return call.storeError(replaced);
-    }
-    call.out << "load file=" << file << " users=" << users << " friendships=" << pairs
-             << " friend_records=" << records << " read_us=" << readUs
-             << " store_us=" << storeUs << "\n";
     return kExitOk;
+}
+
+// The store check comes before the read, so a load onto a store that holds
+// users fails at once without reading the file.
+int cmdLoad(const Call& call) {
+    LoadInput input;
+    if (!parseLoadArgs(call.args, input)) {
+        return call.usage();
+    }
+    if (!mayReplace(call.session, input.replace, call.err)) {
+        return kExitUsage;
+    }
+    const int read = readLoadFile(input, call.err);
+    if (read != kExitOk) {
+        return read;
+    }
+    return storeLoad(call.session, input, call.out, call.err);
 }
 
 // post: whether c is an ASCII control character
@@ -526,6 +543,36 @@ std::vector<std::string> splitWords(const std::string& line) {
 
 bool isCommand(const std::string& name) {
     return findCommand(name) != nullptr;
+}
+
+int readLoadInput(const std::vector<std::string>& words, LoadInput& input, std::ostream& err) {
+    const std::vector<std::string> args(words.begin() + 1, words.end());
+    if (!parseLoadArgs(args, input)) {
+        const Command& load = *findCommand("load");
+        err << "usage: " << load.name << " " << load.args << "\n";
+        return kExitUsage;
+    }
+    return readLoadFile(input, err);
+}
+
+int storeLoad(Session& session, LoadInput& input, std::ostream& out, std::ostream& err) {
+    if (!mayReplace(session, input.replace, err)) {
+        return kExitUsage;
+    }
+    const std::size_t users = input.network.numUsers();
+    const std::uint64_t pairs = friendshipPairs(input.network);
+    const std::uint64_t records = friendRecords(input.network);
+    const auto storeStarted = std::chrono::steady_clock::now();
+    const Status replaced = session.net.replaceWith(std::move(input.network));
+    const std::uint64_t storeUs = benchdata::microsSince(storeStarted);
+    if (!replaced.ok()) {
+        err << replaced.message() << "\n";
+        return kExitStore;
+    }
+    out << "load file=" << input.file << " users=" << users << " friendships=" << pairs
+        << " friend_records=" << records << " read_us=" << input.readUs
+        << " store_us=" << storeUs << "\n";
+    return kExitOk;
 }
 
 int runCommand(Session& session, const std::vector<std::string>& words, std::ostream& out,

@@ -317,8 +317,17 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
   time grows with users times friendships; the measurements time them on a smaller store
 - `load` overwrites the whole store; there is no merge of a users file into a store
-- `graphstore` creates a new empty store when the store path does not exist, so a mistyped store
-  path gives an empty store, not an error
+- only `load` creates a store. Every other command on a store path that does not exist fails with
+  `<store>: no store at this path; only load creates a store` and creates no file, and a `load`
+  refused on such a path for its arguments or its users file creates no file there either, since
+  it reads the file before it opens the store. `graphstore shell` on a missing path fails the same
+  way, and every command, `load` included, refuses a store whose data file is gone while its log
+  or index remains
+- a store error during `load` on a new path after the store files were created (a failed write)
+  leaves that empty store
+- the store existence check runs before `DurableNetwork::open`, which still creates a missing
+  store, so a store removed between the two is recreated empty; closing that window needs a
+  no-create open in the engine
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of
