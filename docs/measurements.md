@@ -1099,9 +1099,9 @@ sh tools/server/net_kill9_loop.sh build-release build-release/m8meas-k9 --rounds
 
 `m8-suite.txt` and `m8-server-load.txt` are copied unedited from `build-release/m8out`, and
 `m8-kill9-net.txt` from `build-release`. Each run is a single run on one shared Mac, over the
-loopback interface only. Free memory, swap and free disk space were checked before the runs, with
-no other build running, but those values are not quoted here, because every number in this file
-must trace to a raw file. Other programs may have run.
+loopback interface only. Free memory and free disk space were checked before the runs, with no
+other build running, but those values are not quoted here, because every number in this file must
+trace to a raw file. Other programs may have run.
 
 ## Server load, milestone 8
 
