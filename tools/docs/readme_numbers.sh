@@ -132,6 +132,9 @@ table_rows=$(awk -v raw_dir="$raw_dir" '
 
 block() {
   printf '%s\n\n' "$begin_marker"
+  printf '%s\n' "Sources: the machine lines, the suite arguments and each table value are copied byte for byte"
+  printf '%s\n' "from the raw files under docs/measurements/; the release build commands are copied from the"
+  printf '%s\n\n' "milestone 6 machine and build section of [docs/measurements.md](docs/measurements.md)."
   printf '%s\n' "Machine and build: the machine lines and the program info lines of"
   printf '%s\n\n' "[docs/measurements/$machine_file](docs/measurements/$machine_file), copied unedited."
   printf '%s\n%s\n%s\n\n' '```' "$machine_lines" '```'
