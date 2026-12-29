@@ -202,8 +202,9 @@ tools/bench/          graphstore_graph_bench, which times graph queries, and the
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
 tools/lookup/         graphstore_lookup, which times lookups with and without the index, and
                       graphstore_read_threads, which times them from several threads
-.github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job,
-                      ThreadSanitizer job
+.github/              GitHub Actions workflows: ci.yml with the ASan and UBSan job, gcc
+                      Release job and ThreadSanitizer job; baseline.yml, which builds and
+                      tests the opt-in SQLite and map baseline
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
 ```

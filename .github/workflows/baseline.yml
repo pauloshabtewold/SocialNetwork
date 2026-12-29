@@ -1,0 +1,46 @@
+# One Linux job: baseline (gcc, Release) builds the opt-in comparison build
+# (-DGRAPHSTORE_BASELINES=ON, graphstore_baseline with the SQLite and
+# std::unordered_map engines) against the runner's libsqlite3-dev, checks that
+# the ON-only smokes M7_M003_S1, S3, S4 and S5 are registered, and runs the
+# M7_M003 tests. It lives in its own file because the M7_M003_S6 test fails when
+# .github/workflows/ci.yml names SQLite or the baseline option, which keeps the
+# default jobs free of SQLite.
+# actions/checkout is pinned to a commit SHA and keeps no token on disk.
+name: baseline
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install ninja and SQLite
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - name: Configure (Release, baselines on)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_BASELINES=ON
+      - name: Build
+        run: cmake --build build -j2
+      - name: Baseline smokes are registered
+        run: |
+          ctest --test-dir build -N -R M7_M003 | tee baseline-tests.txt
+          for t in M7_M003_S1_ M7_M003_S3_ M7_M003_S4_ M7_M003_S5_; do
+            if ! grep -q "$t" baseline-tests.txt; then
+              echo "$t is not registered with GRAPHSTORE_BASELINES=ON" >&2
+              exit 1
+            fi
+          done
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -R M7_M003
