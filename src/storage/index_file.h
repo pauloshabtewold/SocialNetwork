@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -109,21 +110,26 @@ enum class IndexBuildStep {
 };
 
 // A read-only NodeAccess over a buffer pool of an index file, for lookups and
-// verify: each read pins a page only for the copy.
+// verify. read pins a page only for the copy. view keeps the last viewed page
+// pinned until the next view or read, or until the reader is destroyed, and
+// returns the frame bytes, so a reader holds at most one pin.
 class PoolNodeReader : public NodeAccess {
 public:
     // pre: pool outlives the reader
     explicit PoolNodeReader(BufferPool& pool);
 
     Status read(PageId id, PageSpan out) override;
+    // post: the bytes of page id in its pool frame, pinned until the next
+    //       view or read or the reader's destruction; scratch is not used
+    Result<ConstPageSpan> view(PageId id, PageSpan scratch) override;
     // post: InvalidArgument; lookups never change a node
     Result<PageSpan> modify(PageId id) override;
     // post: InvalidArgument; lookups never change a node
     Result<PageSpan> create(PageType type) override;
-    Result<ConstPageSpan> view(PageId id, PageSpan scratch) override;
 
 private:
     BufferPool& pool_;
+    std::optional<PageGuard> held_;
 };
 
 // pre: contents was read from the store at storePath and its user ids are

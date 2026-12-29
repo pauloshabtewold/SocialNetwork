@@ -99,18 +99,19 @@ public:
     //       when the mutation already changed that page
     virtual Status read(PageId id, PageSpan out) = 0;
 
+    // post: a read-only span of page id, valid until the next view or read
+    //       call on this access or its destruction; the default reads into
+    //       scratch through read and returns scratch, or read's error
+    //       unchanged. Lookups only search a node, so an access over cached
+    //       pages may hand out those bytes in place instead of a copy.
+    virtual Result<ConstPageSpan> view(PageId id, PageSpan scratch);
+
     // post: the writable copy of page id, the same one when id is modified
     //       again within one mutation
     virtual Result<PageSpan> modify(PageId id) = 0;
 
     // post: a fresh zero-filled page of type with its id in its header
     virtual Result<PageSpan> create(PageType type) = 0;
-
-    virtual Result<ConstPageSpan> view(PageId id, PageSpan scratch) {
-        (void)id;
-        (void)scratch;
-        return Status(StatusCode::InvalidArgument, "view: not implemented");
-    }
 };
 
 // post: return true to continue the scan, false to stop it

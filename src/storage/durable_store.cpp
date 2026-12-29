@@ -213,10 +213,6 @@ DurableStore::DurableStore(OpenKey, std::string path, DurableOptions options)
       indexPath_(indexPathFor(path_)),
       options_(options) {}
 
-Result<OpenedStore> DurableStore::openWithRows(const std::string& path, DurableOptions) {
-    return Status(StatusCode::InvalidArgument, path + ": openWithRows: not implemented");
-}
-
 Result<std::unique_ptr<DurableStore>> DurableStore::open(const std::string& path,
                                                          DurableOptions options) {
     // A mutation pins every page it touches at once, so a pool with fewer

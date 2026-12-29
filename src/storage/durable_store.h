@@ -122,13 +122,6 @@ struct DurableOptions {
 // pinned gets PoolFull and the store stays usable.
 //
 // Not copyable or movable: the buffer pool points at the members.
-class DurableStore;
-
-struct OpenedStore {
-    std::unique_ptr<DurableStore> store;
-    std::vector<UserRow> rows;
-};
-
 class DurableStore {
     struct OpenKey {
         explicit OpenKey() = default;
@@ -155,8 +148,6 @@ public:
     //       <path>.idx was rebuilt from the records
     static Result<std::unique_ptr<DurableStore>> open(const std::string& path,
                                                       DurableOptions options = {});
-    static Result<OpenedStore> openWithRows(const std::string& path,
-                                            DurableOptions options = {});
 
     DurableStore(OpenKey, std::string path, DurableOptions options);
     DurableStore(const DurableStore&) = delete;
