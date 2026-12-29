@@ -545,6 +545,28 @@ bool isCommand(const std::string& name) {
     return findCommand(name) != nullptr;
 }
 
+bool pathPresent(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
+}
+
+bool storeExists(const std::string& store) {
+    return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
+}
+
+int checkStoreForOpen(const std::string& store, std::ostream& err) {
+    if (!storeExists(store)) {
+        err << store << ": no store at this path; only load creates a store\n";
+        return kExitStore;
+    }
+    if (!pathPresent(store)) {
+        err << store << ": the data file is missing but " << store << ".wal or " << store
+            << ".idx remains\n";
+        return kExitStore;
+    }
+    return kExitOk;
+}
+
 int readLoadInput(const std::vector<std::string>& words, LoadInput& input, std::ostream& err) {
     const std::vector<std::string> args(words.begin() + 1, words.end());
     if (!parseLoadArgs(args, input)) {

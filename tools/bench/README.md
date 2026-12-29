@@ -40,5 +40,6 @@ Scripts and a query bench that produce the raw files under `docs/measurements/`.
   `M7_M003_S2` fails on that name in any file under `src/` or `tools/bench`.
 - Raw files are flat under `docs/measurements/`, because the trace check of
   `docs/measurements.md` reads only that directory.
-- An M8 server bench is a program in `tools/bench` with its own step script and one more step in
-  a suite script, following `m7_suite.sh`.
+- The M8 server bench is `graphstore_loadgen` with `m8_suite.sh` in `tools/server`, not here: it
+  needs the socket client of `graphstore_server_core` and the socket include allow-list that only
+  `tools/server` has. `m8_suite.sh` follows `m7_suite.sh` in its flags, refusals and step lines.

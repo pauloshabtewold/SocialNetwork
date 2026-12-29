@@ -1,0 +1,382 @@
+#include "server.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <variant>
+#include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace graphstore::server {
+
+namespace {
+
+// cmdUser and cmdStats (tools/cli/commands.cpp) read DurableNetwork::network()
+// with no latch, so every command that changes the network holds the gate
+// alone and no change runs while they read. A new mutating command joins
+// this list. DurableNetwork already runs one writer at a time, so holding the
+// gate alone for writes costs no write concurrency, and reads still share it.
+constexpr std::array<std::string_view, 4> kExclusiveCommands = {"add-user", "add-friend",
+                                                                "remove-friend", "checkpoint"};
+
+// load reads any path on the server's machine and echoes that file's
+// diagnostics, and its holds-users check and replace are two steps that a
+// concurrent write can split, so it is served only by the graphstore CLI.
+constexpr const char* kLoadRefusal =
+    "load: not served over the network; load the store with graphstore load before starting "
+    "the server\n";
+
+// An accept that fails for a reason poll cannot clear (EMFILE, ENFILE) leaves
+// the listener readable, so the acceptor waits this long on the wake pipe
+// alone before it tries again rather than spinning.
+constexpr int kAcceptBackoffMs = 100;
+
+// post: fd's O_NONBLOCK flag set to nonBlocking; false with errno set when
+//       fcntl failed
+bool setNonBlocking(int fd, bool nonBlocking) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return false;
+    }
+    const int wanted = nonBlocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    return wanted == flags || ::fcntl(fd, F_SETFL, wanted) == 0;
+}
+
+// A peer whose request broke the protocol gets this long to read the error
+// frame before its socket is closed.
+constexpr int kErrorLingerMs = 1000;
+
+// post: whether words names a command that changes the store; those hold the
+//       gate alone because user and stats read network() without a latch
+bool needsExclusive(const std::vector<std::string>& words) {
+    return !words.empty() && std::find(kExclusiveCommands.begin(), kExclusiveCommands.end(),
+                                       words[0]) != kExclusiveCommands.end();
+}
+
+// post: '<where>: <call>: <the text of errno>'
+std::string systemError(const std::string& where, const char* call) {
+    return where + ": " + call + ": " + std::strerror(errno);
+}
+
+// post: the listening socket for address, or -1 with the reason in error
+int listenOn(const sockaddr_in& address, const std::string& where, std::string& error) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        error = systemError(where, "socket");
+        return -1;
+    }
+    const int on = 1;
+    const char* failed = nullptr;
+    if (::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) != 0) {
+        failed = "setsockopt";
+    } else if (!setCloseOnExec(fd) || !setNonBlocking(fd, true)) {
+        // Non-blocking, so an accept after poll never waits for a connection
+        // that was reset and dropped from the queue in between, which BSD
+        // kernels do; such an accept fails and run polls again.
+        failed = "fcntl";
+    } else if (::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+        failed = "bind";
+    } else if (::listen(fd, SOMAXCONN) != 0) {
+        failed = "listen";
+    }
+    if (failed != nullptr) {
+        error = systemError(where, failed);
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+}  // namespace
+
+std::variant<std::unique_ptr<Server>, std::string> Server::start(cli::Session& session,
+                                                                 const ServerOptions& options) {
+    std::string error;
+    const std::string where = options.host + ":" + std::to_string(options.port);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(options.port);
+    if (::inet_pton(AF_INET, options.host.c_str(), &address.sin_addr) != 1) {
+        return where + ": not an IPv4 address";
+    }
+    const int listenFd = listenOn(address, where, error);
+    if (listenFd < 0) {
+        return error;
+    }
+    sockaddr_in bound{};
+    socklen_t boundSize = sizeof bound;
+    std::array<int, 2> wake{-1, -1};
+    const char* failed = nullptr;
+    if (::getsockname(listenFd, reinterpret_cast<sockaddr*>(&bound), &boundSize) != 0) {
+        failed = "getsockname";
+    } else if (::pipe(wake.data()) != 0) {
+        failed = "pipe";
+    } else if (!setCloseOnExec(wake[0]) || !setCloseOnExec(wake[1])) {
+        failed = "fcntl";
+    }
+    if (failed != nullptr) {
+        error = systemError(where, failed);
+        for (const int fd : {listenFd, wake[0], wake[1]}) {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+        return error;
+    }
+    return std::unique_ptr<Server>(
+        new Server(session, options, listenFd, wake[0], wake[1], ntohs(bound.sin_port)));
+}
+
+Server::Server(cli::Session& session, const ServerOptions& options, int listenFd, int wakeRead,
+               int wakeWrite, std::uint16_t port)
+    : session_(session),
+      options_(options),
+      listenFd_(listenFd),
+      wakeRead_(wakeRead),
+      wakeWrite_(wakeWrite),
+      port_(port) {}
+
+Server::~Server() {
+    stop();
+    joinWorkers(true);
+    for (const int fd : {listenFd_, wakeRead_, wakeWrite_}) {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
+}
+
+void Server::run() {
+    bool backoff = false;
+    while (true) {
+        if (backoff) {
+            pollfd wake{wakeRead_, POLLIN, 0};
+            if (::poll(&wake, 1, kAcceptBackoffMs) > 0 && (wake.revents & POLLIN) != 0) {
+                break;
+            }
+            backoff = false;
+        }
+        std::array<pollfd, 2> fds{};
+        fds[0].fd = listenFd_;
+        fds[0].events = POLLIN;
+        fds[1].fd = wakeRead_;
+        fds[1].events = POLLIN;
+        const int ready = ::poll(fds.data(), fds.size(), -1);
+        if (ready < 0 && errno != EINTR) {
+            const std::string failure =
+                systemError(options_.host + ":" + std::to_string(port_), "poll");
+            // Without the wake byte the connection threads would wait for
+            // their clients forever and the destructor's join with them, so
+            // the server stops them before it reports the failure.
+            stop();
+            throw std::runtime_error(failure);
+        }
+        if (ready > 0 && (fds[1].revents & POLLIN) != 0) {
+            break;
+        }
+        if (ready > 0 && (fds[0].revents & POLLIN) != 0) {
+            backoff = !acceptOne();
+        }
+        joinWorkers(false);
+    }
+    ::close(listenFd_);
+    listenFd_ = -1;
+    joinWorkers(true);
+}
+
+void Server::stop() {
+    if (stopping_.exchange(true)) {
+        return;
+    }
+    const char byte = 's';
+    while (::write(wakeWrite_, &byte, 1) < 0 && errno == EINTR) {
+    }
+}
+
+// post: false when accept failed for a reason that leaves the listener
+//       readable, so run backs off before it polls again; true otherwise
+bool Server::acceptOne() {
+    const int fd = ::accept(listenFd_, nullptr, nullptr);
+    if (fd < 0) {
+        const int failure = errno;
+        // The listener is non-blocking: EAGAIN or EWOULDBLOCK means the
+        // pending connection was reset and dropped before accept, and
+        // ECONNABORTED or EINTR likewise leave nothing to report.
+        if (failure == EAGAIN || failure == EWOULDBLOCK || failure == ECONNABORTED ||
+            failure == EINTR) {
+            return true;
+        }
+        if (failure != lastAcceptErrno_) {
+            std::cerr << options_.host << ":" << port_ << ": accept: " << std::strerror(failure)
+                      << "\n";
+            lastAcceptErrno_ = failure;
+        }
+        return false;
+    }
+    lastAcceptErrno_ = 0;
+    // BSD kernels give the accepted socket the listener's O_NONBLOCK; the
+    // connection threads rely on blocking sends.
+    if (!setNonBlocking(fd, false) || !configureSocket(fd)) {
+        const int failure = errno;
+        std::cerr << options_.host << ":" << port_
+                  << ": cannot configure an accepted socket: " << std::strerror(failure) << "\n";
+        ::close(fd);
+        return true;
+    }
+    bool full = false;
+    {
+        const std::lock_guard<std::mutex> lock(slotsMutex_);
+        if (liveConnections_ >= options_.maxConnections) {
+            full = true;
+        } else {
+            ++liveConnections_;
+        }
+    }
+    if (full) {
+        sendAll(fd, encodeResponse({kExitBusy, "",
+                                    "busy: the server serves at most " +
+                                        std::to_string(options_.maxConnections) +
+                                        " connections\n"}));
+        closeAfterReply(fd, wakeRead_, 0);
+        ++busyRefused_;
+        return true;
+    }
+    Worker& worker = workers_.emplace_back();
+    try {
+        worker.thread = std::thread(&Server::serveConnection, this, fd, &worker.done);
+    } catch (const std::system_error& e) {
+        std::cerr << options_.host << ":" << port_ << ": cannot start a connection thread: "
+                  << e.what() << "\n";
+        workers_.pop_back();
+        ::close(fd);
+        const std::lock_guard<std::mutex> lock(slotsMutex_);
+        --liveConnections_;
+        return true;
+    }
+    ++connectionsServed_;
+    return true;
+}
+
+// post: fd served and closed, *done set and the connection's slot freed
+void Server::serveConnection(int fd, std::atomic<bool>* done) {
+    if (converse(fd)) {
+        closeAfterReply(fd, wakeRead_, kErrorLingerMs);
+    } else {
+        ::close(fd);
+    }
+    done->store(true);
+    const std::lock_guard<std::mutex> lock(slotsMutex_);
+    --liveConnections_;
+}
+
+// post: the connection served until its peer leaves, stop() or a protocol
+//       error; true when an error frame was sent, so the caller lets the peer
+//       read it before the socket closes
+bool Server::converse(int fd) {
+    std::string magic;
+    if (readExact(fd, kMagic.size(), wakeRead_, magic) != IoResult::Ok) {
+        return false;
+    }
+    if (magic != std::string(kMagic.begin(), kMagic.end())) {
+        sendAll(fd, encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
+        return true;
+    }
+    if (sendAll(fd, encodeResponse({cli::kExitOk, "graphstore_server protocol=1\n", ""})) !=
+        IoResult::Ok) {
+        return false;
+    }
+    std::string payload;
+    std::uint32_t length = 0;
+    while (true) {
+        const IoResult read = readFrame(fd, kMaxRequestBytes, wakeRead_, payload, length);
+        if (read == IoResult::TooLarge) {
+            sendAll(fd, encodeResponse({kExitProtocol, "",
+                                        "protocol: request of " + std::to_string(length) +
+                                            " bytes is above the cap of " +
+                                            std::to_string(kMaxRequestBytes) + "\n"}));
+            return true;
+        }
+        if (read != IoResult::Ok) {
+            return false;
+        }
+        // The response is built in full before it is sent and the send is
+        // not interrupted by stop(), so no peer ever reads half a frame.
+        if (sendAll(fd, encodeResponse(answer(payload))) != IoResult::Ok) {
+            return false;
+        }
+        ++requestsServed_;
+    }
+}
+
+// post: the response to one request line: the load refusal, or the runner's
+//       code, stdout and stderr, run under the gate
+Response Server::answer(const std::string& line) {
+    const std::vector<std::string> words = cli::splitWords(line);
+    if (!words.empty() && words[0] == "load") {
+        return {cli::kExitUsage, "", kLoadRefusal};
+    }
+    std::ostringstream out;
+    std::ostringstream err;
+    Response response;
+    // The gate is released before the send, so a slow reader never holds
+    // other requests back.
+    if (needsExclusive(words)) {
+        const std::unique_lock<storage::SharedLatch> hold(gate_);
+        response.code = runGuarded(words, out, err);
+    } else {
+        const std::shared_lock<storage::SharedLatch> hold(gate_);
+        response.code = runGuarded(words, out, err);
+    }
+    response.out = out.str();
+    response.err = err.str();
+    return response;
+}
+
+// A command that throws is a failed command, as in the graphstore shell: its
+// stdout so far is kept, and the connection answers the next request.
+int Server::runGuarded(const std::vector<std::string>& words, std::ostream& out,
+                       std::ostream& err) {
+    try {
+        return options_.runner(session_, words, out, err);
+    } catch (const std::exception& e) {
+        err << e.what() << "\n";
+        return cli::kExitStore;
+    }
+}
+
+// post: every finished connection thread joined, or with all every one
+void Server::joinWorkers(bool all) {
+    for (auto it = workers_.begin(); it != workers_.end();) {
+        if (all || it->done.load()) {
+            if (it->thread.joinable()) {
+                it->thread.join();
+            }
+            it = workers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace graphstore::server

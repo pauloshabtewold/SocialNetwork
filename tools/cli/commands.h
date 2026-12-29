@@ -80,6 +80,28 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
 int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_t friendships,
                       std::uint64_t seed, std::ostream& out, std::ostream& err);
 
+// post: whether anything, a dangling symlink included, is at path; a path
+//       whose status cannot be read counts as present, so
+//       DurableNetwork::open reports why
+bool pathPresent(const std::string& path);
+
+// The data file, its log and its index each mark a store, so a lone lock
+// file is not one.
+// post: whether a data file, <store>.wal or <store>.idx is at store; a path
+//       whose status cannot be read counts as present, so DurableNetwork::open
+//       reports why
+bool storeExists(const std::string& store);
+
+// DurableNetwork::open reports a missing data file only when the log holds
+// records and otherwise writes a new empty one, so every program that serves
+// an existing store calls this before it opens anything there.
+// post: kExitOk when the data file is present; kExitStore after
+//       '<store>: no store at this path; only load creates a store' on err
+//       when storeExists is false, or after '<store>: the data file is
+//       missing but <store>.wal or <store>.idx remains' when the log or index
+//       is there without the data file
+int checkStoreForOpen(const std::string& store, std::ostream& err);
+
 // post: the usage text, one line per argv form and shell command
 std::string usageText();
 
