@@ -299,7 +299,8 @@ bool Server::converse(int fd) {
         sendAll(fd, encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
         return true;
     }
-    if (!sendAll(fd, encodeResponse({cli::kExitOk, "graphstore_server protocol=1\n", ""}))) {
+    if (sendAll(fd, encodeResponse({cli::kExitOk, "graphstore_server protocol=1\n", ""})) !=
+        IoResult::Ok) {
         return false;
     }
     std::string payload;
@@ -318,7 +319,7 @@ bool Server::converse(int fd) {
         }
         // The response is built in full before it is sent and the send is
         // not interrupted by stop(), so no peer ever reads half a frame.
-        if (!sendAll(fd, encodeResponse(answer(payload)))) {
+        if (sendAll(fd, encodeResponse(answer(payload))) != IoResult::Ok) {
             return false;
         }
         ++requestsServed_;

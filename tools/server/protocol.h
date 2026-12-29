@@ -58,11 +58,13 @@ std::optional<Response> decodeResponse(const std::string& payload);
 
 enum class IoResult { Ok, Closed, Woken, Error, TooLarge };
 
-// post: true once every byte of bytes is sent, retrying partial sends and
-//       EINTR; false with errno set on a socket error. A peer that is gone
-//       raises no SIGPIPE: MSG_NOSIGNAL where the OS defines it, and
-//       configureSocket sets SO_NOSIGPIPE where the OS defines that instead
-bool sendAll(int fd, const std::string& bytes);
+// post: Ok once every byte of bytes is sent, retrying partial sends and
+//       EINTR; Closed with errno set when the peer is gone (EPIPE or
+//       ECONNRESET); Error with errno set on any other socket error. A peer
+//       that is gone raises no SIGPIPE: MSG_NOSIGNAL where the OS defines it,
+//       and configureSocket sets SO_NOSIGPIPE where the OS defines that
+//       instead
+IoResult sendAll(int fd, const std::string& bytes);
 
 // post: Ok with exactly n bytes in out; Woken as soon as wakeFd is readable
 //       (wakeFd -1 waits on fd alone); Closed at end of stream, mid-read

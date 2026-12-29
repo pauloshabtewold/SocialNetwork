@@ -50,7 +50,7 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         return ClientError{kExitProtocol,
                            where + ": cannot configure the socket: " + std::strerror(errno)};
     }
-    if (!sendAll(fd, std::string(kMagic.begin(), kMagic.end()))) {
+    if (sendAll(fd, std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
         return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
     }
     ClientError error;
@@ -94,7 +94,7 @@ Connection::~Connection() {
 }
 
 std::variant<Response, ClientError> Connection::call(const std::string& line) {
-    if (!sendAll(fd_, encodeRequest(line))) {
+    if (sendAll(fd_, encodeRequest(line)) != IoResult::Ok) {
         return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
     ClientError error;

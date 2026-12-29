@@ -118,7 +118,7 @@ std::optional<Response> decodeResponse(const std::string& payload) {
     return response;
 }
 
-bool sendAll(int fd, const std::string& bytes) {
+IoResult sendAll(int fd, const std::string& bytes) {
     std::size_t sent = 0;
     while (sent < bytes.size()) {
         const ssize_t n = ::send(fd, bytes.data() + sent, bytes.size() - sent, kSendFlags);
@@ -126,11 +126,11 @@ bool sendAll(int fd, const std::string& bytes) {
             if (errno == EINTR) {
                 continue;
             }
-            return false;
+            return errno == EPIPE || errno == ECONNRESET ? IoResult::Closed : IoResult::Error;
         }
         sent += static_cast<std::size_t>(n);
     }
-    return true;
+    return IoResult::Ok;
 }
 
 IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out) {
