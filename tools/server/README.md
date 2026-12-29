@@ -103,9 +103,10 @@ GSP1, every integer unsigned and big-endian:
 - `sh tools/server/net_kill9_loop.sh <build-dir> <workdir> --rounds R --seed S --writers W
   --users U --friendships F` kills the server with `kill -9` at a seeded moment in each round
   while `graphstore_loadgen writer` writes through it, then checks every acknowledged change. It
-  gives the writer the seed plus the round number, and the writer puts that seed in every user
-  name it adds (`k9 s<S> w<i> n<k>`), so a user lost in one round whose id a later round reuses
-  cannot pass the name check. It prints one `round` line per round and a `SUMMARY` line, and
+  gives the writer the seed plus the round number; the writer checks `--seed`, but the flag does
+  not change what it writes. Every user name is `k9 w<i> n<k>`, so rounds repeat names. After
+  each round the loop checks the ack logs of every round so far, so a user lost in round r fails
+  round r before a later round can reuse its id. It prints one `round` line per round and a `SUMMARY` line, and
   exits 1 at the first failed round: one that lost an acknowledged change or left a bad index, or
   whose writer saw a refused write, was still running after the kill or exited with a status
   other than 0.
