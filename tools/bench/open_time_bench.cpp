@@ -33,7 +33,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -182,38 +181,28 @@ struct OpenResult {
     RecoveryReport report;
 };
 
-using Opener = std::function<OpenResult(const std::string& path)>;
+using Opener = OpenResult (*)(const std::string& path);
 
-// post: DurableStore::open of path timed, then closed outside the timed
-//       region; the open or close error in status
-OpenResult openStore(const std::string& path) {
+// post: Store::open of path timed, then closed outside the timed region, with
+//       the replay report read through Report; the open or close error in
+//       status
+template <typename Store, auto Report>
+OpenResult timeOpen(const std::string& path) {
     OpenResult result;
     const auto started = std::chrono::steady_clock::now();
-    auto opened = DurableStore::open(path);
+    auto opened = Store::open(path);
     result.openUs = microsSince(started);
     if (!opened.ok()) {
         result.status = opened.status();
         return result;
     }
-    result.report = opened.value()->lastRecovery();
+    result.report = ((*opened.value()).*Report)();
     result.status = opened.value()->close();
     return result;
 }
 
-// post: as openStore, for DurableNetwork::open
-OpenResult openNetwork(const std::string& path) {
-    OpenResult result;
-    const auto started = std::chrono::steady_clock::now();
-    auto opened = DurableNetwork::open(path);
-    result.openUs = microsSince(started);
-    if (!opened.ok()) {
-        result.status = opened.status();
-        return result;
-    }
-    result.report = opened.value()->recovery();
-    result.status = opened.value()->close();
-    return result;
-}
+constexpr Opener openStore = timeOpen<DurableStore, &DurableStore::lastRecovery>;
+constexpr Opener openNetwork = timeOpen<DurableNetwork, &DurableNetwork::recovery>;
 
 // post: the open line of kind; wal kinds also print the replay counters
 void printOpen(const std::string& kind, std::uint64_t repeat, const OpenResult& result,

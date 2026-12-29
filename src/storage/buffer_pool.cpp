@@ -9,8 +9,8 @@
 
 // A resident page is in exactly one of two states: pinned (pins > 0, not in
 // the LRU list) or unpinned (in the LRU list). pin and unpin move it between
-// them. A loading
-// page is pinned by the thread reading it, so it is never an eviction victim.
+// them. A loading page
+// is pinned by the thread reading it, so it is never an eviction victim.
 
 namespace graphstore::storage {
 

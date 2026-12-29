@@ -286,8 +286,8 @@ public:
         if (!overflow_.empty()) {
             return overflow_.insert(id).second;
         }
-        if (std::find(inline_.begin(), inline_.begin() + signedIndex(count_), id) !=
-            inline_.begin() + signedIndex(count_)) {
+        const auto used = inline_.begin() + signedIndex(count_);
+        if (std::find(inline_.begin(), used, id) != used) {
             return false;
         }
         if (count_ < inline_.size()) {

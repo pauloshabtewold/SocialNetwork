@@ -28,7 +28,6 @@
 // pass, 2 usage, 4 a file or SQLite error.
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -469,11 +468,8 @@ private:
             return check(rc == SQLITE_DONE ? SQLITE_MISUSE : rc, sql);
         }
         const unsigned char* text = sqlite3_column_text(statement.get(), 0);
-        std::string mode = text != nullptr ? reinterpret_cast<const char*>(text) : "";
-        std::string lower = mode;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (lower != "wal") {
+        const std::string mode = text != nullptr ? reinterpret_cast<const char*>(text) : "";
+        if (sqlite3_stricmp(mode.c_str(), "wal") != 0) {
             fail(kExitError, path_ + ": journal_mode is '" + mode + "', want wal");
             return false;
         }
