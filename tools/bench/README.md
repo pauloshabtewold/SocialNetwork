@@ -36,7 +36,8 @@ Scripts and a query bench that produce the raw files under `docs/measurements/`.
   `tests/bench_tools/locked_tools.cksum`; a new bench never goes there.
 - `tools/baseline` holds `graphstore_baseline`, the unordered_map and database baseline, built
   only with `-DGRAPHSTORE_BASELINES=ON`; its library and build details are in
-  `tools/baseline/README.md`, and nothing in this directory names that library.
+  `tools/baseline/README.md`, and nothing in this directory names that library:
+  `M7_M003_S2` fails on that name in any file under `src/` or `tools/bench`.
 - Raw files are flat under `docs/measurements/`, because the trace check of
   `docs/measurements.md` reads only that directory.
 - An M8 server bench is a program in `tools/bench` with its own step script and one more step in

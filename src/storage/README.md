@@ -76,6 +76,9 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   `WriteAheadLog::open`, which holds because replay runs only during recovery at open. A caller
   replaying records appended after open would have to check every image again.
 - `openWithRows` hands out its rows only after the index digest check has used them.
+- `findUser` allocates once, the `IndexValue` copy `BTree::find` returns; that holds only while a
+  decoded name fits the small-string buffer of libc++ and libstdc++ (pinned by
+  `tests/storage/alloc/lookup_alloc_test.cpp`).
 
 ## Decisions
 
@@ -123,8 +126,8 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   common ARM instruction computes another polynomial than the one on disk.
 - LRU eviction among unpinned frames. The list is linked through the frame metadata, so pin and
   unpin allocate nothing.
-- Lookups search a node in its pool frame (`NodeAccess::view`) instead of copying the page at
-  every tree level; the cost is a pin held until the next node.
+- Lookups search a node in its pool frame (`NodeAccess::view`), with no page copy at any tree
+  level; the cost is a pin held until the next node.
 - Open reads and checks every record page even after a clean close. That is the corruption check
   at open, kept although it costs open time.
 - Many readers or one writer per store, with writer preference. `std::shared_mutex` leaves the

@@ -547,7 +547,7 @@ Status DurableStore::buildIndex(const StoreContents& contents) {
         friendPages_.push_back({id, 0});
     }
     friendIndex_.clear();
-    // One reservation instead of a rehash at every doubling of the map.
+    // Sized once for every record, so the inserts below never rehash.
     friendIndex_.reserve(contents.friendLocations.size());
     for (const FriendRecordLocation& location : contents.friendLocations) {
         if (location.friendId >= users) {

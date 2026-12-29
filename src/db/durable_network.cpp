@@ -17,8 +17,8 @@ namespace graphstore {
 
 storage::Result<std::unique_ptr<DurableNetwork>> DurableNetwork::open(
     const std::string& path, storage::DurableOptions options) {
-    // The rows come from the open's own pass over the data pages, so each
-    // page is read once instead of again by readAll.
+    // openWithRows hands out the rows its own data-page pass decoded, so open
+    // reads each page once.
     storage::Result<storage::DurableStore::OpenedStore> opened =
         storage::DurableStore::openWithRows(path, options);
     if (!opened.ok()) {

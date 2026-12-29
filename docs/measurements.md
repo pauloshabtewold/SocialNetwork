@@ -659,7 +659,7 @@ cmake -S . -B build-baseline -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_BA
 cmake --build build-baseline -j2 --target graphstore_baseline
 ```
 
-Before each run `df` showed at least six GiB free and `ps` showed no ninja, cmake, clang or c++
+Before each run `df` showed enough free space and `ps` showed no ninja, cmake, clang or c++
 process. `sysctl vm.swapusage` was recorded before and after each run; those values are in the
 run reports, not here, because every number in this file must trace to a raw file. The Mac is
 shared with other work, so other programs may have run.
@@ -862,7 +862,7 @@ loads the same users and friendships and answers the same warm lookups as
 `graphstore_warm_lookup` with two other engines. The map engine keeps everything in a
 `std::unordered_map`; it has no file to reopen or cache, so it prints no `open` or `pools` line.
 The SQLite engine runs in WAL mode with `synchronous=FULL` and memory mapping off, with a page
-cache sized from the database file, as the `pools` line shows; its `open` line is the reopen of
+cache sized from the database file and its log, as the `pools` line shows; its `open` line is the reopen of
 the closed database. That reopen times `sqlite3_open_v2` and the prepare of the three lookup
 statements, which read the schema and no data pages, so it is not comparable to graphstore's open
 rows, which read every record page and check the index against the records. `tools/baseline/README.md` holds the schema and settings. Write latency per

@@ -18,8 +18,9 @@
 //           does; journal_mode=WAL and synchronous=FULL, SQLite's durable
 //           mode, and mmap_size=0. The load is one transaction of prepared
 //           inserts; the database is closed and reopened (timed), then its
-//           page cache is set to the file size rounded up to KiB plus 1024
-//           KiB, the same 1 MiB margin graphstore_warm_lookup gives its pools.
+//           page cache is set to the size of the database file plus its log,
+//           rounded up to KiB, plus 1024 KiB, the same 1 MiB margin
+//           graphstore_warm_lookup gives its pools.
 // Both engines print loaded and load lines, then one untimed pass of all
 // three kinds, then per kind a warm line (each call timed) and a batch line
 // (the loop timed once), in graphstore_warm_lookup's format.

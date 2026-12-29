@@ -103,7 +103,7 @@ public:
     //       call on this access or its destruction; the default reads into
     //       scratch through read and returns scratch, or read's error
     //       unchanged. Lookups only search a node, so an access over cached
-    //       pages may hand out those bytes in place instead of a copy.
+    //       pages may hand out those bytes in place, with no copy.
     virtual Result<ConstPageSpan> view(PageId id, PageSpan scratch);
 
     // post: the writable copy of page id, the same one when id is modified
