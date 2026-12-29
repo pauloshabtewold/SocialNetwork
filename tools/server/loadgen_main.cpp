@@ -18,11 +18,12 @@
 //
 // writer: W connections (1 to 63) write by the pairing rule until the server
 // goes away, and append one line per acknowledged change to F: 'user <id>
-// <name>' or 'friend <a> <b>'. Every name holds the seed, 'k9 s<S> w<i>
-// n<k>', so the users of two kill -9 rounds run with different seeds never
-// share a name and a lost user whose id a later round reuses cannot pass the
-// name check. It is made for the kill -9 loop (net_kill9_loop.sh), which kills
-// the server under it.
+// <name>' or 'friend <a> <b>'. Names are 'k9 w<i> n<k>', so two rounds write
+// the same names; --seed is checked but does not change the writer's writes.
+// That is safe because the kill -9 loop (net_kill9_loop.sh), which kills the
+// server under the writer, re-verifies every earlier round's ack file after
+// each round: a user lost in round r fails round r before a later round can
+// reuse its id.
 //
 // Pairing rule: a client keeps its own users created by an acknowledged
 // add-user and not yet befriended. With two or more it befriends the two
@@ -439,9 +440,8 @@ struct Tally {
 
 // Writes until the connection fails, which is how a kill -9 of the server
 // ends it, or until any writer saw a refused write.
-void writeUntilGone(Connection& connection, std::uint64_t seed, std::uint64_t index, AckLog& log,
-                    Tally& tally) {
-    OwnUsers own("k9 s" + std::to_string(seed) + " w" + std::to_string(index));
+void writeUntilGone(Connection& connection, std::uint64_t index, AckLog& log, Tally& tally) {
+    OwnUsers own("k9 w" + std::to_string(index));
     while (!tally.failed.load()) {
         const Write write = own.next();
         std::string error;
@@ -486,8 +486,8 @@ int writer(const WriterArgs& args) {
     Tally tally;
     std::vector<std::thread> threads;
     for (std::uint64_t i = 0; i < args.target.clients; ++i) {
-        threads.emplace_back(writeUntilGone, std::ref((*connections)[i]), args.target.seed, i,
-                             std::ref(log), std::ref(tally));
+        threads.emplace_back(writeUntilGone, std::ref((*connections)[i]), i, std::ref(log),
+                             std::ref(tally));
     }
     for (std::thread& thread : threads) {
         thread.join();
