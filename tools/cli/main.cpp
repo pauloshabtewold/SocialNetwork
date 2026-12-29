@@ -81,12 +81,6 @@ int generate(int argc, char** argv) {
     }
 }
 
-// post: whether anything, a dangling symlink included, is at path
-bool lockPresent(const std::string& path) {
-    std::error_code ec;
-    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
-}
-
 // post: whether a regular file, not a symlink, is at path
 bool regularFile(const std::string& path) {
     std::error_code ec;
@@ -167,7 +161,7 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
             return checked;
         }
     }
-    const bool lockWasAbsent = !lockPresent(store + ".lock");
+    const bool lockWasAbsent = !graphstore::cli::pathPresent(store + ".lock");
     int code = kExitOk;
     if (exists) {
         code = runOnStore(store, words, false, nullptr);

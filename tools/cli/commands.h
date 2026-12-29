@@ -80,6 +80,11 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
 int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_t friendships,
                       std::uint64_t seed, std::ostream& out, std::ostream& err);
 
+// post: whether anything, a dangling symlink included, is at path; a path
+//       whose status cannot be read counts as present, so
+//       DurableNetwork::open reports why
+bool pathPresent(const std::string& path);
+
 // The data file, its log and its index each mark a store, so a lone lock
 // file is not one.
 // post: whether a data file, <store>.wal or <store>.idx is at store; a path

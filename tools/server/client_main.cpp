@@ -39,9 +39,8 @@ using graphstore::cli::kExitUsage;
 using graphstore::server::ClientError;
 using graphstore::server::Connection;
 using graphstore::server::kExitProtocol;
+using graphstore::server::kMaxPort;
 using graphstore::server::Response;
-
-constexpr std::uint64_t kMaxPort = 65535;
 
 struct Args {
     std::string host = "127.0.0.1";

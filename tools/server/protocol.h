@@ -38,6 +38,9 @@ inline constexpr std::uint32_t kMaxResponseBytes = 268435456;
 inline constexpr int kExitBusy = 5;
 inline constexpr int kExitProtocol = 6;
 
+// The largest TCP port the programs' --port flags accept.
+inline constexpr std::uint64_t kMaxPort = 65535;
+
 struct Response {
     int code = 0;
     std::string out;

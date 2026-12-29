@@ -44,10 +44,9 @@ using graphstore::cli::kExitStore;
 using graphstore::cli::kExitUsage;
 using graphstore::cli::Session;
 using graphstore::server::kExitProtocol;
+using graphstore::server::kMaxPort;
 using graphstore::server::Server;
 using graphstore::server::ServerOptions;
-
-constexpr std::uint64_t kMaxPort = 65535;
 
 struct Args {
     std::string store;

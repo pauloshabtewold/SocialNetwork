@@ -161,13 +161,6 @@ std::uint64_t pagesOf(const std::string& path) {
     return ec ? 0 : static_cast<std::uint64_t>(bytes / storage::kPageSize);
 }
 
-// post: whether anything is at path; a path whose status cannot be read
-//       counts as present, so DurableNetwork::open reports why
-bool pathPresent(const std::string& path) {
-    std::error_code ec;
-    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
-}
-
 // post: the load arguments parsed into input; false for any other words,
 //       which the caller reports as usage
 bool parseLoadArgs(const std::vector<std::string>& args, LoadInput& input) {
@@ -550,6 +543,11 @@ std::vector<std::string> splitWords(const std::string& line) {
 
 bool isCommand(const std::string& name) {
     return findCommand(name) != nullptr;
+}
+
+bool pathPresent(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
 }
 
 bool storeExists(const std::string& store) {

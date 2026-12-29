@@ -66,6 +66,7 @@ namespace {
 using graphstore::benchdata::parseWhole;
 using graphstore::server::ClientError;
 using graphstore::server::Connection;
+using graphstore::server::kMaxPort;
 using graphstore::server::Response;
 using Clock = std::chrono::steady_clock;
 
@@ -74,7 +75,6 @@ constexpr int kExitUsage = 2;
 // The server's default cap is 64 connections; one run may briefly hold its
 // stats connection as well, so 63 workers always fit.
 constexpr std::uint64_t kMaxClients = 63;
-constexpr std::uint64_t kMaxPort = 65535;
 // Every tenth request of a mixed run is a write.
 constexpr std::uint64_t kWriteEvery = 10;
 
