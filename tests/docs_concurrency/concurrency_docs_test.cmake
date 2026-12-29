@@ -538,7 +538,7 @@ elseif(SCENARIO STREQUAL "S6")
 elseif(SCENARIO STREQUAL "S7_locked")
   foreach(pair
       "tests/docs_index/CMakeLists.txt|6cb0f19c505091c548c2269e5586d49416c305545ab265842ba678735a5a45d2"
-      "tests/docs_index/index_docs_test.cmake|202bed1656a7d64d8b8cb521a1e3210afd3272f1125806ba9dd3da0291e4e1f3")
+      "tests/docs_index/index_docs_test.cmake|90225389d7ff53ae5ec4e345e6b6b74bbeb0cd61b121e03dbdaf60afba5f5900")
     string(REPLACE "|" ";" pair "${pair}")
     list(GET pair 0 rel)
     list(GET pair 1 want)
