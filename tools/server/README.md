@@ -106,7 +106,9 @@ GSP1, every integer unsigned and big-endian:
   gives the writer the seed plus the round number, and the writer puts that seed in every user
   name it adds (`k9 s<S> w<i> n<k>`), so a user lost in one round whose id a later round reuses
   cannot pass the name check. It prints one `round` line per round and a `SUMMARY` line, and
-  exits 1 at the first round that lost an acknowledged change.
+  exits 1 at the first failed round: one that lost an acknowledged change or left a bad index, or
+  whose writer saw a refused write, was still running after the kill or exited with a status
+  other than 0.
 - `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
   writer ack logs through one `graphstore shell` session and prints
   `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is

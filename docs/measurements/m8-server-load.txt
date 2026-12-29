@@ -11,19 +11,19 @@ info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
 info build_type=Release
 info sanitizers=none
 info ndebug=yes
-load file=build-release/m8meas/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=275331 store_us=611709
-listening host=127.0.0.1 port=52788 max_connections=64
-run mode=read clients=1 requests=20000 errors=0 elapsed_us=976643 rps=20478 min_ns=29750 median_ns=48708 p99_ns=72875 max_ns=497542
-run mode=read clients=2 requests=20000 errors=0 elapsed_us=523282 rps=38220 min_ns=31250 median_ns=55209 p99_ns=67209 max_ns=351750
-run mode=read clients=4 requests=20000 errors=0 elapsed_us=309189 rps=64685 min_ns=36125 median_ns=57667 p99_ns=108334 max_ns=194292
-run mode=read clients=8 requests=20000 errors=0 elapsed_us=236889 rps=84427 min_ns=44000 median_ns=90375 p99_ns=166667 max_ns=296583
-run mode=read clients=16 requests=20000 errors=0 elapsed_us=245878 rps=81341 min_ns=42791 median_ns=189959 p99_ns=289291 max_ns=635958
-run mode=mixed clients=1 requests=20000 errors=0 elapsed_us=8394537 rps=2382 min_ns=32541 median_ns=188250 p99_ns=3982167 max_ns=34625250
-run mode=mixed clients=2 requests=20000 errors=0 elapsed_us=7278792 rps=2747 min_ns=66500 median_ns=222334 p99_ns=4519166 max_ns=28466791
-run mode=mixed clients=4 requests=20000 errors=0 elapsed_us=6998225 rps=2857 min_ns=76208 median_ns=315833 p99_ns=7921458 max_ns=25191208
-run mode=mixed clients=8 requests=20000 errors=0 elapsed_us=6626016 rps=3018 min_ns=106083 median_ns=1455792 p99_ns=11578542 max_ns=27032875
-run mode=mixed clients=16 requests=20000 errors=0 elapsed_us=7167031 rps=2790 min_ns=77750 median_ns=4803708 p99_ns=21427958 max_ns=31122833
+load file=build-release/m8meas/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=294179 store_us=673618
+listening host=127.0.0.1 port=54310 max_connections=64
+run mode=read clients=1 requests=20000 errors=0 elapsed_us=994400 rps=20112 min_ns=31000 median_ns=48916 p99_ns=69833 max_ns=196958
+run mode=read clients=2 requests=20000 errors=0 elapsed_us=599355 rps=33369 min_ns=38250 median_ns=60250 p99_ns=71875 max_ns=98333
+run mode=read clients=4 requests=20000 errors=0 elapsed_us=293626 rps=68113 min_ns=34750 median_ns=55542 p99_ns=98250 max_ns=151167
+run mode=read clients=8 requests=20000 errors=0 elapsed_us=239204 rps=83610 min_ns=36208 median_ns=89875 p99_ns=175333 max_ns=261292
+run mode=read clients=16 requests=20000 errors=0 elapsed_us=240122 rps=83290 min_ns=46625 median_ns=182584 p99_ns=283708 max_ns=432708
+run mode=mixed clients=1 requests=20000 errors=0 elapsed_us=10815640 rps=1849 min_ns=31208 median_ns=223917 p99_ns=4679333 max_ns=32618125
+run mode=mixed clients=2 requests=20000 errors=0 elapsed_us=8610494 rps=2322 min_ns=74792 median_ns=235583 p99_ns=4795792 max_ns=10597167
+run mode=mixed clients=4 requests=20000 errors=0 elapsed_us=8031829 rps=2490 min_ns=87834 median_ns=315125 p99_ns=8259375 max_ns=19292500
+run mode=mixed clients=8 requests=20000 errors=0 elapsed_us=7660660 rps=2610 min_ns=136209 median_ns=807958 p99_ns=13120416 max_ns=24478208
+run mode=mixed clients=16 requests=20000 errors=0 elapsed_us=7457754 rps=2681 min_ns=164959 median_ns=4811625 p99_ns=24903625 max_ns=51351375
 stopped connections=72 requests=200010
 verify index=ok
 stats users=106684 friend_records=1006632 data_pages=6105 index_pages=4503
-open open_us=162717 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
+open open_us=157726 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0

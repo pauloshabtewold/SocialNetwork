@@ -178,8 +178,11 @@ as a printed CLI line. `tools/server/net_kill9_loop.sh` tests that. Each round s
 starts `graphstore_loadgen writer`, which adds users and befriends pairs of its own new users and
 appends one line per acknowledged change to an ack log, and kills the server with `kill -9` after
 a seeded delay. The writer gets a new seed in each round and puts it in every user name it adds,
-so a user lost in one round whose id a later round reuses cannot pass the name check. `net_kill9_verify.sh` then opens the store with the `graphstore` CLI, not the
-server, and checks every acknowledged user and friendship and the index.
+so a user lost in one round whose id a later round reuses cannot pass the name check.
+`net_kill9_verify.sh` then opens the store with the `graphstore` CLI, not the server, and checks
+every acknowledged user and friendship and the index. A round also fails when the writer reports
+a refused write or exits with a status other than 0, so a round in which the kill landed before
+the writer connected cannot pass with nothing checked.
 
 `tools/server/m8_suite.sh` measures load. It generates and loads one store, starts one server and
 runs `graphstore_loadgen run` for each client count, first with reads only (`friends` and `user`

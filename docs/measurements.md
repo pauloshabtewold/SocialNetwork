@@ -1120,43 +1120,43 @@ From `docs/measurements/m8-server-load.txt`, the load, listening, run, stopped, 
 open lines:
 
 ```
-load file=build-release/m8meas/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=275331 store_us=611709
-listening host=127.0.0.1 port=52788 max_connections=64
-run mode=read clients=1 requests=20000 errors=0 elapsed_us=976643 rps=20478 min_ns=29750 median_ns=48708 p99_ns=72875 max_ns=497542
-run mode=read clients=2 requests=20000 errors=0 elapsed_us=523282 rps=38220 min_ns=31250 median_ns=55209 p99_ns=67209 max_ns=351750
-run mode=read clients=4 requests=20000 errors=0 elapsed_us=309189 rps=64685 min_ns=36125 median_ns=57667 p99_ns=108334 max_ns=194292
-run mode=read clients=8 requests=20000 errors=0 elapsed_us=236889 rps=84427 min_ns=44000 median_ns=90375 p99_ns=166667 max_ns=296583
-run mode=read clients=16 requests=20000 errors=0 elapsed_us=245878 rps=81341 min_ns=42791 median_ns=189959 p99_ns=289291 max_ns=635958
-run mode=mixed clients=1 requests=20000 errors=0 elapsed_us=8394537 rps=2382 min_ns=32541 median_ns=188250 p99_ns=3982167 max_ns=34625250
-run mode=mixed clients=2 requests=20000 errors=0 elapsed_us=7278792 rps=2747 min_ns=66500 median_ns=222334 p99_ns=4519166 max_ns=28466791
-run mode=mixed clients=4 requests=20000 errors=0 elapsed_us=6998225 rps=2857 min_ns=76208 median_ns=315833 p99_ns=7921458 max_ns=25191208
-run mode=mixed clients=8 requests=20000 errors=0 elapsed_us=6626016 rps=3018 min_ns=106083 median_ns=1455792 p99_ns=11578542 max_ns=27032875
-run mode=mixed clients=16 requests=20000 errors=0 elapsed_us=7167031 rps=2790 min_ns=77750 median_ns=4803708 p99_ns=21427958 max_ns=31122833
+load file=build-release/m8meas/users.txt users=100000 friendships=500000 friend_records=1000000 read_us=294179 store_us=673618
+listening host=127.0.0.1 port=54310 max_connections=64
+run mode=read clients=1 requests=20000 errors=0 elapsed_us=994400 rps=20112 min_ns=31000 median_ns=48916 p99_ns=69833 max_ns=196958
+run mode=read clients=2 requests=20000 errors=0 elapsed_us=599355 rps=33369 min_ns=38250 median_ns=60250 p99_ns=71875 max_ns=98333
+run mode=read clients=4 requests=20000 errors=0 elapsed_us=293626 rps=68113 min_ns=34750 median_ns=55542 p99_ns=98250 max_ns=151167
+run mode=read clients=8 requests=20000 errors=0 elapsed_us=239204 rps=83610 min_ns=36208 median_ns=89875 p99_ns=175333 max_ns=261292
+run mode=read clients=16 requests=20000 errors=0 elapsed_us=240122 rps=83290 min_ns=46625 median_ns=182584 p99_ns=283708 max_ns=432708
+run mode=mixed clients=1 requests=20000 errors=0 elapsed_us=10815640 rps=1849 min_ns=31208 median_ns=223917 p99_ns=4679333 max_ns=32618125
+run mode=mixed clients=2 requests=20000 errors=0 elapsed_us=8610494 rps=2322 min_ns=74792 median_ns=235583 p99_ns=4795792 max_ns=10597167
+run mode=mixed clients=4 requests=20000 errors=0 elapsed_us=8031829 rps=2490 min_ns=87834 median_ns=315125 p99_ns=8259375 max_ns=19292500
+run mode=mixed clients=8 requests=20000 errors=0 elapsed_us=7660660 rps=2610 min_ns=136209 median_ns=807958 p99_ns=13120416 max_ns=24478208
+run mode=mixed clients=16 requests=20000 errors=0 elapsed_us=7457754 rps=2681 min_ns=164959 median_ns=4811625 p99_ns=24903625 max_ns=51351375
 stopped connections=72 requests=200010
 verify index=ok
 stats users=106684 friend_records=1006632 data_pages=6105 index_pages=4503
-open open_us=162717 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
+open open_us=157726 records_replayed=0 images_applied=0 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
 ```
 
 Read runs, copied digit for digit from the `run mode=read` lines:
 
 | clients | rps | median_ns | p99_ns |
 | ------- | --- | --------- | ------ |
-| 1 | 20478 | 48708 | 72875 |
-| 2 | 38220 | 55209 | 67209 |
-| 4 | 64685 | 57667 | 108334 |
-| 8 | 84427 | 90375 | 166667 |
-| 16 | 81341 | 189959 | 289291 |
+| 1 | 20112 | 48916 | 69833 |
+| 2 | 33369 | 60250 | 71875 |
+| 4 | 68113 | 55542 | 98250 |
+| 8 | 83610 | 89875 | 175333 |
+| 16 | 83290 | 182584 | 283708 |
 
 Mixed runs, copied digit for digit from the `run mode=mixed` lines:
 
 | clients | rps | median_ns | p99_ns |
 | ------- | --- | --------- | ------ |
-| 1 | 2382 | 188250 | 3982167 |
-| 2 | 2747 | 222334 | 4519166 |
-| 4 | 2857 | 315833 | 7921458 |
-| 8 | 3018 | 1455792 | 11578542 |
-| 16 | 2790 | 4803708 | 21427958 |
+| 1 | 1849 | 223917 | 4679333 |
+| 2 | 2322 | 235583 | 4795792 |
+| 4 | 2490 | 315125 | 8259375 |
+| 8 | 2610 | 807958 | 13120416 |
+| 16 | 2681 | 4811625 | 24903625 |
 
 ## kill -9 loop over the network, milestone 8
 
@@ -1169,17 +1169,17 @@ the writer a different seed in each round, and every user name holds that seed, 
 connection and a counter (`k9 s<S> w<i> n<k>`), so a user lost in one round whose id a later
 round reuses cannot pass the name check. After the kill, `tools/server/net_kill9_verify.sh` opens
 the store with the `graphstore` CLI, not the server, and checks every acknowledged user with its
-name, every acknowledged friendship, and the index. The round lines count over every round so
-far.
+name, every acknowledged friendship, and the index. A round also fails when the writer reports a
+refused write or exits with a status other than 0. The round lines count over every round so far.
 
 From `docs/measurements/m8-kill9-net.txt`, the load line, the first and last round lines and the
 SUMMARY line:
 
 ```
-load file=build-release/m8meas-k9/users.txt users=2000 friendships=10000 friend_records=20000 read_us=4815 store_us=41442
-round 1/100 delay=0.447s writers=4 acked_users=88 acked_friendships=42 missing=0 users=2088 index=ok
-round 100/100 delay=0.433s writers=4 acked_users=10715 acked_friendships=5156 missing=0 users=12784 index=ok
-SUMMARY rounds=100 writers=4 acked_users=10715 acked_friendships=5156 missing=0
+load file=build-release/m8meas-k9/users.txt users=2000 friendships=10000 friend_records=20000 read_us=4767 store_us=43115
+round 1/100 delay=0.447s writers=4 acked_users=75 acked_friendships=36 missing=0 users=2076 index=ok
+round 100/100 delay=0.433s writers=4 acked_users=9610 acked_friendships=4606 missing=0 users=11669 index=ok
+SUMMARY rounds=100 writers=4 acked_users=9610 acked_friendships=4606 missing=0
 ```
 
 ## Summary, milestone 8
@@ -1191,38 +1191,38 @@ Each value is the text after `<key>=` on the named line of the named raw file un
 | ----------- | ----- | -------- | ---- | --- |
 | users loaded | 100000 | `m8-server-load.txt` | `load file=` | `users` |
 | friendships loaded | 500000 | `m8-server-load.txt` | `load file=` | `friendships` |
-| read run, 1 client, requests per second | 20478 | `m8-server-load.txt` | `run mode=read clients=1 ` | `rps` |
-| read run, 1 client, median latency, nanoseconds | 48708 | `m8-server-load.txt` | `run mode=read clients=1 ` | `median_ns` |
-| read run, 1 client, nearest-rank tail latency, nanoseconds | 72875 | `m8-server-load.txt` | `run mode=read clients=1 ` | `p99_ns` |
-| read run, 2 clients, requests per second | 38220 | `m8-server-load.txt` | `run mode=read clients=2 ` | `rps` |
-| read run, 2 clients, median latency, nanoseconds | 55209 | `m8-server-load.txt` | `run mode=read clients=2 ` | `median_ns` |
-| read run, 2 clients, nearest-rank tail latency, nanoseconds | 67209 | `m8-server-load.txt` | `run mode=read clients=2 ` | `p99_ns` |
-| read run, 4 clients, requests per second | 64685 | `m8-server-load.txt` | `run mode=read clients=4 ` | `rps` |
-| read run, 4 clients, median latency, nanoseconds | 57667 | `m8-server-load.txt` | `run mode=read clients=4 ` | `median_ns` |
-| read run, 4 clients, nearest-rank tail latency, nanoseconds | 108334 | `m8-server-load.txt` | `run mode=read clients=4 ` | `p99_ns` |
-| read run, 8 clients, requests per second | 84427 | `m8-server-load.txt` | `run mode=read clients=8 ` | `rps` |
-| read run, 8 clients, median latency, nanoseconds | 90375 | `m8-server-load.txt` | `run mode=read clients=8 ` | `median_ns` |
-| read run, 8 clients, nearest-rank tail latency, nanoseconds | 166667 | `m8-server-load.txt` | `run mode=read clients=8 ` | `p99_ns` |
-| read run, 16 clients, requests per second | 81341 | `m8-server-load.txt` | `run mode=read clients=16 ` | `rps` |
-| read run, 16 clients, median latency, nanoseconds | 189959 | `m8-server-load.txt` | `run mode=read clients=16 ` | `median_ns` |
-| read run, 16 clients, nearest-rank tail latency, nanoseconds | 289291 | `m8-server-load.txt` | `run mode=read clients=16 ` | `p99_ns` |
-| mixed run, 1 client, requests per second | 2382 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `rps` |
-| mixed run, 1 client, median latency, nanoseconds | 188250 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `median_ns` |
-| mixed run, 1 client, nearest-rank tail latency, nanoseconds | 3982167 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `p99_ns` |
-| mixed run, 2 clients, requests per second | 2747 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `rps` |
-| mixed run, 2 clients, median latency, nanoseconds | 222334 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `median_ns` |
-| mixed run, 2 clients, nearest-rank tail latency, nanoseconds | 4519166 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `p99_ns` |
-| mixed run, 4 clients, requests per second | 2857 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `rps` |
-| mixed run, 4 clients, median latency, nanoseconds | 315833 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `median_ns` |
-| mixed run, 4 clients, nearest-rank tail latency, nanoseconds | 7921458 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `p99_ns` |
-| mixed run, 8 clients, requests per second | 3018 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `rps` |
-| mixed run, 8 clients, median latency, nanoseconds | 1455792 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `median_ns` |
-| mixed run, 8 clients, nearest-rank tail latency, nanoseconds | 11578542 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `p99_ns` |
-| mixed run, 16 clients, requests per second | 2790 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `rps` |
-| mixed run, 16 clients, median latency, nanoseconds | 4803708 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `median_ns` |
-| mixed run, 16 clients, nearest-rank tail latency, nanoseconds | 21427958 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `p99_ns` |
+| read run, 1 client, requests per second | 20112 | `m8-server-load.txt` | `run mode=read clients=1 ` | `rps` |
+| read run, 1 client, median latency, nanoseconds | 48916 | `m8-server-load.txt` | `run mode=read clients=1 ` | `median_ns` |
+| read run, 1 client, nearest-rank tail latency, nanoseconds | 69833 | `m8-server-load.txt` | `run mode=read clients=1 ` | `p99_ns` |
+| read run, 2 clients, requests per second | 33369 | `m8-server-load.txt` | `run mode=read clients=2 ` | `rps` |
+| read run, 2 clients, median latency, nanoseconds | 60250 | `m8-server-load.txt` | `run mode=read clients=2 ` | `median_ns` |
+| read run, 2 clients, nearest-rank tail latency, nanoseconds | 71875 | `m8-server-load.txt` | `run mode=read clients=2 ` | `p99_ns` |
+| read run, 4 clients, requests per second | 68113 | `m8-server-load.txt` | `run mode=read clients=4 ` | `rps` |
+| read run, 4 clients, median latency, nanoseconds | 55542 | `m8-server-load.txt` | `run mode=read clients=4 ` | `median_ns` |
+| read run, 4 clients, nearest-rank tail latency, nanoseconds | 98250 | `m8-server-load.txt` | `run mode=read clients=4 ` | `p99_ns` |
+| read run, 8 clients, requests per second | 83610 | `m8-server-load.txt` | `run mode=read clients=8 ` | `rps` |
+| read run, 8 clients, median latency, nanoseconds | 89875 | `m8-server-load.txt` | `run mode=read clients=8 ` | `median_ns` |
+| read run, 8 clients, nearest-rank tail latency, nanoseconds | 175333 | `m8-server-load.txt` | `run mode=read clients=8 ` | `p99_ns` |
+| read run, 16 clients, requests per second | 83290 | `m8-server-load.txt` | `run mode=read clients=16 ` | `rps` |
+| read run, 16 clients, median latency, nanoseconds | 182584 | `m8-server-load.txt` | `run mode=read clients=16 ` | `median_ns` |
+| read run, 16 clients, nearest-rank tail latency, nanoseconds | 283708 | `m8-server-load.txt` | `run mode=read clients=16 ` | `p99_ns` |
+| mixed run, 1 client, requests per second | 1849 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `rps` |
+| mixed run, 1 client, median latency, nanoseconds | 223917 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `median_ns` |
+| mixed run, 1 client, nearest-rank tail latency, nanoseconds | 4679333 | `m8-server-load.txt` | `run mode=mixed clients=1 ` | `p99_ns` |
+| mixed run, 2 clients, requests per second | 2322 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `rps` |
+| mixed run, 2 clients, median latency, nanoseconds | 235583 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `median_ns` |
+| mixed run, 2 clients, nearest-rank tail latency, nanoseconds | 4795792 | `m8-server-load.txt` | `run mode=mixed clients=2 ` | `p99_ns` |
+| mixed run, 4 clients, requests per second | 2490 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `rps` |
+| mixed run, 4 clients, median latency, nanoseconds | 315125 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `median_ns` |
+| mixed run, 4 clients, nearest-rank tail latency, nanoseconds | 8259375 | `m8-server-load.txt` | `run mode=mixed clients=4 ` | `p99_ns` |
+| mixed run, 8 clients, requests per second | 2610 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `rps` |
+| mixed run, 8 clients, median latency, nanoseconds | 807958 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `median_ns` |
+| mixed run, 8 clients, nearest-rank tail latency, nanoseconds | 13120416 | `m8-server-load.txt` | `run mode=mixed clients=8 ` | `p99_ns` |
+| mixed run, 16 clients, requests per second | 2681 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `rps` |
+| mixed run, 16 clients, median latency, nanoseconds | 4811625 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `median_ns` |
+| mixed run, 16 clients, nearest-rank tail latency, nanoseconds | 24903625 | `m8-server-load.txt` | `run mode=mixed clients=16 ` | `p99_ns` |
 | kill -9 loop rounds | 100 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `rounds` |
 | kill -9 loop writer connections | 4 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `writers` |
-| kill -9 loop acknowledged users | 10715 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `acked_users` |
-| kill -9 loop acknowledged friendships | 5156 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `acked_friendships` |
+| kill -9 loop acknowledged users | 9610 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `acked_users` |
+| kill -9 loop acknowledged friendships | 4606 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `acked_friendships` |
 | kill -9 loop acknowledged changes missing | 0 | `m8-kill9-net.txt` | `SUMMARY rounds=` | `missing` |
