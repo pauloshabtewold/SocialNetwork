@@ -80,12 +80,22 @@ Result<Lsn> decodeHeader(const std::string& path, std::span<const std::byte> hea
 // ends the log (short, bad length or count, bad CRC32 or an unexpected LSN).
 using RecordBytes = std::optional<std::vector<std::byte>>;
 
+// Whether readRecordAt checks each image's page id and checksum after the
+// record CRC32. Skip is safe only for a record the WriteAheadLog::open scan
+// already read with Verify: the record CRC32 covers every image byte, so a
+// record that still matches it holds the images the scan proved consistent.
+// That holds for replay because it runs only during recovery at open
+// (recoverStore, src/storage/recovery.cpp), over the records that open
+// scanned; a caller replaying records appended after open must use Verify.
+enum class ImageCheck { Verify, Skip };
+
 // post: the record at offset when it is valid and has LSN expected; nothing
-//       when it ends the log; IoError on a failed read; Corruption naming the
-//       LSN and page when the CRC32 matches but an image is inconsistent,
-//       which only a writer bug or tampering can produce
+//       when it ends the log; IoError on a failed read; with Verify,
+//       Corruption naming the LSN and page when the CRC32 matches but an
+//       image is inconsistent, which only a writer bug or tampering can
+//       produce
 Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t offset,
-                                 Lsn expected) {
+                                 Lsn expected, ImageCheck check) {
     std::array<std::byte, kWalRecordHeaderSize> header{};
     const std::int64_t gotHeader =
         readFully(fd, header.data(), header.size(), static_cast<off_t>(offset));
@@ -114,6 +124,9 @@ Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t 
     if (getU32(bytes, 0) != crc32(bytes.subspan(kRecordChecksumBytes)) ||
         getU64(bytes, kRecordLsnOffset) != expected) {
         return RecordBytes{};
+    }
+    if (check == ImageCheck::Skip) {
+        return RecordBytes(std::move(record));
     }
     for (std::size_t i = 0; i < count; ++i) {
         const PageId id = getU64(bytes, imageOffset(i));
@@ -280,7 +293,8 @@ Result<WriteAheadLog> WriteAheadLog::open(const std::string& path) {
 
 Status WriteAheadLog::scanRecords() {
     while (true) {
-        Result<RecordBytes> record = readRecordAt(fd_.get(), path_, endOffset_, nextLsn_);
+        Result<RecordBytes> record =
+            readRecordAt(fd_.get(), path_, endOffset_, nextLsn_, ImageCheck::Verify);
         if (!record.ok()) {
             return record.status();
         }
@@ -342,7 +356,8 @@ Status WriteAheadLog::replay(
     const std::function<Status(Lsn, std::span<const PageImage>)>& apply) const {
     std::uint64_t offset = kWalHeaderSize;
     for (Lsn lsn = startLsn_; lsn < nextLsn_; ++lsn) {
-        Result<RecordBytes> record = readRecordAt(fd_.get(), path_, offset, lsn);
+        Result<RecordBytes> record =
+            readRecordAt(fd_.get(), path_, offset, lsn, ImageCheck::Skip);
         if (!record.ok()) {
             return record.status();
         }
