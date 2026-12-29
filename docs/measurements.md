@@ -865,7 +865,7 @@ The SQLite engine runs in WAL mode with `synchronous=FULL` and memory mapping of
 cache sized from the database file, as the `pools` line shows; its `open` line is the reopen of
 the closed database. That reopen times `sqlite3_open_v2` and the prepare of the three lookup
 statements, which read the schema and no data pages, so it is not comparable to graphstore's open
-rows, which check every data page and build the index. `tools/baseline/README.md` holds the schema and settings. Write latency per
+rows, which read every record page and check the index against the records. `tools/baseline/README.md` holds the schema and settings. Write latency per
 operation is not compared.
 
 Map engine:

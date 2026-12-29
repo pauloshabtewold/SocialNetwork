@@ -40,8 +40,8 @@ sh tools/baseline/baseline_time.sh build-baseline/tools/baseline/graphstore_base
 
 The sqlite `open` time covers `sqlite3_open_v2` and the prepare of the three
 lookup statements, which read the schema and no data pages, so it is not
-comparable to graphstore's open times, which check every data page and build the
-index.
+comparable to graphstore's open times, which read every record page and check the
+index against the records.
 
 The map engine prints no `open` or `pools` line: an in-memory map has no file to
 reopen or cache. The hash of each kind equals `graphstore_warm_lookup`'s for the
