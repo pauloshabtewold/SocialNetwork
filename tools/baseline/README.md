@@ -12,8 +12,10 @@ numbers have a point of comparison.
   `SQLite::SQLite3` before CMake 4.1). Nothing under `src/` and no
   default target links it; the `M7_M003_S2` ctest fails when one does.
 - SQLite comes from the platform: the macOS SDK (`sqlite3.h` and `libsqlite3` ship
-  with Xcode's command line tools) or a system `libsqlite3` on Linux. Nothing is
-  installed for it, and no CI job builds this target.
+  with Xcode's command line tools) or a system `libsqlite3` on Linux. A local
+  macOS build installs nothing for it. In CI, the `baseline` job in
+  `.github/workflows/baseline.yml` installs `libsqlite3-dev` on the runner and
+  builds and runs the `M7_M003` tests.
 
 ## Build and run
 
