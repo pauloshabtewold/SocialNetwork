@@ -28,6 +28,7 @@
 // pass, 2 usage, 4 a file or SQLite error.
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -451,8 +452,32 @@ private:
     // no memory map, so reads go through SQLite's page cache as graphstore's
     // go through its pools.
     bool configure() {
-        return exec("PRAGMA journal_mode=WAL") && exec("PRAGMA synchronous=FULL") &&
-               exec("PRAGMA mmap_size=0");
+        return setWalMode() && exec("PRAGMA synchronous=FULL") && exec("PRAGMA mmap_size=0");
+    }
+
+    // post: true when SQLite reports journal mode wal; otherwise false with
+    //       the reported mode printed, since SQLite keeps the old mode with
+    //       SQLITE_OK when WAL cannot be set
+    bool setWalMode() {
+        const char* sql = "PRAGMA journal_mode=WAL";
+        Statement statement;
+        if (!prepare(sql, statement)) {
+            return false;
+        }
+        const int rc = sqlite3_step(statement.get());
+        if (rc != SQLITE_ROW) {
+            return check(rc == SQLITE_DONE ? SQLITE_MISUSE : rc, sql);
+        }
+        const unsigned char* text = sqlite3_column_text(statement.get(), 0);
+        std::string mode = text != nullptr ? reinterpret_cast<const char*>(text) : "";
+        std::string lower = mode;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower != "wal") {
+            fail(kExitError, path_ + ": journal_mode is '" + mode + "', want wal");
+            return false;
+        }
+        return true;
     }
 
     bool exec(const std::string& sql) {
