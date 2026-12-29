@@ -1,0 +1,17 @@
+args build-release build-release/m8meas build-release/m8out --users 100000 --friendships 500000 --seed 20261225 --requests 20000 --clients 1,2,4,8,16
+step generate exit=0
+step load exit=0
+step server-start exit=0
+step run-read-1 exit=0
+step run-read-2 exit=0
+step run-read-4 exit=0
+step run-read-8 exit=0
+step run-read-16 exit=0
+step run-mixed-1 exit=0
+step run-mixed-2 exit=0
+step run-mixed-4 exit=0
+step run-mixed-8 exit=0
+step run-mixed-16 exit=0
+step server-stop exit=0
+step verify exit=0
+step stats exit=0

@@ -1,0 +1,113 @@
+# tools/server
+
+`graphstore_server` serves one GraphStore store to other processes over TCP. `graphstore_client`
+sends it commands, one at a time or as a stdin session, and `graphstore_loadgen` drives it from
+many connections for the load test and the network `kill -9` loop. All three are built on the
+`graphstore_server_core` library (`protocol.h`, `server.h`, `client.h`), which serves a
+`DurableNetwork` through the command code of `graphstore_cli_core` and uses only the C++ standard
+library and POSIX sockets.
+
+## Protocol
+
+GSP1, every integer unsigned and big-endian:
+
+- The client opens with the four bytes `G` `S` `P` `1`.
+- Every later message, in either direction, is a frame: a u32 payload length, then the payload.
+- The server answers the magic with a greeting response: code 0, stdout
+  `graphstore_server protocol=1` and a line end, empty stderr.
+- A request payload is one command line as `graphstore shell` reads it, without the store word.
+  The server splits it with `splitWords`, as the shell does: on spaces, tabs and carriage
+  returns, with no quoting or escapes.
+- A response payload is a u8 exit code, a u32 stdout length, the stdout bytes, and then the stderr
+  bytes, which fill the rest of the payload.
+- Caps: a request payload of up to 65536 bytes is served; a longer length is answered with code 6
+  before its payload is read, and the connection is closed. A client refuses a response payload
+  above 268435456 bytes.
+- Codes: 0 to 4 are the exit codes of the `graphstore` CLI (0 done, 2 usage, 3 users file, 4 store
+  error); a stdin session of `graphstore_client` exits 1 when a command failed. 5 means busy: the
+  server is at its connection cap, sends one code 5 frame naming the cap instead of a greeting and
+  closes. 6 means a protocol or connection error: a bad magic or an oversized request gets one
+  code 6 frame naming the reason before the close, and the client programs exit 6 when they cannot
+  connect or the server ends a connection mid-frame. `graphstore_server` itself exits 6 when it
+  cannot bind or listen on its address or cannot block its stop signals, and 4 when `poll` on its
+  listening socket fails, as for a store error.
+
+`load` is refused with code 2 and
+`load: not served over the network; load the store with graphstore load before starting the server`.
+
+## Invariants
+
+- An acknowledged write is durable. The server sends a response only after the command returned,
+  and a command prints `added` or `removed` only after the store synced the log record, so an
+  acknowledged change survives `kill -9` of the server as a printed CLI line does.
+- Lock order: the server gate, then the `DurableNetwork` latch, then the store latch. The gate is
+  taken once per request around the whole command and never inside a `DurableNetwork` call.
+- `add-user`, `add-friend`, `remove-friend` and `checkpoint` hold the gate alone; every other
+  command holds it shared. `user` and `stats` read `DurableNetwork::network()` without a latch,
+  so no change may run beside them. A new command that changes the store joins that list in
+  `server.cpp`.
+- Each socket is closed only by the thread that owns it: the acceptor for a busy connection, the
+  connection's own thread otherwise. A connection's thread frees its slot as it exits.
+- SIGPIPE never kills a process: the sockets send with `MSG_NOSIGNAL` or set `SO_NOSIGPIPE`, and
+  the three programs ignore SIGPIPE as well.
+- A response is built in full before it is sent, and stopping the server never interrupts a send,
+  so a stop leaves no truncated frame. The stop therefore waits for a peer that has stopped
+  reading a large response until that peer reads on or goes away, and SIGTERM can then leave the
+  process waiting; an operator who cannot wait sends SIGKILL, which the durability invariant
+  above makes safe.
+- `graphstore_client` joins its argument words with spaces and the server splits the line again,
+  so an argument that holds whitespace arrives as several words. A name in `add-user` still gets
+  the CLI's answer, because `add-user` joins its name words with single spaces either way, but an
+  argument with a tab or carriage return, which the CLI refuses, or a number argument holding a
+  space does not.
+
+## Decisions
+
+- One thread per connection under a cap (`--max-connections`, default 64), not an event loop:
+  blocking reads and writes keep each request path straight and checkable under
+  ThreadSanitizer, and a `poll` reactor or `epoll`/`kqueue` would need two backends or a hand-off
+  queue for a handful of load clients. Over the cap a client gets a busy frame at once instead of
+  waiting.
+- The gate is `storage::SharedLatch`, not `std::shared_mutex`: glibc's rwlock prefers readers, so
+  writers could starve on the Linux CI while macOS behaves otherwise. `DurableNetwork` already
+  runs one writer at a time, so the gate costs no write concurrency.
+- `stop()` writes one byte to a pipe that is never drained. The acceptor and every connection
+  poll it beside their socket, so one write wakes all of them on Linux and macOS alike; waking a
+  blocked read with `shutdown` or `close` behaves differently between the two and races with fd
+  reuse. SIGINT and SIGTERM are blocked in every thread and taken by one thread with `sigwait`,
+  which can call `stop()` like any other code.
+- `load` is refused: it reads any path on the server's machine and echoes that file's diagnostics,
+  and its holds-users check and replace are two steps a concurrent write can split.
+- Loopback and a kernel-chosen port by default: there is no authentication or TLS, and port 0
+  lets parallel tests and scripts never collide. Scripts read the port from the `listening` line.
+  Hosts are IPv4 literals parsed with `inet_pton`, so no name resolver is needed.
+- `TCP_NODELAY` on every connection: each request and response is one small write, and with
+  Nagle's algorithm and delayed acknowledgements the load test would time TCP timers.
+- No idle timeout: an idle client keeps its slot until it disconnects or the server stops. The
+  cap and the loopback default bound that, and a timeout would add a second clock to every read.
+- `graphstore_loadgen` and the load scripts live here, not in `tools/bench`, because they need
+  this directory's socket client and its socket include allow-list.
+- The store checks of the CLI (`storeExists`, `checkStoreForOpen` in `tools/cli/commands.h`) run
+  before the server opens a store, because `DurableNetwork::open` would create a missing store or
+  hide a lost data file.
+
+## Scripts
+
+- `sh tools/server/m8_suite.sh <build-dir> <workdir> <outdir> --users N --friendships M --seed S
+  --requests R --clients C1,C2,...` generates and loads one store, starts one server, runs
+  `graphstore_loadgen run` in read mode and then mixed mode for each client count, stops the
+  server and verifies the store. It writes `<outdir>/m8-suite.txt` (the args line and one
+  `step <name> exit=<code>` line per step) and `<outdir>/m8-server-load.txt` (the args, machine,
+  info, load, listening, run, stopped, verify, stats and open lines). It refuses a non-empty
+  workdir or outdir and deletes nothing.
+- `sh tools/server/net_kill9_loop.sh <build-dir> <workdir> --rounds R --seed S --writers W
+  --users U --friendships F` kills the server with `kill -9` at a seeded moment in each round
+  while `graphstore_loadgen writer` writes through it, then checks every acknowledged change. It
+  gives the writer the seed plus the round number, and the writer puts that seed in every user
+  name it adds (`k9 s<S> w<i> n<k>`), so a user lost in one round whose id a later round reuses
+  cannot pass the name check. It prints one `round` line per round and a `SUMMARY` line, and
+  exits 1 at the first round that lost an acknowledged change.
+- `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
+  writer ack logs through one `graphstore shell` session and prints
+  `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is
+  missing and `verify` passed.

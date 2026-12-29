@@ -9,17 +9,23 @@ whole store with an atomic snapshot, a synced temporary file renamed over the ol
 users and friendships through an on-disk B+ tree index, and several threads can share one store:
 reads run in parallel with each other, while a change holds the store alone. Posts are not stored.
 A command-line tool, `graphstore`, loads data and runs graph queries, one command at a time or in
-an interactive shell. The engine uses only the C++ standard library and the operating system. The
-project and its GitHub repo are named graphstore
+an interactive shell. A small TCP server, `graphstore_server`, serves a store to other processes
+with its own length-prefixed protocol. The engine uses only the C++ standard library and the
+operating system. The project and its GitHub repo are named graphstore
 ([github.com/pauloshabtewold/graphstore](https://github.com/pauloshabtewold/graphstore)).
 
 ## Architecture
 
 ```
-  graphstore (tools/cli)          bench programs and scripts (tools/bench,
-  one command or a shell          tools/lookup, tools/crash)
-              |                                 |
-              +----------------+----------------+
+  graphstore_client, graphstore_loadgen
+              |  GSP1 frames over TCP
+              v
+  graphstore_server   graphstore (tools/cli)   bench programs and scripts
+  (tools/server):     one command or a shell   (tools/bench, tools/lookup,
+  server gate, one                             tools/crash)
+  thread per client
+              |                |                    |
+              +----------------+--------------------+
                                |
                                v
               DurableNetwork (src/db): ids, latch, durable changes
@@ -110,6 +116,38 @@ users file with problems; 4 a store error, including a refusal by the store such
 that already exists. One process opens a store at a time: a second `graphstore` on a store a shell
 holds exits with 4 and names the store.
 
+## Server
+
+`graphstore_server` (`tools/server`) opens one store and serves it over TCP:
+
+- `graphstore_server <store> [--host H] [--port P] [--max-connections N]` refuses a missing store
+  or a lost data file with the CLI's messages, then listens on the loopback address by default.
+  With the default port the kernel picks a free one, and the server prints it on one `listening`
+  line before it answers anyone.
+- `graphstore_client [--host H] --port P <command> [args]` sends one command and prints exactly
+  what `graphstore <command> <store> [args]` prints, with the same exit code. It joins its
+  arguments with spaces and the server splits the line again, so an argument arrives as several
+  words when it holds whitespace: a name in `add-user` still matches the CLI, but an argument
+  with a tab or carriage return, which the CLI refuses, or a number argument holding a space does
+  not. Without a command it reads commands from stdin like `graphstore shell`.
+- `graphstore_loadgen` drives the server from several connections: timed read and mixed runs, and
+  a writer for the `kill -9` loop.
+
+The protocol, GSP1, is described byte for byte in [tools/server/README.md](tools/server/README.md):
+the client opens with four magic bytes, and every message after that is a frame of a big-endian
+length and a payload. A request is one command line, split on spaces, tabs and carriage returns
+as `graphstore shell` splits it, with no quoting; a response carries the exit code, stdout and
+stderr together. Each request runs the CLI's command code under a server-wide latch, so a network
+answer is the CLI answer for the same words. `load` is refused over the network; load the store
+with `graphstore load` before starting the server. A change the server acknowledged is durable,
+as a printed `added` line is in the CLI. SIGINT or SIGTERM stops the server: requests in flight
+finish and send their answers, the store is closed, and it exits 0.
+
+Exit codes beyond the CLI's: 5 when the server is at its connection cap (busy), 6 for a
+connection or protocol error, such as no server at the port, a server that closed mid-answer, a
+port that cannot be bound, or stop signals the server cannot block. A failed `poll` on the
+server's listening socket exits 4, as a store error does.
+
 ## The graph engine
 
 `src/graph/network.h` / `src/graph/network.cpp` own the graph. Users are stored in a `users_` vector and each
@@ -152,10 +190,13 @@ src/db/               library graphstore_db: saves and loads a Network through t
                       DurableNetwork keeps one in a durable store
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
+tests/server_tools/   server protocol and server tests, program smokes and milestone 8 docs checks
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list; tsan_suite.sh, which runs the tests under
                       ThreadSanitizer
 tools/cli/            graphstore, the command-line tool and shell
+tools/server/         graphstore_server, graphstore_client and graphstore_loadgen over the
+                      GSP1 protocol, and the load and kill -9 scripts that drive them
 tools/bench/          graphstore_graph_bench, which times graph queries, and the benchmark
                       scripts, with bench_suite.sh running the whole suite
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
@@ -442,12 +483,23 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    checks each logged image once and reads each data page once; measured before and after at ten
    times the milestone 6 size, beside a `std::unordered_map` and a SQLite baseline, in
    [docs/measurements.md](docs/measurements.md).
+8. TCP server (done): `graphstore_server` serves a store over its own length-prefixed protocol,
+   one thread per client under a cap, with `graphstore_client` and a load generator; load runs
+   and a `kill -9` loop over the network are in [docs/measurements.md](docs/measurements.md),
+   explained in [part 7 of the study guide](docs/study-guide/07-server.md).
 
 ## Limits
 
 - no GUI: the Qt app was dropped and is kept in git history; the demo is the `graphstore` CLI
   shell
-- no networking: GraphStore is an in-process C++ library, not a server
+- no networking beyond `graphstore_server`: one TCP listener with its own protocol, no TLS, no
+  authentication and no remote load
+- the server has no idle timeout: an idle client keeps its connection slot until it disconnects
+  or the server stops
+- the server and its clients take IPv4 addresses written as numbers only; names are not resolved
+- stopping the server waits for a client that has stopped reading a large response, because a
+  send in progress is never interrupted; an operator who cannot wait sends SIGKILL, which loses
+  no acknowledged change
 - no query language: the shell takes fixed commands with arguments, and the library takes C++ calls
 - no replication
 - no multi-step transactions
@@ -511,6 +563,7 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - [Study guide, part 4: B+ tree index](docs/study-guide/04-btree-index.md)
 - [Study guide, part 5: concurrency](docs/study-guide/05-concurrency.md)
 - [Study guide, part 6: command-line tool and benchmarks](docs/study-guide/06-cli-benchmarks.md)
+- [Study guide, part 7: TCP server and wire protocol](docs/study-guide/07-server.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)
