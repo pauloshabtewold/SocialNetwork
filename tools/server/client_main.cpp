@@ -6,8 +6,10 @@
 // With a command it prints the server's stdout and stderr for that command
 // unchanged and exits with its code, so a script can swap graphstore for
 // graphstore_client. The words are joined with spaces and the server splits
-// the line on whitespace, so an argument that holds whitespace arrives as
-// several words, unlike in the CLI. Without one it reads commands from stdin like
+// the line again on spaces, tabs and CRs, so an argument holding one arrives
+// as several words. A name in add-user still gets the CLI's answer; an
+// argument with a tab or CR, which the CLI refuses, or a number argument
+// holding a space does not. Without a command it reads commands from stdin like
 // graphstore shell: blank lines and lines starting with # are skipped, quit or
 // exit ends it, and each stderr line of a failed command is prefixed with
 // 'error <command>: '. The flags come before the command words.

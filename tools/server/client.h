@@ -45,6 +45,8 @@ public:
 
 private:
     Connection(int fd, std::string where);
+    // post: the next response frame on fd_, decoded; nothing with error set
+    //       otherwise
     std::optional<Response> receive(ClientError& error);
 
     int fd_ = -1;

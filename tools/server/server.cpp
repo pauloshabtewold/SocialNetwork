@@ -67,6 +67,8 @@ bool setNonBlocking(int fd, bool nonBlocking) {
 // frame before its socket is closed.
 constexpr int kErrorLingerMs = 1000;
 
+// post: whether words names a command that changes the store; those hold the
+//       gate alone because user and stats read network() without a latch
 bool needsExclusive(const std::vector<std::string>& words) {
     return !words.empty() && std::find(kExclusiveCommands.begin(), kExclusiveCommands.end(),
                                        words[0]) != kExclusiveCommands.end();
@@ -276,6 +278,7 @@ bool Server::acceptOne() {
     return true;
 }
 
+// post: fd served and closed, *done set and the connection's slot freed
 void Server::serveConnection(int fd, std::atomic<bool>* done) {
     if (converse(fd)) {
         closeAfterReply(fd, wakeRead_, kErrorLingerMs);
@@ -326,6 +329,8 @@ bool Server::converse(int fd) {
     }
 }
 
+// post: the response to one request line: the load refusal, or the runner's
+//       code, stdout and stderr, run under the gate
 Response Server::answer(const std::string& line) {
     const std::vector<std::string> words = cli::splitWords(line);
     if (!words.empty() && words[0] == "load") {

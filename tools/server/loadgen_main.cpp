@@ -32,8 +32,9 @@
 // repeats a pair, so every write must succeed and a failed one is a real
 // error.
 //
-// Exit codes: 0 done with no failed request, 1 a request failed, 2 usage,
-// 6 a connection cannot be opened.
+// Exit codes: 0 done with no failed request; 1 a request failed or, for run,
+// the store holds no users; 2 usage or an ack log that cannot be opened; 6 a
+// connection cannot be opened or, for run, the server's stats cannot be read.
 
 #include <algorithm>
 #include <atomic>
@@ -328,9 +329,10 @@ void runClient(Connection& connection, const RunArgs& args, std::uint64_t index,
     }
 }
 
-// post: the run line on stdout; 0, or kExitFailed when a request failed or
-//       the store holds no users, or kExitProtocol when the server cannot be
-//       reached or asked for its stats
+// post: after the clients ran, the run line on stdout and 0, or kExitFailed
+//       when a request failed. Before any run line: kExitFailed when the store
+//       holds no users, kExitProtocol when the server cannot be reached or
+//       asked for its stats
 int run(const RunArgs& args) {
     const std::optional<std::uint64_t> users = storeUsers(args.target);
     if (!users) {
@@ -471,7 +473,8 @@ void writeUntilGone(Connection& connection, std::uint64_t index, AckLog& log, Ta
 
 // post: every writer ended and the acknowledged counts on stdout; 0, or
 //       kExitFailed when a write was refused, answered unexpectedly or could
-//       not be logged
+//       not be logged. kExitUsage when the ack log cannot be opened,
+//       kExitProtocol when a connection cannot be opened
 int writer(const WriterArgs& args) {
     // Opened before any connection, so the kill -9 loop always finds the file.
     AckLog log(args.ackLog);

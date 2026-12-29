@@ -13,7 +13,8 @@
 //
 // Exit codes: 0 stopped by a signal, 2 usage or a bad argument, 4 a store
 // error (no store at the path, a lost data file, a store another process
-// holds, a failed close) or a failed poll on the listener, 6 the address
+// holds, a failed close) or a failed poll on the listener (the store is open by
+// then and is closed, as for a failed close), 6 the address
 // cannot be bound or listened on, or the stop signals cannot be blocked.
 
 #include <chrono>

@@ -7,13 +7,14 @@
 // A client opens with the four bytes of kMagic. After them every message in
 // either direction is a frame: a u32 big-endian payload length, then the
 // payload. The server's first frame is a greeting response. A request payload
-// is one command line in shell syntax, without the store word. A response
-// payload is a u8 exit code, a u32 big-endian stdout length, the stdout bytes
-// and then the stderr bytes (the rest of the payload). The CLI prints a
-// command's answer as one or more lines on two streams with no end marker, so
-// a length prefix is what tells a client where one answer ends, and one frame
-// carrying code, stdout and stderr together lets a client print exactly what
-// the graphstore CLI prints for the same line.
+// is one command line without the store word, split on spaces, tabs and CRs
+// as graphstore shell splits it, with no quoting. A response payload is a u8
+// exit code, a u32 big-endian stdout length, the stdout bytes and then the
+// stderr bytes (the rest of the payload). The CLI prints a command's answer
+// as one or more lines on two streams with no end marker, so a length prefix
+// is what tells a client where one answer ends, and one frame carrying code,
+// stdout and stderr together lets a client print exactly what the graphstore
+// CLI prints for the same line.
 
 #include <array>
 #include <cstddef>
