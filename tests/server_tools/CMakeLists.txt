@@ -745,3 +745,83 @@ want_err "127.0.0.1:$FREE" "graphstore_loadgen writer to a port with no listener
 finish || exit 1
 echo "M-003-S6-gjiu PASS"
 ]=])
+
+# Documentation and raw-file checks for milestone 8. Each M8_4S<n> test runs
+# server_docs_test.cmake for one scenario against the source tree, with its
+# own work dir under this build dir.
+function(graphstore_server_docs_test name scenario)
+  add_test(NAME ${name}
+    COMMAND ${CMAKE_COMMAND}
+      -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+      -DSCENARIO=${scenario}
+      -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${name}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/server_docs_test.cmake
+  )
+endfunction()
+
+# M-004-S1-gjiu normal: docs/measurements.md names m8-suite.txt,
+# m8-server-load.txt and m8-kill9-net.txt; each raw file's first line is
+# 'args ' plus the documented command; m8-server-load.txt holds ten run lines
+# with requests=20000 errors=0 and info build_type=Release sanitizers=none
+# ndebug=yes; m8-suite.txt holds every step with exit=0; m8-kill9-net.txt
+# holds 100 round lines and a SUMMARY line with rounds=100 and missing=0; no
+# m8 raw file holds an absolute path, a home-dir path or the proofs path.
+graphstore_server_docs_test(M8_4S1_rawFilesHoldTheRuns_M-004-S1-gjiu S1)
+
+# M-004-S2-gjiu normal: every multi-digit number in the milestone 8 sections
+# of docs/measurements.md is a whole number in a named m8 raw file, and each
+# of the 37 rows of '## Summary, milestone 8' equals the field on the one raw
+# line with its prefix.
+graphstore_server_docs_test(M8_4S2_m8SectionsTraceToRaw_M-004-S2-gjiu S2)
+
+# M-004-S3-gjiu edge: README '## Server', Roadmap item 8, Layout, Limits and
+# More; docs/study-guide/07-server.md title and h3 headings as part 6;
+# tools/bench/README.md '## Layout for M8' names tools/server.
+graphstore_server_docs_test(M8_4S3_readmeServerDocs_M-004-S3-gjiu S3)
+
+# M-004-S4-gjiu error: on a copy of the docs with one m8 number changed and
+# one Summary value replaced, the trace and Summary checks report exactly
+# that number and that row.
+graphstore_server_docs_test(M8_4S4_checkerReportsDoctored_M-004-S4-gjiu S4)
+
+# M-004-S5-gjiu keep: docs/measurements.md begins with the bytes of main
+# 953169f (61970 bytes, SHA-256 below, through '## Summary, milestone 7'),
+# whatever follows them starts a new '## ' section, and every pre-existing
+# docs ctest directory passes. RUN_SERIAL keeps the nested ctest runs from
+# sharing work dirs with a parallel run of the same tests.
+add_test(NAME M8_4S5_lockedDocsKeepPassing_M-004-S5-gjiu
+  COMMAND sh -c [=[
+ctest=$1; B=$2; D=$3; S=$4; cmake=$5
+rm -rf -- "$D" && mkdir -p -- "$D" || { echo "FAIL setup"; exit 1; }
+sha() { "$cmake" -E sha256sum "$1" | cut -d' ' -f1; }
+head -c 61970 "$S/docs/measurements.md" > "$D/m7-prefix.md"
+[ "$(sha "$D/m7-prefix.md")" = f5d0e4831406c121f6f69dd6ce1be2f291f2593b6ef23d5cef9326d8695696d5 ] ||
+  echo "FAIL docs/measurements.md does not begin with its main 953169f bytes through the milestone 7 Summary"
+tail -c +61971 "$S/docs/measurements.md" > "$D/rest.md"
+if [ -s "$D/rest.md" ]; then
+  first=$(grep -v -m 1 '^$' "$D/rest.md")
+  case $first in
+    '## '*) ;;
+    *) echo "FAIL text after the milestone 7 Summary does not start a new section: $first" ;;
+  esac
+fi
+for dir in docs docs_wal docs_index docs_concurrency docs_measure docs_final docs_readme docs_m7 bench_m7; do
+  "$ctest" --test-dir "$B/tests/$dir" --no-tests=error --output-on-failure > "$D/run.txt" 2>&1
+  rc=$?
+  sed 's/FAIL/F_AIL/g' "$D/run.txt"
+  [ "$rc" -eq 0 ] || echo "FAIL ctest tests/$dir exit $rc"
+  grep -qE '^100% tests passed' "$D/run.txt" || echo "FAIL ctest tests/$dir did not pass every test"
+done
+echo "M-004-S5-gjiu done"
+]=] sh
+    ${CMAKE_CTEST_COMMAND}
+    ${CMAKE_BINARY_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}/M8_4S5_lockedDocsKeepPassing_M-004-S5-gjiu
+    ${PROJECT_SOURCE_DIR}
+    ${CMAKE_COMMAND}
+)
+set_tests_properties(M8_4S5_lockedDocsKeepPassing_M-004-S5-gjiu PROPERTIES
+  TIMEOUT 1800
+  RUN_SERIAL TRUE
+  PASS_REGULAR_EXPRESSION "M-004-S5-gjiu done"
+  FAIL_REGULAR_EXPRESSION "FAIL")
