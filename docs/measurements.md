@@ -975,8 +975,10 @@ scale threads=8 permille=10979
 agree equal=1
 ```
 
-The threads=1 row runs first in each run and includes the warm-up of the pools, so the scale
-line for threads=2 overstates how reads scale from 1 thread to 2.
+The threads=1 row runs first after the load. Each row opens a fresh store and makes about the
+same disk reads, as the data_reads and index_reads fields show, so the extra wall time of the
+threads=1 row is a first-run cost outside the pools, and the scale line for threads=2 is not a
+scaling claim.
 
 Graph query time, raw output: `docs/measurements/m7-before-graph-large.txt`,
 `docs/measurements/m7-after-graph-large.txt`, `docs/measurements/m7-before-graph-small.txt` and

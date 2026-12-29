@@ -269,7 +269,9 @@ block is written by `sh tools/docs/readme_numbers.sh --write` and holds the head
 milestone 7 summary table in [docs/measurements.md](docs/measurements.md); its first paragraph
 names where each part is copied from. A ctest regenerates the block and checks each value against
 its raw file, so a number here cannot drift from its measurement. The read speed with 1 thread
-runs first and includes the warm-up, so its ratio to the 2-thread row overstates how reads scale.
+runs first after the load and pays a first-run cost outside the pools, since every row opens a
+fresh store and makes about the same disk reads, so its ratio to the 2-thread row is not a
+scaling claim.
 The SQLite baseline reopen reads the schema and no data pages, so it is not comparable to the
 graphstore open rows. The full measured values, with
 the raw output, are in [docs/measurements.md](docs/measurements.md).
