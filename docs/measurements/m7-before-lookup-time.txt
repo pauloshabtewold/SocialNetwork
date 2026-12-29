@@ -1,0 +1,21 @@
+args build-release/tools/lookup/graphstore_lookup build-release/m7meas-before/lookup-time 1000000 5000000 1000 20261225
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+loaded users=1000000 friendships=5000000 friend_records=10000000 data_pages=59876 index_pages=44248 index_rebuilt=0
+load load_us=9241021 open_us=4293290
+lookup kind=findUser path=index n=1000 min_ns=3167 median_ns=290791 p99_ns=31119041 max_ns=53965416 total_ns=1082328436 data_reads=996 index_reads=1079 hash=18294596519955999764
+lookup kind=findUser path=scan n=1000 min_ns=88833 median_ns=61742792 p99_ns=119180584 max_ns=142474375 total_ns=59752633324 data_reads=5435250 index_reads=0 hash=18294596519955999764
+lookup kind=friendsOf path=index n=1000 min_ns=13583 median_ns=281375 p99_ns=3033833 max_ns=10051666 total_ns=611333064 data_reads=0 index_reads=1924 hash=6293865794987627306
+lookup kind=friendsOf path=scan n=1000 min_ns=573391166 median_ns=574852542 p99_ns=650628167 max_ns=698675875 total_ns=581117058920 data_reads=49262000 index_reads=0 hash=6293865794987627306
+lookup kind=isFriend path=index n=1000 min_ns=3000 median_ns=261667 p99_ns=1792500 max_ns=2540125 total_ns=541245466 data_reads=0 index_reads=1870 hash=7055057276295054757
+lookup kind=isFriend path=scan n=1000 min_ns=355084 median_ns=573437792 p99_ns=631791250 max_ns=656331167 total_ns=433298652911 data_reads=36784318 index_reads=0 hash=7055057276295054757
+agree kind=findUser equal=1
+agree kind=friendsOf equal=1
+agree kind=isFriend equal=1
