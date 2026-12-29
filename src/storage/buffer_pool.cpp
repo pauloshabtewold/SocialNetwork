@@ -8,7 +8,8 @@
 #include "storage/wal.h"
 
 // A resident page is in exactly one of two states: pinned (pins > 0, not in
-// lru_) or unpinned (in lru_). pin and unpin move it between them. A loading
+// the LRU list) or unpinned (in the LRU list). pin and unpin move it between
+// them. A loading
 // page is pinned by the thread reading it, so it is never an eviction victim.
 
 namespace graphstore::storage {
@@ -154,11 +155,11 @@ Result<BufferPool::FrameId> BufferPool::claimFrame() {
         freeFrames_.pop_back();
         return frame;
     }
-    if (lru_.empty()) {
+    if (lruHead_ == kNoFrame) {
         return Status(StatusCode::PoolFull,
                       "buffer pool: all " + std::to_string(frames_.size()) + " frames are pinned");
     }
-    const FrameId victim = lru_.front();
+    const FrameId victim = lruHead_;
     FrameMeta& meta = frames_[victim];
     if (meta.dirty) {
         // On a failed write the victim keeps its frame, its bytes and its
@@ -168,8 +169,7 @@ Result<BufferPool::FrameId> BufferPool::claimFrame() {
             return written;
         }
     }
-    lru_.pop_front();
-    meta.inLru = false;
+    lruRemove(victim);
     pageTable_.erase(meta.page);
     ++stats_.evictions;
     return victim;
@@ -210,16 +210,47 @@ void BufferPool::install(FrameId frame, PageId id, bool dirty) {
     meta.page = id;
     meta.dirty = dirty;
     meta.pins = 0;
+    meta.lruPrev = kNoFrame;
+    meta.lruNext = kNoFrame;
     meta.inLru = false;
     pageTable_[id] = frame;
     pin(frame);
 }
 
+void BufferPool::lruPushBack(FrameId frame) {
+    FrameMeta& meta = frames_[frame];
+    meta.lruPrev = lruTail_;
+    meta.lruNext = kNoFrame;
+    if (lruTail_ == kNoFrame) {
+        lruHead_ = frame;
+    } else {
+        frames_[lruTail_].lruNext = frame;
+    }
+    lruTail_ = frame;
+    meta.inLru = true;
+}
+
+void BufferPool::lruRemove(FrameId frame) {
+    FrameMeta& meta = frames_[frame];
+    if (meta.lruPrev == kNoFrame) {
+        lruHead_ = meta.lruNext;
+    } else {
+        frames_[meta.lruPrev].lruNext = meta.lruNext;
+    }
+    if (meta.lruNext == kNoFrame) {
+        lruTail_ = meta.lruPrev;
+    } else {
+        frames_[meta.lruNext].lruPrev = meta.lruPrev;
+    }
+    meta.lruPrev = kNoFrame;
+    meta.lruNext = kNoFrame;
+    meta.inLru = false;
+}
+
 void BufferPool::pin(FrameId frame) {
     FrameMeta& meta = frames_[frame];
     if (meta.pins == 0 && meta.inLru) {
-        lru_.erase(meta.lruPos);
-        meta.inLru = false;
+        lruRemove(frame);
     }
     ++meta.pins;
 }
@@ -229,8 +260,7 @@ void BufferPool::unpin(FrameId frame) {
     FrameMeta& meta = frames_[frame];
     --meta.pins;
     if (meta.pins == 0) {
-        meta.lruPos = lru_.insert(lru_.end(), frame);
-        meta.inLru = true;
+        lruPushBack(frame);
     }
 }
 
