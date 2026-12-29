@@ -213,8 +213,7 @@ DurableStore::DurableStore(OpenKey, std::string path, DurableOptions options)
       indexPath_(indexPathFor(path_)),
       options_(options) {}
 
-Result<std::unique_ptr<DurableStore>> DurableStore::open(const std::string& path,
-                                                         DurableOptions options) {
+Status DurableStore::checkOptions(const std::string& path, const DurableOptions& options) {
     // A mutation pins every page it touches at once, so a pool with fewer
     // frames than the largest record could fail a pin halfway.
     if (options.cacheBytes / kPageSize < kMaxDataImages) {
@@ -234,15 +233,38 @@ Result<std::unique_ptr<DurableStore>> DurableStore::open(const std::string& path
                       path + ": indexMaxHeight must be 1 to " + std::to_string(kMaxIndexHeight) +
                           ", not " + std::to_string(options.indexMaxHeight));
     }
+    return Status::okStatus();
+}
+
+Result<std::unique_ptr<DurableStore>> DurableStore::open(const std::string& path,
+                                                         DurableOptions options) {
+    const Status checked = checkOptions(path, options);
+    if (!checked.ok()) {
+        return checked;
+    }
     auto store = std::make_unique<DurableStore>(OpenKey{}, path, options);
-    const Status opened = store->openFiles();
+    const Status opened = store->openFiles(nullptr);
     if (!opened.ok()) {
         return opened;
     }
     return store;
 }
 
-Status DurableStore::openFiles() {
+Result<DurableStore::OpenedStore> DurableStore::openWithRows(const std::string& path,
+                                                             DurableOptions options) {
+    const Status checked = checkOptions(path, options);
+    if (!checked.ok()) {
+        return checked;
+    }
+    OpenedStore opened{std::make_unique<DurableStore>(OpenKey{}, path, options), {}};
+    const Status status = opened.store->openFiles(&opened.rows);
+    if (!status.ok()) {
+        return status;
+    }
+    return opened;
+}
+
+Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     // flock ties the lock to the open file description, and process exit
     // closes every descriptor, so a kill -9 never leaves a stale lock. The
     // lock file is never renamed, unlike the data file and the log.
@@ -282,7 +304,7 @@ Status DurableStore::openFiles() {
     if (!status.ok()) {
         return status;
     }
-    Result<bool> opened = openPoolAndIndex(true);
+    Result<bool> opened = openPoolAndIndex(true, rowsOut);
     if (!opened.ok()) {
         return opened.status();
     }
@@ -373,7 +395,7 @@ Status DurableStore::recoverIfNeeded() {
     return resetLog();
 }
 
-Result<bool> DurableStore::openPoolAndIndex(bool withIndex) {
+Result<bool> DurableStore::openPoolAndIndex(bool withIndex, std::vector<UserRow>* rowsOut) {
     pool_.emplace(*disk_, options_.cacheBytes);
     pool_->attachLog(*log_);
     Result<StoreContents> contents = readStoreContents(*pool_, disk_->pageCount(), path_);
@@ -387,7 +409,14 @@ Result<bool> DurableStore::openPoolAndIndex(bool withIndex) {
     if (!withIndex) {
         return false;
     }
-    return loadOrRebuildIndex(contents.value());
+    Result<bool> rebuilt = loadOrRebuildIndex(contents.value());
+    // The records are authoritative and the index is derived: the digest
+    // check inside loadOrRebuildIndex reads the rows to decide a rebuild, so
+    // they are handed out only after it has used them.
+    if (rebuilt.ok() && rowsOut != nullptr) {
+        *rowsOut = std::move(contents.value().rows);
+    }
+    return rebuilt;
 }
 
 // The records are authoritative and the index is derived, so an index that
@@ -518,6 +547,8 @@ Status DurableStore::buildIndex(const StoreContents& contents) {
         friendPages_.push_back({id, 0});
     }
     friendIndex_.clear();
+    // One reservation instead of a rehash at every doubling of the map.
+    friendIndex_.reserve(contents.friendLocations.size());
     for (const FriendRecordLocation& location : contents.friendLocations) {
         if (location.friendId >= users) {
             return Status(StatusCode::Corruption,

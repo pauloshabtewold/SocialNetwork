@@ -149,6 +149,18 @@ public:
     static Result<std::unique_ptr<DurableStore>> open(const std::string& path,
                                                       DurableOptions options = {});
 
+    // A store and the rows its open read.
+    struct OpenedStore {
+        std::unique_ptr<DurableStore> store;
+        std::vector<UserRow> rows;
+    };
+    // post: what open returns, and rows equal to what readAll returns right
+    //       after open, taken from the pass over the data pages that open
+    //       already makes, so a caller that needs every row reads each page
+    //       once
+    static Result<OpenedStore> openWithRows(const std::string& path,
+                                            DurableOptions options = {});
+
     DurableStore(OpenKey, std::string path, DurableOptions options);
     DurableStore(const DurableStore&) = delete;
     DurableStore& operator=(const DurableStore&) = delete;
@@ -252,14 +264,19 @@ private:
     };
     class PendingOp;
 
-    Status openFiles();
+    // post: open's checks of options, or InvalidArgument naming path
+    static Status checkOptions(const std::string& path, const DurableOptions& options);
+    // post: the files locked, recovered and loaded; rowsOut, when set,
+    //       receives the rows the load read
+    Status openFiles(std::vector<UserRow>* rowsOut);
     Status prepareFiles();
     Status openIndexFile();
     Status recoverIfNeeded();
     // post: the data pool and the in-memory map are built; with withIndex the
     //       index file is loaded, or rebuilt when missing or bound to other
-    //       records, and the result says whether it was rebuilt
-    Result<bool> openPoolAndIndex(bool withIndex);
+    //       records, and the result says whether it was rebuilt; rowsOut, when
+    //       set, receives the rows read once the index check used them
+    Result<bool> openPoolAndIndex(bool withIndex, std::vector<UserRow>* rowsOut = nullptr);
     Status buildIndex(const StoreContents& contents);
     Result<bool> loadOrRebuildIndex(const StoreContents& contents);
     Status rebuildIndexFile(const StoreContents& contents, Lsn dataMetaLsn);
