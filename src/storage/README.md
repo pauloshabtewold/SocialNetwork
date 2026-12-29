@@ -69,6 +69,13 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
 - A loading frame is pinned by the thread reading it, so it is never an eviction victim.
 - The store latch is not reentrant: no public method of `DurableStore` calls another that takes
   it.
+- A lookup reader (`PoolNodeReader`) holds at most one index pin: it releases the previous one
+  before every fetch, so a tree descent never needs a second index frame. A span from `view` dies
+  at the next `view` or `read`.
+- Log replay checks only the record CRC32 and LSN. It trusts the per-image checks of the scan in
+  `WriteAheadLog::open`, which holds because replay runs only during recovery at open. A caller
+  replaying records appended after open would have to check every image again.
+- `openWithRows` hands out its rows only after the index digest check has used them.
 
 ## Decisions
 
@@ -111,8 +118,15 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   `loadUsers` returns `NeedsRecovery` when the `.wal` is longer than its header.
 - Crash points (`DurableOptions::crashPoint`) stop each protocol at a named step, so tests can
   reach every step.
-- CRC32, the IEEE variant, with an own lookup table: third-party code is not allowed.
-- LRU eviction among unpinned frames.
+- CRC32, the IEEE variant, computed by slicing-by-8 with own tables: third-party code is not
+  allowed. No hardware CRC instructions: their headers are outside the standard library, and the
+  common ARM instruction computes another polynomial than the one on disk.
+- LRU eviction among unpinned frames. The list is linked through the frame metadata, so pin and
+  unpin allocate nothing.
+- Lookups search a node in its pool frame (`NodeAccess::view`) instead of copying the page at
+  every tree level; the cost is a pin held until the next node.
+- Open reads and checks every record page even after a clean close. That is the corruption check
+  at open, kept although it costs open time.
 - Many readers or one writer per store, with writer preference. `std::shared_mutex` leaves the
   preference to the implementation, and a preference for readers lets looping readers starve a
   writer.
