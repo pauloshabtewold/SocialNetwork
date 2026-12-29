@@ -43,9 +43,9 @@ graphstore_m7_docs_test(M7_M004_S6_M-004-S6-pnvy_readmeLinksAndBenchLayout S6)
 # naming it and --write leaves README.md unchanged.
 graphstore_m7_docs_test(M7_M004_S7_M-004-S7-pnvy_generatorRefusesMissingSummary S7)
 
-# M-004-S8-pnvy: the D4 README checks read the milestone 7 summary and the m7
+# M-004-S9-pnvy: the D4 README checks read the milestone 7 summary and the m7
 # raw files.
-graphstore_m7_docs_test(M7_M004_S8_M-004-S8-pnvy_readmeChecksReadMilestone7 S8)
+graphstore_m7_docs_test(M7_M004_S9_M-004-S9-pnvy_readmeChecksReadMilestone7 S8)
 
 # M-004-S8-pnvy (keep): the locked docs ctests pass, and docs/measurements.md
 # begins with its milestone 6 bytes (30523 bytes, SHA-256 below) and the m6
