@@ -17,6 +17,22 @@ graphstore_target_warnings(graphstore_storage_tests)
 
 gtest_discover_tests(graphstore_storage_tests)
 
+# M7_Alloc replaces global operator new and delete, so it runs in its own
+# executable; alloc/ is outside the non-recursive glob above. Sanitizer
+# runtimes intercept allocation themselves, so it is built only without them.
+if(NOT GRAPHSTORE_SANITIZE)
+  add_executable(graphstore_alloc_tests alloc/lookup_alloc_test.cpp)
+  target_include_directories(graphstore_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/lookup)
+  target_link_libraries(graphstore_alloc_tests PRIVATE graphstore_storage GTest::gtest_main)
+  # bench_data.h's inline printInfo reads these two definitions.
+  target_compile_definitions(graphstore_alloc_tests PRIVATE
+    GRAPHSTORE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+    GRAPHSTORE_SANITIZE_LIST=""
+  )
+  graphstore_target_warnings(graphstore_alloc_tests)
+  gtest_discover_tests(graphstore_alloc_tests)
+endif()
+
 # Scenarios proved by a command rather than a test in this directory:
 # M-001-S8-xfkd: with src/storage in the build, `sh tools/ci/check_std_only.sh src`
 #   exits 0 and `ctest --test-dir build -R
@@ -27,6 +43,11 @@ gtest_discover_tests(graphstore_storage_tests)
 #   build -R 'graphstore_tests|check_std_only|M_002_S8_yrcj_check_std_only_rejects_root_escape|src_no_new_delete|M_003_S10_yrcj_m001TestFilesUnchanged|M_002_S6_yrcj_m001m003TestFilesUnchanged'`
 #   passes, and `git diff --exit-code <base> -- src/graph tests/graph
 #   tests/tools` shows no change.
+# M-002-S9-pnvy: `ctest --test-dir build` passes every Debug test unchanged,
+#   buffer_pool_test, buffer_pool_concurrency_test, crc32_test, d6_guard_test,
+#   index_lookup_test, durable_network_test, src_no_new_delete and
+#   check_std_only on src included; page_test, wal_test,
+#   index_meta_format_test and crc32_test pin the on-disk formats.
 
 # M-003-S4-rzxd: network_store_test.cpp and the locked graph tests run in
 # graphstore_storage_tests and graphstore_tests unchanged; this test checks

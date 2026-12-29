@@ -105,6 +105,12 @@ public:
 
     // post: a fresh zero-filled page of type with its id in its header
     virtual Result<PageSpan> create(PageType type) = 0;
+
+    virtual Result<ConstPageSpan> view(PageId id, PageSpan scratch) {
+        (void)id;
+        (void)scratch;
+        return Status(StatusCode::InvalidArgument, "view: not implemented");
+    }
 };
 
 // post: return true to continue the scan, false to stop it

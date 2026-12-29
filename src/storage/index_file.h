@@ -120,6 +120,7 @@ public:
     Result<PageSpan> modify(PageId id) override;
     // post: InvalidArgument; lookups never change a node
     Result<PageSpan> create(PageType type) override;
+    Result<ConstPageSpan> view(PageId id, PageSpan scratch) override;
 
 private:
     BufferPool& pool_;

@@ -256,6 +256,10 @@ Result<PageSpan> PoolNodeReader::create(PageType) {
     return Status(StatusCode::InvalidArgument, "a lookup cannot create an index page");
 }
 
+Result<ConstPageSpan> PoolNodeReader::view(PageId, PageSpan) {
+    return Status(StatusCode::InvalidArgument, "view: not implemented");
+}
+
 Status buildIndexFile(const std::string& storePath, const StoreContents& contents,
                       Lsn dataMetaLsn, std::size_t cacheBytes,
                       const std::function<Status(IndexBuildStep)>& afterStep) {
