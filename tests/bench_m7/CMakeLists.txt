@@ -2,9 +2,10 @@
 # tools/bench (M-001). Each shell test runs sh -c '<script>' sh B D S L
 # [extra] with B the top build dir, D the test's own work dir under this
 # build dir (removed and recreated first), S the repo tools dir and L the
-# graphstore_lookup binary. The two new programs are found by their build-dir
-# paths, B/tools/bench/graphstore_warm_lookup and
-# B/tools/bench/graphstore_open_time, the layout m7_suite.sh reads. A passing
+# graphstore_lookup binary. The two new programs are found by the target file
+# paths CMake gives for graphstore_warm_lookup and graphstore_open_time (the
+# B/tools/bench layout m7_suite.sh reads); a tree without those targets gets
+# paths that do not exist, so no stale binary is run. A passing
 # script ends with a '<id> PASS' line; a failed check prints a line starting
 # with FAIL. Output of a nested script that is expected to fail is printed
 # through masked, so only this smoke's own checks print FAIL.
@@ -26,6 +27,14 @@ function(graphstore_bench_m7_test name id script)
     FAIL_REGULAR_EXPRESSION "FAIL")
 endfunction()
 
+foreach(prog warm_lookup open_time)
+  if(TARGET graphstore_${prog})
+    set(bench_m7_${prog} "$<TARGET_FILE:graphstore_${prog}>")
+  else()
+    set(bench_m7_${prog} "${CMAKE_CURRENT_BINARY_DIR}/missing-graphstore_${prog}")
+  endif()
+endforeach()
+
 # Shared shell helpers, prepended to every smoke script. masked prints files
 # with FAIL rewritten; v prints the value of key $1 in the line $2; line_no
 # prints the number of the first line of $out equal to $1; before checks that
@@ -33,10 +42,11 @@ endfunction()
 # sw_vers and info lines come before line $1 of $out; snap prints the entries
 # and checksums of every file under a directory; one_line sets line to the
 # single line of $out matching the ERE $1 and lno to its number.
-set(graphstore_bench_m7_prelude [=[
-B=$1; D=$2; S=$3; L=$4
-WL="$B/tools/bench/graphstore_warm_lookup"
-OT="$B/tools/bench/graphstore_open_time"
+set(graphstore_bench_m7_prelude "B=$1; D=$2; S=$3; L=$4
+WL=\"${bench_m7_warm_lookup}\"
+OT=\"${bench_m7_open_time}\"
+")
+string(APPEND graphstore_bench_m7_prelude [=[
 rm -rf -- "$D" && mkdir -p -- "$D" || { echo "FAIL setup"; exit 1; }
 masked() { sed 's/FAIL/F_AIL/g' "$@"; }
 v() { printf '%s\n' "$2" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
