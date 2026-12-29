@@ -1,8 +1,9 @@
 #include "crash_model.h"
 
-#include <fstream>
+#include <algorithm>
+#include <cerrno>
 #include <iostream>
-#include <iterator>
+#include <system_error>
 
 // Definitions for crash_model.h; behavior is the milestone 4 harness's.
 
@@ -16,9 +17,54 @@ std::string storePath(const std::string& dir) {
     return dir + "/store.gsdb";
 }
 
-std::string readFile(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+namespace {
+
+// std::strerror may return a static buffer shared between threads;
+// std::generic_category builds the same text on strerror_r.
+std::string errnoMessage(int err) {
+    return std::generic_category().message(err);
+}
+
+}  // namespace
+
+std::optional<std::uint64_t> parseCount(const std::string& text) {
+    if (text.empty() || text.size() > 19 ||
+        !std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt;
+    }
+    return std::stoull(text);
+}
+
+std::optional<std::string> readFile(const std::string& path, std::string& problem) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            return std::string();
+        }
+        problem = "cannot read " + path + ": " + errnoMessage(err);
+        return std::nullopt;
+    }
+    std::string text;
+    char buffer[65536];
+    while (true) {
+        const ssize_t n = ::read(fd, buffer, sizeof buffer);
+        if (n < 0) {
+            const int err = errno;
+            if (err == EINTR) {
+                continue;
+            }
+            ::close(fd);
+            problem = "cannot read " + path + ": " + errnoMessage(err);
+            return std::nullopt;
+        }
+        if (n == 0) {
+            break;
+        }
+        text.append(buffer, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return text;
 }
 
 std::vector<std::string> completeLines(const std::string& text) {
@@ -186,13 +232,20 @@ Replay replayLog(const std::vector<std::string>& lines) {
     return replay;
 }
 
-std::string cutTornLine(const std::string& path) {
-    std::string text = readFile(path);
-    const std::size_t end = text.rfind('\n');
+std::optional<std::string> cutTornLine(const std::string& path, std::string& problem) {
+    std::optional<std::string> text = readFile(path, problem);
+    if (!text) {
+        return std::nullopt;
+    }
+    const std::size_t end = text->rfind('\n');
     const std::size_t keep = end == std::string::npos ? 0 : end + 1;
-    if (keep != text.size()) {
-        text.resize(keep);
-        std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    if (keep != text->size()) {
+        if (::truncate(path.c_str(), static_cast<off_t>(keep)) != 0) {
+            const int err = errno;
+            problem = "cannot cut the torn line of " + path + ": " + errnoMessage(err);
+            return std::nullopt;
+        }
+        text->resize(keep);
     }
     return text;
 }

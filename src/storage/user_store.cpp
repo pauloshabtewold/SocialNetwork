@@ -375,7 +375,12 @@ Status writeSnapshotAtomically(const std::string& path, const std::vector<UserRo
     // The index describes the records being replaced, so it goes before the
     // temp file can be renamed to path.
     const std::string indexPath = indexPathFor(path);
-    if (pathExists(indexPath)) {
+    const Result<bool> indexExists = pathExists(indexPath);
+    if (!indexExists.ok()) {
+        static_cast<void>(removeFileIfExists(tempPath));
+        return indexExists.status();
+    }
+    if (indexExists.value()) {
         status = removeFileIfExists(indexPath);
         if (status.ok()) {
             status = syncParentDirectory(indexPath);
@@ -412,7 +417,11 @@ Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
         return status;
     }
     const std::string walPath = walPathFor(path);
-    if (pathExists(walPath)) {
+    const Result<bool> walExists = pathExists(walPath);
+    if (!walExists.ok()) {
+        return walExists.status();
+    }
+    if (walExists.value()) {
         return Status(StatusCode::InvalidArgument,
                       walPath + ": a write-ahead log exists; write this store through DurableStore");
     }
@@ -421,7 +430,11 @@ Status saveUsers(const std::string& path, const std::vector<UserRow>& rows,
 
 Result<std::vector<UserRow>> loadUsers(const std::string& path, std::size_t cacheBytes) {
     const std::string walPath = walPathFor(path);
-    if (logFileHasRecords(walPath)) {
+    const Result<bool> logged = logFileHasRecords(walPath);
+    if (!logged.ok()) {
+        return logged.status();
+    }
+    if (logged.value()) {
         return Status(StatusCode::NeedsRecovery,
                       walPath + ": holds write-ahead log records; open the store with "
                                 "DurableStore to recover them");

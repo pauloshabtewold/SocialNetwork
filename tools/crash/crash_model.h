@@ -127,7 +127,13 @@ private:
 
 std::string opsLogPath(const std::string& dir);
 std::string storePath(const std::string& dir);
-std::string readFile(const std::string& path);
+// post: the whole number text holds, or nothing unless text is 1 to 19
+//       decimal digits
+std::optional<std::uint64_t> parseCount(const std::string& text);
+// post: the bytes of the file at path, "" when it does not exist (ENOENT), or
+//       nothing with problem naming path and the reason for any other open or
+//       read error
+std::optional<std::string> readFile(const std::string& path, std::string& problem);
 std::vector<std::string> completeLines(const std::string& text);
 // post: the op of an "A <seq> <op>" line, or nothing when it does not parse
 std::optional<Op> parseOp(std::istringstream& in);
@@ -150,8 +156,9 @@ Actual actualOf(Network& network);
 std::string firstDifference(const Model& model, const Actual& actual);
 Replay replayLog(const std::vector<std::string>& lines);
 // post: the text of the log at path with a final line that has no newline cut
-//       off, which a kill during that line's write can leave
-std::string cutTornLine(const std::string& path);
+//       off, which a kill during that line's write can leave; nothing with
+//       problem set when the log cannot be read or the cut cannot be made
+std::optional<std::string> cutTornLine(const std::string& path, std::string& problem);
 
 // The threaded modes in crash_threads.cpp; argv[1] is the mode name.
 int writeThreadsMain(int argc, char** argv);

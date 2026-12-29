@@ -14,6 +14,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -270,9 +271,15 @@ inline Status reportLoaded(const std::string& path, std::size_t friendships,
         return opened.status();
     }
     DurableStore& store = *opened.value();
+    std::error_code sizeError;
+    const std::uintmax_t dataBytes = std::filesystem::file_size(path, sizeError);
+    if (sizeError) {
+        return Status(storage::StatusCode::IoError,
+                      path + ": cannot read file size: " + sizeError.message());
+    }
     std::cout << "loaded users=" << store.userCount() << " friendships=" << friendships
               << " friend_records=" << store.friendRecordCount()
-              << " data_pages=" << std::filesystem::file_size(path) / kPageSize
+              << " data_pages=" << dataBytes / kPageSize
               << " index_pages=" << store.indexPageCount()
               << " index_rebuilt=" << store.lastRecovery().indexRebuilt << "\n"
               << "load load_us=" << loadUs << " open_us=" << openUs << "\n";
