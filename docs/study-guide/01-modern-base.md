@@ -21,9 +21,8 @@ beyond the standard library. `tests/CMakeLists.txt` fetches GoogleTest and build
 plus `-Werror` when `GRAPHSTORE_WERROR` is on) comes from the `graphstore_target_warnings`
 function in `cmake/GraphStoreBuild.cmake`, applied to each project target.
 
-The Qt desktop app (main.cpp, socialnetworkwindow.h, socialnetworkwindow.cpp,
-socialnetwork.ui), the qmake file network.pro, the translation file network_en_US.ts and the
-old console program social_network.cpp were removed with `git rm`. They are still in git
+The Qt desktop app, with its window sources, form file, qmake project file and translation
+file, and the old console program were removed with `git rm`. They are still in git
 history. CMake is now the only build and no target uses Qt. The include check
 `tools/ci/check_std_only.sh` scans only the `.h` and `.cpp` files under `src`. It fails on an
 angle-bracket include outside the C++ standard library and a short list of POSIX headers, and on
@@ -35,15 +34,15 @@ out with `..` is rejected even when the file exists.
 One build is easier to keep correct than two. With the engine in its own directory, the
 standard-library-only rule can be checked by path: every `.h` and `.cpp` file under `src` must
 pass `tools/ci/check_std_only.sh`. The Qt app was the only Qt user, and the demo moved to the
-command-line shell planned for milestone 6, so dropping Qt removed a large dependency without
-losing a demo. social_network.cpp did not compile as written (social_network.cpp:254 in git
-history), so it was removed rather than added as a broken target. Turning compiler extensions
+command-line shell built in milestone 6, so dropping Qt removed a large dependency without
+losing a demo. The old console program did not compile as written, so it was removed rather
+than added as a broken target. Turning compiler extensions
 off makes the build use `-std=c++20`, not `-std=gnu++20`, so code that only compiles
 with GNU extensions fails early on both clang and gcc.
 
 ### Alternatives considered
 
-- Keep the flat layout and add a CMakeLists.txt beside network.pro. Rejected: two builds drift
+- Keep the flat layout and add a CMakeLists.txt beside the qmake project file. Rejected: two builds drift
   apart, the standard-library-only rule cannot be enforced by path, and there is no clean home
   for the storage engine library that comes next.
 - Keep the Qt app as the demo and install Qt with aqtinstall plus a Qt CI job. Rejected when
@@ -127,7 +126,7 @@ enforces.
 Ownership in this code is single: the network owns its users and each user owns its posts.
 `std::unique_ptr` states that in the type, frees memory automatically and costs nothing at run
 time beyond a raw pointer. Before this change `Post` objects were never freed, and the Qt
-window copied `User` objects shallowly (socialnetworkwindow.cpp:158 in git history), so just
+window copied `User` objects shallowly, so just
 adding a `delete` to the `User` destructor would have freed the same posts twice. Deleting the
 copy operations makes any accidental copy a compile error, so it cannot cause a double free.
 Callers that only look at a user or post get a non-owning pointer, which makes it clear they
