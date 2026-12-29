@@ -1,15 +1,40 @@
 #ifndef GRAPHSTORE_TOOLS_SERVER_SERVER_H
 #define GRAPHSTORE_TOOLS_SERVER_SERVER_H
 
+// graphstore_server_core's server: one TCP listener that turns each request
+// frame into one graphstore CLI command on an open store, so every network
+// answer is the CLI answer for the same line.
+//
+// Threads: one acceptor (the thread that calls run) and one thread per
+// connection, at most maxConnections at once; a connection over the cap gets
+// one busy frame and is closed. A connection's slot is freed by its own
+// thread as it exits, so a closed slot is reusable at once. stop() writes one
+// byte to a wake pipe that is never drained; the acceptor and every
+// connection thread poll it beside their socket, so one write wakes all of
+// them, while a request already inside the runner finishes and its response
+// is sent whole. Each socket is closed only by the thread that owns it.
+//
+// Lock order: the server gate, then the DurableNetwork latch, then the store
+// latch. The gate is taken once per request around the whole runner call and
+// never inside a DurableNetwork call.
+//
+// Not copyable or movable: connection threads point at it.
+
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
 #include "commands.h"
+#include "protocol.h"
+#include "storage/shared_latch.h"
 
 namespace graphstore::server {
 
@@ -17,14 +42,24 @@ using Runner = int (*)(cli::Session&, const std::vector<std::string>&, std::ostr
                        std::ostream&);
 
 struct ServerOptions {
+    // Loopback by default: the server has no authentication or TLS, so it
+    // stays off the network unless the operator names an address.
     std::string host = "127.0.0.1";
+    // 0 lets the kernel choose, so parallel tests and scripts never collide;
+    // they read the port from port().
     std::uint16_t port = 0;
+    // Room for 16 load clients plus control connections, with a bounded
+    // number of thread stacks.
     std::size_t maxConnections = 64;
+    // Tests set a runner that throws, to reach the code 4 path no real
+    // command reaches on demand; the programs never set it.
     Runner runner = cli::runCommand;
 };
 
 class Server {
 public:
+    // post: a server bound and listening on options.host and options.port,
+    //       or a line naming host, port and the system error
     static std::variant<std::unique_ptr<Server>, std::string> start(cli::Session& session,
                                                                      const ServerOptions& options);
 
@@ -32,17 +67,66 @@ public:
     Server& operator=(const Server&) = delete;
     Server(Server&&) = delete;
     Server& operator=(Server&&) = delete;
-    ~Server() = default;
 
-    std::uint16_t port() const;
+    // post: stop() called, every connection thread joined and every fd of
+    //       the server closed
+    ~Server();
+
+    // post: the bound port
+    std::uint16_t port() const { return port_; }
+
+    // post: connections served until stop(); returns after the listener is
+    //       closed and every connection thread joined. Throws
+    //       std::runtime_error naming host, port and the system error when
+    //       poll on the listener fails, after calling stop(); the destructor
+    //       then joins the connection threads
     void run();
+
+    // post: run and every connection wake up and end; safe from any thread
+    //       and more than once
     void stop();
-    std::uint64_t connectionsServed() const;
-    std::uint64_t requestsServed() const;
-    std::uint64_t busyRefused() const;
+
+    std::uint64_t connectionsServed() const { return connectionsServed_.load(); }
+    std::uint64_t requestsServed() const { return requestsServed_.load(); }
+    std::uint64_t busyRefused() const { return busyRefused_.load(); }
 
 private:
-    Server() = default;
+    struct Worker {
+        std::thread thread;
+        std::atomic<bool> done{false};
+    };
+
+    Server(cli::Session& session, const ServerOptions& options, int listenFd, int wakeRead,
+           int wakeWrite, std::uint16_t port);
+
+    void acceptOne();
+    void serveConnection(int fd, std::atomic<bool>* done);
+    bool converse(int fd);
+    Response answer(const std::string& line);
+    int runGuarded(const std::vector<std::string>& words, std::ostream& out, std::ostream& err);
+    void joinWorkers(bool all);
+
+    cli::Session& session_;
+    const ServerOptions options_;
+    int listenFd_;
+    const int wakeRead_;
+    const int wakeWrite_;
+    const std::uint16_t port_;
+
+    // storage::SharedLatch, not std::shared_mutex: glibc's rwlock prefers
+    // readers, so writers could starve on the Linux CI while macOS behaves
+    // otherwise; SharedLatch prefers writers on both.
+    storage::SharedLatch gate_;
+
+    std::atomic<bool> stopping_{false};
+    std::mutex slotsMutex_;
+    std::size_t liveConnections_ = 0;
+    // Touched only by the thread in run and by the destructor.
+    std::list<Worker> workers_;
+
+    std::atomic<std::uint64_t> connectionsServed_{0};
+    std::atomic<std::uint64_t> requestsServed_{0};
+    std::atomic<std::uint64_t> busyRefused_{0};
 };
 
 }  // namespace graphstore::server

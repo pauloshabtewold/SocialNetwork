@@ -81,9 +81,8 @@ int generate(int argc, char** argv) {
     }
 }
 
-// post: whether anything is at path; a path whose status cannot be read
-//       counts as present, so DurableNetwork::open reports why
-bool pathPresent(const std::string& path) {
+// post: whether anything, a dangling symlink included, is at path
+bool lockPresent(const std::string& path) {
     std::error_code ec;
     return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
 }
@@ -92,14 +91,6 @@ bool pathPresent(const std::string& path) {
 bool regularFile(const std::string& path) {
     std::error_code ec;
     return std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::regular;
-}
-
-// The data file, its log and its index each mark a store, so a lone lock
-// file is not one. DurableNetwork::open reports a missing data file only when
-// the log holds records and otherwise writes a new empty one, so runOnExisting
-// refuses a store whose data file is gone before it opens anything.
-bool storeExists(const std::string& store) {
-    return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
 }
 
 // DurableNetwork::open creates <store>.lock before it checks anything else,
@@ -162,14 +153,6 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
     return code;
 }
 
-// post: exit 4 with a line naming store, before any file is opened, when a
-//       log or index is at store but its data file is not
-int refuseLostDataFile(const std::string& store) {
-    std::cerr << store << ": the data file is missing but " << store << ".wal or " << store
-              << ".idx remains\n";
-    return kExitStore;
-}
-
 // A load on a path with no store reads its users file before it opens the
 // store, so a load refused for its arguments or its file creates nothing
 // there and no file of another process's store is ever removed. A refused
@@ -177,12 +160,16 @@ int refuseLostDataFile(const std::string& store) {
 // store whose data file is lost is refused before the open, which would write
 // a new empty data file and hide the loss.
 int runLoad(const std::string& store, const std::vector<std::string>& words) {
-    if (storeExists(store) && !pathPresent(store)) {
-        return refuseLostDataFile(store);
+    const bool exists = graphstore::cli::storeExists(store);
+    if (exists) {
+        const int checked = graphstore::cli::checkStoreForOpen(store, std::cerr);
+        if (checked != kExitOk) {
+            return checked;
+        }
     }
-    const bool lockWasAbsent = !pathPresent(store + ".lock");
+    const bool lockWasAbsent = !lockPresent(store + ".lock");
     int code = kExitOk;
-    if (storeExists(store)) {
+    if (exists) {
         code = runOnStore(store, words, false, nullptr);
     } else {
         LoadInput input;
@@ -207,12 +194,9 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
 //       with a line naming store when no store is there, before any file is
 //       opened
 int runOnExisting(const std::string& store, const std::vector<std::string>& words, bool shell) {
-    if (!storeExists(store)) {
-        std::cerr << store << ": no store at this path; only load creates a store\n";
-        return kExitStore;
-    }
-    if (!pathPresent(store)) {
-        return refuseLostDataFile(store);
+    const int checked = graphstore::cli::checkStoreForOpen(store, std::cerr);
+    if (checked != kExitOk) {
+        return checked;
     }
     return runOnStore(store, words, shell, nullptr);
 }

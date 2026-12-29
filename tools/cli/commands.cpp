@@ -161,6 +161,13 @@ std::uint64_t pagesOf(const std::string& path) {
     return ec ? 0 : static_cast<std::uint64_t>(bytes / storage::kPageSize);
 }
 
+// post: whether anything is at path; a path whose status cannot be read
+//       counts as present, so DurableNetwork::open reports why
+bool pathPresent(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
+}
+
 // post: the load arguments parsed into input; false for any other words,
 //       which the caller reports as usage
 bool parseLoadArgs(const std::vector<std::string>& args, LoadInput& input) {
@@ -543,6 +550,23 @@ std::vector<std::string> splitWords(const std::string& line) {
 
 bool isCommand(const std::string& name) {
     return findCommand(name) != nullptr;
+}
+
+bool storeExists(const std::string& store) {
+    return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
+}
+
+int checkStoreForOpen(const std::string& store, std::ostream& err) {
+    if (!storeExists(store)) {
+        err << store << ": no store at this path; only load creates a store\n";
+        return kExitStore;
+    }
+    if (!pathPresent(store)) {
+        err << store << ": the data file is missing but " << store << ".wal or " << store
+            << ".idx remains\n";
+        return kExitStore;
+    }
+    return kExitOk;
 }
 
 int readLoadInput(const std::vector<std::string>& words, LoadInput& input, std::ostream& err) {
