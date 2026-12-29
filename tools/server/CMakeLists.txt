@@ -20,3 +20,16 @@ foreach(program graphstore_server graphstore_client)
   )
   graphstore_target_warnings(${program})
 endforeach()
+
+# graphstore_loadgen: the load generator over graphstore_server_core, with
+# the bench headers of tools/lookup and tools/bench.
+add_executable(graphstore_loadgen loadgen_main.cpp)
+target_include_directories(graphstore_loadgen PRIVATE
+  ${PROJECT_SOURCE_DIR}/tools/lookup
+  ${PROJECT_SOURCE_DIR}/tools/bench)
+target_link_libraries(graphstore_loadgen PRIVATE graphstore_server_core)
+target_compile_definitions(graphstore_loadgen PRIVATE
+  GRAPHSTORE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+  GRAPHSTORE_SANITIZE_LIST="${graphstore_server_sanitize}"
+)
+graphstore_target_warnings(graphstore_loadgen)

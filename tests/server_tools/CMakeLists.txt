@@ -407,3 +407,341 @@ stop_server TERM
 finish || exit 1
 echo "M-002-S7-gjiu PASS"
 ]=])
+
+# Helpers for the M8_3 smokes, prepended after the server smoke prelude by
+# graphstore_server_m8_3_smoke, which passes LG and B after SV, CL and G: the
+# graphstore_loadgen binary and the build dir the scripts take as <build-dir>.
+#   run_long N P [args]  runs P like run, bounded to N s; on a hang kills P
+#                        and every process whose command line names D
+#   strays               FAILs when a process whose command line names D is
+#                        still running after a script returned, killing it
+#   cat_errs DIR         prints every *.err file under DIR and FAILs when one
+#                        holds a ThreadSanitizer report
+#   snap DIR             prints the file list and checksums under DIR
+set(graphstore_server_m8_3_prelude [=[
+LG=$6; B=$7
+SUITE="$R/tools/server/m8_suite.sh"
+LOOP="$R/tools/server/net_kill9_loop.sh"
+VERIFY="$R/tools/server/net_kill9_verify.sh"
+run_long() {
+  rl_max=$(($1 * 10)); shift
+  "$@" < /dev/null > "$D/out" 2> "$D/err" &
+  rl_p=$!
+  rl_i=0
+  while kill -0 "$rl_p" 2>/dev/null; do
+    rl_i=$((rl_i + 1))
+    if [ "$rl_i" -gt "$rl_max" ]; then
+      kill -9 "$rl_p" 2>/dev/null; wait "$rl_p" 2>/dev/null
+      pkill -9 -f -- "$D/" 2>/dev/null
+      fail "$* still running after $((rl_max / 10)) s"
+    fi
+    sleep 0.1
+  done
+  wait "$rl_p"; rc=$?
+}
+strays() {
+  st_p=$(pgrep -f -- "$D/" | tr '\n' ' ')
+  if [ -n "$st_p" ]; then
+    for st_q in $st_p; do ps -o pid=,command= -p "$st_q"; done
+    pkill -9 -f -- "$D/" 2>/dev/null
+    fail "$1 left processes running: $st_p"
+  fi
+}
+cat_errs() {
+  ce_bad=0
+  for ce_f in $(find "$1" -name '*.err' -type f | sort); do
+    echo "--- $ce_f"; cat "$ce_f"
+    grep -q ThreadSanitizer "$ce_f" && { echo "FAIL $ce_f holds a ThreadSanitizer report"; ce_bad=1; }
+  done
+  return "$ce_bad"
+}
+snap() {
+  ( cd "$1" && find . | sort && find . -type f -exec cksum {} + | sort )
+}
+# A build dir under $D/fake whose graphstore and graphstore_server link to
+# the real ones and whose graphstore_loadgen is a script: run prints a run
+# line with errors=1 and exits 1; writer prints a 'writer error' line on
+# stderr and exits 1.
+fake_build() {
+  FB="$D/fake"
+  mkdir -p "$FB/tools/cli" "$FB/tools/server" || fail "mkdir $FB"
+  ln -s "$G" "$FB/tools/cli/graphstore" || fail "link graphstore"
+  ln -s "$SV" "$FB/tools/server/graphstore_server" || fail "link graphstore_server"
+  cat > "$FB/tools/server/graphstore_loadgen" <<'FAKE'
+#!/bin/sh
+case $1 in
+  run) echo "run mode=read clients=1 requests=64 errors=1 elapsed_us=1 rps=64000000 min_ns=1 median_ns=1 p99_ns=1 max_ns=1"; exit 1 ;;
+  writer) echo "writer error add-user k9 w0 n0 1990 10001: injected" >&2; exit 1 ;;
+esac
+exit 1
+FAKE
+  chmod +x "$FB/tools/server/graphstore_loadgen" || fail "chmod"
+}
+]=])
+
+function(graphstore_server_m8_3_smoke name id script)
+  graphstore_server_tools_test(${name} ${id}
+    "${graphstore_server_smoke_prelude}${graphstore_server_m8_3_prelude}${script}"
+    $<TARGET_FILE:graphstore_server>
+    $<TARGET_FILE:graphstore_client>
+    $<TARGET_FILE:graphstore>
+    $<TARGET_FILE:graphstore_loadgen>
+    ${CMAKE_BINARY_DIR})
+endfunction()
+
+# M-003-S1-gjiu normal: m8_suite.sh with --users 200 --friendships 600
+# --seed 7 --requests 64 and client counts 1, 2 and 4 exits 0; m8-suite.txt
+# holds the args line and one exit=0 step line per step; m8-server-load.txt
+# holds the args, uname, Darwin machine, info, load and listening lines, six
+# run lines with requests=64 errors=0 and min_ns <= median_ns <= p99_ns <=
+# max_ns, one stopped line, the verify line and the stats lines, in order.
+# With a loadgen whose run step reports errors=1 and exits 1, the suite
+# writes that step's line, stops the server and exits 1.
+graphstore_server_m8_3_smoke(M8_3S1_suiteTiny_M-003-S1-gjiu M-003-S1-gjiu [=[
+W="$D/suite-work"; O="$D/suite-out"
+mkdir -p "$W" "$O" || fail "mkdir"
+FLAGS="--users 200 --friendships 600 --seed 7 --requests 64 --clients 1,2,4"
+run_long 240 sh "$SUITE" "$B" "$W" "$O" $FLAGS
+cat_errs "$W" || fail "m8_suite.sh server stderr"
+strays "m8_suite.sh"
+want_rc 0 "m8_suite.sh"
+ST="$O/m8-suite.txt"; LD="$O/m8-server-load.txt"
+[ -f "$ST" ] || fail "no $ST"
+[ -f "$LD" ] || fail "no $LD"
+echo "--- m8-suite.txt"; cat "$ST"
+echo "--- m8-server-load.txt"; cat "$LD"
+sed -n 1p "$ST" | grep -qE "^args .*$FLAGS\$" || fail "m8-suite.txt line 1 is not the args line"
+{
+  for s in generate load server-start run-read-1 run-read-2 run-read-4 \
+    run-mixed-1 run-mixed-2 run-mixed-4 server-stop verify stats; do
+    echo "step $s exit=0"
+  done
+} > "$D/steps.want"
+sed 1d "$ST" > "$D/steps.got"
+cmp -s "$D/steps.want" "$D/steps.got" || { diff "$D/steps.want" "$D/steps.got"; fail "m8-suite.txt step lines"; }
+sed -n 1p "$LD" | grep -qE "^args .*$FLAGS\$" || fail "m8-server-load.txt line 1 is not the args line"
+[ "$(sed -n 2p "$LD")" = "$(uname -srm)" ] || fail "m8-server-load.txt line 2 is not uname -srm"
+# line N of the first line matching regex E, or 0
+first() { fl=$(grep -n -E -- "$1" "$LD" | head -n 1 | cut -d: -f1); echo "${fl:-0}"; }
+last() { ll=$(grep -n -E -- "$1" "$LD" | tail -n 1 | cut -d: -f1); echo "${ll:-0}"; }
+count() { grep -c -E -- "$1" "$LD"; }
+[ "$(count '^info (compiler|build_type|sanitizers|ndebug)=')" -eq 4 ] || fail "m8-server-load.txt holds not 4 info lines"
+L_INFO=$(first '^info compiler=')
+if [ "$(uname -s)" = Darwin ]; then
+  for v in "$(sysctl -n hw.model)" "$(sysctl -n machdep.cpu.brand_string)" "$(sysctl -n hw.memsize)" \
+    "$(sysctl -n hw.ncpu)" "$(sw_vers -productVersion)"; do
+    lv=$(grep -n -x -F -- "$v" "$LD" | head -n 1 | cut -d: -f1)
+    [ -n "$lv" ] && [ "$lv" -gt 2 ] && [ "$lv" -lt "$L_INFO" ] ||
+      fail "m8-server-load.txt lacks the machine line '$v' between uname and the info lines"
+  done
+fi
+[ "$(count '^load file=.* users=200 friendships=600 ')" -eq 1 ] || fail "m8-server-load.txt holds not 1 load line"
+[ "$(count '^listening host=127\.0\.0\.1 port=[0-9]+ max_connections=64$')" -eq 1 ] || fail "m8-server-load.txt holds not 1 listening line"
+RUNRE='^run mode=(read|mixed) clients=[0-9]+ requests=64 errors=0 elapsed_us=[0-9]+ rps=[0-9]+ min_ns=[0-9]+ median_ns=[0-9]+ p99_ns=[0-9]+ max_ns=[0-9]+$'
+[ "$(count '^run ')" -eq 6 ] || fail "m8-server-load.txt holds not 6 run lines"
+[ "$(count "$RUNRE")" -eq 6 ] || fail "m8-server-load.txt run lines are not all requests=64 errors=0"
+for m in read mixed; do
+  for c in 1 2 4; do
+    [ "$(count "^run mode=$m clients=$c requests=64 errors=0 ")" -eq 1 ] || fail "m8-server-load.txt holds not 1 run line for mode=$m clients=$c"
+  done
+done
+grep -E '^run ' "$LD" | sed -E 's/.* min_ns=([0-9]+) median_ns=([0-9]+) p99_ns=([0-9]+) max_ns=([0-9]+)$/\1 \2 \3 \4/' > "$D/ns.txt"
+while read -r a b c d; do
+  [ "$a" -le "$b" ] && [ "$b" -le "$c" ] && [ "$c" -le "$d" ] || fail "run line ns not ordered: $a $b $c $d"
+done < "$D/ns.txt"
+[ "$(count '^stopped connections=[0-9]+ requests=[0-9]+$')" -eq 1 ] || fail "m8-server-load.txt holds not 1 stopped line"
+[ "$(count '^verify index=ok$')" -eq 1 ] || fail "m8-server-load.txt holds not 1 verify index=ok line"
+[ "$(count '^stats users=[0-9]+ ')" -eq 1 ] || fail "m8-server-load.txt holds not 1 stats line"
+[ "$(count '^open open_us=[0-9]+ ')" -eq 1 ] || fail "m8-server-load.txt holds not 1 open line"
+prev=2
+for p in "$L_INFO" "$(last '^info ndebug=')" "$(first '^load file=')" "$(first '^listening ')" \
+  "$(first '^run ')" "$(last '^run ')" "$(first '^stopped ')" "$(first '^verify ')" \
+  "$(first '^stats users=')" "$(first '^open open_us=')"; do
+  [ "$p" -gt "$prev" ] || fail "m8-server-load.txt lines out of order at line $p after $prev"
+  prev=$p
+done
+# A run step whose loadgen reports errors=1 and exits 1 ends the suite with
+# that step's line and exit 1, and the server is stopped.
+fake_build
+W2="$D/fail-work"; O2="$D/fail-out"
+mkdir -p "$W2" "$O2" || fail "mkdir"
+run_long 240 sh "$SUITE" "$FB" "$W2" "$O2" --users 200 --friendships 600 --seed 7 --requests 64 --clients 1
+cat_errs "$W2" || fail "m8_suite.sh server stderr with a failing run step"
+strays "m8_suite.sh with a failing run step"
+want_rc 1 "m8_suite.sh with a failing run step"
+printf 'step generate exit=0\nstep load exit=0\nstep server-start exit=0\nstep run-read-1 exit=1\n' > "$D/fail-steps.want"
+sed 1d "$O2/m8-suite.txt" > "$D/fail-steps.got"
+cmp -s "$D/fail-steps.want" "$D/fail-steps.got" ||
+  { diff "$D/fail-steps.want" "$D/fail-steps.got"; fail "m8-suite.txt step lines with a failing run step"; }
+finish || exit 1
+echo "M-003-S1-gjiu PASS"
+]=])
+
+# M-003-S2-gjiu normal: net_kill9_loop.sh with --rounds 3 --writers 2
+# --users 200 --friendships 600 --seed 7 exits 0 with three round lines each
+# holding missing=0 and index=ok and one SUMMARY line with missing=0 and
+# acked_users above 0. With a writer that prints a 'writer error' line, a
+# one-round loop prints that stderr and a FAIL round line and exits 1.
+graphstore_server_m8_3_smoke(M8_3S2_netKill9Small_M-003-S2-gjiu M-003-S2-gjiu [=[
+W="$D/loop-work"
+mkdir -p "$W" || fail "mkdir"
+run_long 240 sh "$LOOP" "$B" "$W" --rounds 3 --writers 2 --users 200 --friendships 600 --seed 7
+cat_errs "$W" || fail "net_kill9_loop.sh server or writer stderr"
+strays "net_kill9_loop.sh"
+echo "--- net_kill9_loop.sh stdout"; cat "$D/out"
+want_rc 0 "net_kill9_loop.sh"
+[ "$(grep -c -E '^round ' "$D/out")" -eq 3 ] || fail "net_kill9_loop.sh printed not 3 round lines"
+for r in 1 2 3; do
+  grep -qE "^round $r/3 delay=0\.[2-9][0-9][0-9]s writers=2 acked_users=[0-9]+ acked_friendships=[0-9]+ missing=0 users=[0-9]+ index=ok\$" "$D/out" ||
+    fail "round $r line"
+done
+[ "$(grep -c -E '^SUMMARY ' "$D/out")" -eq 1 ] || fail "net_kill9_loop.sh printed not 1 SUMMARY line"
+grep -qE '^SUMMARY rounds=3 writers=2 acked_users=[1-9][0-9]* acked_friendships=[0-9]+ missing=0$' "$D/out" ||
+  fail "SUMMARY line"
+# A writer that prints a 'writer error' line fails its round: the loop prints
+# that stderr and a FAIL round line and exits 1. The loop's output is checked
+# without being printed, since its FAIL line would match the test's own
+# failure regex.
+fake_build
+W2="$D/fail-work"
+mkdir -p "$W2" || fail "mkdir"
+run_long 240 sh "$LOOP" "$FB" "$W2" --rounds 1 --writers 1 --users 200 --friendships 600 --seed 7
+grep -q ThreadSanitizer "$W2"/server-*.err 2>/dev/null && { cat "$W2"/server-*.err; fail "server stderr holds a ThreadSanitizer report"; }
+strays "net_kill9_loop.sh with a writer error"
+[ "$rc" -eq 1 ] || { cat "$D/err"; fail "net_kill9_loop.sh with a writer error: exit $rc, want 1"; }
+cat "$D/out" "$D/err" | grep -q 'writer error add-user k9 w0 n0 1990 10001: injected' ||
+  fail "net_kill9_loop.sh with a writer error does not print the writer stderr"
+grep -q 'FAIL' "$D/out" || { cat "$D/err"; fail "net_kill9_loop.sh with a writer error prints no FAIL round line"; }
+grep -q '^SUMMARY ' "$D/out" && fail "net_kill9_loop.sh with a writer error printed a SUMMARY line"
+finish || exit 1
+echo "M-003-S2-gjiu PASS"
+]=])
+
+# M-003-S3-gjiu edge: graphstore_loadgen run with --requests not a multiple
+# of --clients, --clients 0, --clients 64 or a --mode other than read and
+# mixed exits 2 with its usage line before connecting; --requests equal to
+# --clients exits 0 with one run line of errors=0. The server's stopped line
+# then counts only that run's connections and requests: one stats control
+# connection and one connection per client, one request each.
+graphstore_server_m8_3_smoke(M8_3S3_loadgenBounds_M-003-S3-gjiu M-003-S3-gjiu [=[
+mkstore "$S"
+start_server "$S" --port 0
+for a in "--clients 2 --requests 3 --mode read" "--clients 0 --requests 4 --mode read" \
+  "--clients 64 --requests 64 --mode read" "--clients 1 --requests 1 --mode write"; do
+  run "$LG" run --port "$PORT" $a --seed 7; want_rc 2 "graphstore_loadgen run $a"
+  grep -qE 'usage: .*graphstore_loadgen' "$D/err" || fail "graphstore_loadgen run $a: no usage line on stderr"
+  [ ! -s "$D/out" ] || fail "graphstore_loadgen run $a printed stdout"
+done
+run "$LG" run --port "$PORT" --mode read --clients 4 --requests 4 --seed 7
+want_rc 0 "graphstore_loadgen run --clients 4 --requests 4"
+[ "$(grep -c . "$D/out")" -eq 1 ] || fail "graphstore_loadgen run printed not 1 line"
+grep -qxE 'run mode=read clients=4 requests=4 errors=0 elapsed_us=[0-9]+ rps=[0-9]+ min_ns=[0-9]+ median_ns=[0-9]+ p99_ns=[0-9]+ max_ns=[0-9]+' "$D/out" ||
+  fail "graphstore_loadgen run line"
+stop_server TERM
+grep -qxE 'stopped connections=5 requests=5' "$D/server-$SN.out" ||
+  fail "stopped line does not count 5 connections and 5 requests: $(cat "$D/server-$SN.out")"
+finish || exit 1
+echo "M-003-S3-gjiu PASS"
+]=])
+
+# M-003-S4-gjiu edge: m8_suite.sh and net_kill9_loop.sh with a missing
+# required flag or a non-empty workdir or outdir exit 2 with a usage or
+# refusal line and leave every existing file in place.
+graphstore_server_m8_3_smoke(M8_3S4_scriptsRefuse_M-003-S4-gjiu M-003-S4-gjiu [=[
+T="$D/t"
+mkdir -p "$T/full" "$T/empty" || fail "mkdir"
+printf 'keep me\n' > "$T/full/keep.txt"
+mkdir "$T/full/sub" && printf 'nested\n' > "$T/full/sub/also.txt" || fail "seed files"
+snap "$T" > "$D/before.txt"
+SF="--users 200 --friendships 600 --seed 7 --requests 64"
+KF="--rounds 1 --writers 1 --users 200 --friendships 600"
+check() {
+  want_rc 2 "$1"
+  cat "$D/out" "$D/err" | grep -q . || fail "$1: no usage or refusal line"
+  snap "$T" > "$D/after.txt"
+  cmp -s "$D/before.txt" "$D/after.txt" || { diff "$D/before.txt" "$D/after.txt"; fail "$1 changed files under $T"; }
+}
+run sh "$SUITE" "$B" "$T/w1" "$T/o1" $SF; check "m8_suite.sh without --clients"
+run sh "$SUITE" "$B" "$T/full" "$T/empty" $SF --clients 1; check "m8_suite.sh with a non-empty workdir"
+run sh "$SUITE" "$B" "$T/empty" "$T/full" $SF --clients 1; check "m8_suite.sh with a non-empty outdir"
+run sh "$LOOP" "$B" "$T/w2" $KF; check "net_kill9_loop.sh without --seed"
+run sh "$LOOP" "$B" "$T/full" $KF --seed 7; check "net_kill9_loop.sh with a non-empty workdir"
+strays "the refused scripts"
+finish || exit 1
+echo "M-003-S4-gjiu PASS"
+]=])
+
+# M-003-S5-gjiu error: on a store loaded from tests/data/small_users.txt, an
+# ack log built from the store's own users and friendships makes
+# net_kill9_verify.sh print missing=0 and exit 0; that log with a line for
+# user id <numUsers> appended, or with a friendship between two users that
+# are not friends appended, or with user 0 acked under a name the store does
+# not hold, makes it print missing=1 and exit 1.
+graphstore_server_m8_3_smoke(M8_3S5_verifyCatchesLoss_M-003-S5-gjiu M-003-S5-gjiu [=[
+mkstore "$S"
+run "$G" stats "$S"; want_rc 0 "graphstore stats"
+NU=$(sed -n 's/^stats users=\([0-9][0-9]*\) .*/\1/p' "$D/out")
+[ -n "$NU" ] && [ "$NU" -ge 3 ] || fail "stats users"
+GOOD="$D/acks-good.txt"; : > "$GOOD"
+NF=0; NA=; NB=
+i=0
+while [ "$i" -lt "$NU" ]; do
+  run "$G" user "$S" "$i"; want_rc 0 "graphstore user $i"
+  name=$(sed -n 's/^user id=[0-9][0-9]* .* name=\(.*\)$/\1/p' "$D/out")
+  [ -n "$name" ] || fail "graphstore user $i name"
+  echo "user $i $name" >> "$GOOD"
+  i=$((i + 1))
+done
+a=0
+while [ "$a" -lt "$NU" ]; do
+  run "$G" friends "$S" "$a"; want_rc 0 "graphstore friends $a"
+  ids=$(sed -n 's/^friends id=[0-9][0-9]* .* ids=\([0-9,]*\)$/\1/p' "$D/out")
+  for b in $(echo "$ids" | tr ',' ' '); do
+    [ "$a" -lt "$b" ] && { echo "friend $a $b" >> "$GOOD"; NF=$((NF + 1)); }
+  done
+  if [ -z "$NA" ]; then
+    b=$((a + 1))
+    while [ "$b" -lt "$NU" ]; do
+      case ",$ids," in *",$b,"*) ;; *) NA=$a; NB=$b; break ;; esac
+      b=$((b + 1))
+    done
+  fi
+  a=$((a + 1))
+done
+[ "$NF" -ge 1 ] || fail "the store holds no friendship"
+[ -n "$NA" ] || fail "the store holds no pair of users that are not friends"
+cat "$GOOD"
+run sh "$VERIFY" "$G" "$S" "$GOOD"; want_rc 0 "net_kill9_verify.sh on the true ack log"
+want_out "acked_users=$NU acked_friendships=$NF missing=0 users=$NU index=ok" "net_kill9_verify.sh on the true ack log"
+cp "$GOOD" "$D/acks-user.txt"; echo "user $NU Nobody Here" >> "$D/acks-user.txt"
+run sh "$VERIFY" "$G" "$S" "$D/acks-user.txt"; want_rc 1 "net_kill9_verify.sh with user $NU acked"
+want_out "acked_users=$((NU + 1)) acked_friendships=$NF missing=1 users=$NU index=ok" "net_kill9_verify.sh with user $NU acked"
+cp "$GOOD" "$D/acks-friend.txt"; echo "friend $NA $NB" >> "$D/acks-friend.txt"
+run sh "$VERIFY" "$G" "$S" "$D/acks-friend.txt"; want_rc 1 "net_kill9_verify.sh with friendship $NA $NB acked"
+want_out "acked_users=$NU acked_friendships=$((NF + 1)) missing=1 users=$NU index=ok" "net_kill9_verify.sh with friendship $NA $NB acked"
+sed '1s/^user 0 .*/user 0 Not Stored/' "$GOOD" > "$D/acks-name.txt"
+run sh "$VERIFY" "$G" "$S" "$D/acks-name.txt"; want_rc 1 "net_kill9_verify.sh with user 0 acked under another name"
+want_out "acked_users=$NU acked_friendships=$NF missing=1 users=$NU index=ok" "net_kill9_verify.sh with user 0 acked under another name"
+finish || exit 1
+echo "M-003-S5-gjiu PASS"
+]=])
+
+# M-003-S6-gjiu error: graphstore_loadgen run and graphstore_loadgen writer to
+# a port with no listener each exit 6 with one stderr line naming
+# 127.0.0.1:<port>.
+graphstore_server_m8_3_smoke(M8_3S6_loadgenNoServer_M-003-S6-gjiu M-003-S6-gjiu [=[
+mkstore "$S"
+start_server "$S" --port 0
+FREE=$PORT
+stop_server TERM
+run "$LG" run --port "$FREE" --mode read --clients 1 --requests 1 --seed 7
+want_rc 6 "graphstore_loadgen run to a port with no listener"
+want_err "127.0.0.1:$FREE" "graphstore_loadgen run to a port with no listener"
+[ "$(grep -c . "$D/err")" -eq 1 ] || fail "graphstore_loadgen run to a port with no listener prints not 1 stderr line"
+run "$LG" writer --port "$FREE" --clients 1 --seed 7 --ack-log "$D/acks.txt"
+want_rc 6 "graphstore_loadgen writer to a port with no listener"
+want_err "127.0.0.1:$FREE" "graphstore_loadgen writer to a port with no listener"
+[ "$(grep -c . "$D/err")" -eq 1 ] || fail "graphstore_loadgen writer to a port with no listener prints not 1 stderr line"
+finish || exit 1
+echo "M-003-S6-gjiu PASS"
+]=])
