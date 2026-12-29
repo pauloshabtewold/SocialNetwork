@@ -32,9 +32,16 @@ std::string errnoText(int err) {
     return std::generic_category().message(err);
 }
 
-bool pathExists(const std::string& path) {
-    std::error_code ignored;
-    return std::filesystem::exists(std::filesystem::symlink_status(path, ignored));
+Result<bool> pathExists(const std::string& path) {
+    struct stat info {};
+    if (::lstat(path.c_str(), &info) != 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            return false;
+        }
+        return Status(StatusCode::IoError, path + ": cannot read file status: " + errnoText(err));
+    }
+    return true;
 }
 
 UniqueFd::UniqueFd(int fd) : fd_(fd) {}
@@ -115,7 +122,8 @@ Status syncFile(int fd, const std::string& path) {
     const int rc = ::fsync(fd);
 #endif
     if (rc != 0) {
-        return Status(StatusCode::IoError, path + ": sync failed: " + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": sync failed: " + errnoText(err));
     }
     return Status::okStatus();
 }

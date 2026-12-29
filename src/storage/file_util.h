@@ -45,8 +45,10 @@ private:
 //       gives; safe to call from several threads
 std::string errnoText(int err);
 
-// post: true when an entry is named path; a symlink counts and is not followed
-bool pathExists(const std::string& path);
+// post: true when an entry is named path, false when lstat reports ENOENT; a
+//       symlink counts and is not followed; IoError
+//       "<path>: cannot read file status: <reason>" for any other lstat error
+Result<bool> pathExists(const std::string& path);
 
 // post: an open descriptor for path opened with flags (O_CREAT creates with
 //       mode 0644), or IoError starting "<path>: " when the open fails, when

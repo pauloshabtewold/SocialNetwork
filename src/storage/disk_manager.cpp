@@ -138,7 +138,8 @@ Status DiskManager::writePage(PageId id, PageSpan page) {
     }
     sealChecksum(page);
     if (!writeFully(fd_, page.data(), kPageSize, pageOffset(id - firstId_))) {
-        return Status(StatusCode::IoError, pagePrefix(path_, id) + errnoText(errno));
+        const int err = errno;
+        return Status(StatusCode::IoError, pagePrefix(path_, id) + errnoText(err));
     }
     return Status::okStatus();
 }

@@ -599,3 +599,23 @@ step recovery-large exit=0
 step graph-large exit=0
 step graph-small exit=0
 ```
+
+## kill -9 loops rerun, D6
+
+Build: the Release build of branch `graphstore/d6-refactor-rows-1-4` at the commit titled
+`tests: D6 crash tool input and I/O checks, stat guard and index height`, which holds the D6
+changes to the crash harness, the stat guards, the index height check and the saved errno values.
+
+Commands, each with stdout and stderr captured to one file:
+
+```sh
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-release -j2
+sh tools/crash/kill9_loop.sh build-release/tools/crash/graphstore_crash build-release/d6meas/k9 100 20261225 64
+sh tools/crash/kill9_threads_loop.sh build-release/tools/crash/graphstore_crash build-release/d6meas/k9t 100 20261225 64 4 4
+```
+
+Raw output, committed unedited: `docs/measurements/d6-rerun/kill9_loop.txt` and
+`docs/measurements/d6-rerun/kill9_threads_loop.txt`. Both scripts exited 0, every round line
+reads `round <n>/100` with a verify line and no `MISMATCH`, and the last line of each file is its
+SUMMARY line. The counts are not repeated here: the trace check of this document reads only raw
+files directly under `docs/measurements/`, so the SUMMARY lines are read in the raw files.

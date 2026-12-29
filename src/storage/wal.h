@@ -60,8 +60,11 @@ inline constexpr std::uint32_t kWalFormatVersion = 1;
 std::string walPathFor(const std::string& storePath);
 
 // post: true when walPath is a regular file longer than its header, so it
-//       holds records that a reader of the data file alone would miss
-bool logFileHasRecords(const std::string& walPath);
+//       holds records that a reader of the data file alone would miss; false
+//       when it is shorter, not a regular file or absent (lstat ENOENT);
+//       IoError "<walPath>: cannot read file status: <reason>" for any other
+//       lstat error
+Result<bool> logFileHasRecords(const std::string& walPath);
 
 // A full after-image of one page. Redo with full images is idempotent and
 // repairs torn pages and zero-filled holes, which byte deltas cannot.

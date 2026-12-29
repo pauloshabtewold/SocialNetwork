@@ -149,3 +149,117 @@ exit 0
 set_tests_properties(M_003_S10_rzxd_recoveryTimeEmptyLog PROPERTIES
   PASS_REGULAR_EXPRESSION "repeat 1 verify confirmed=0 inflight=none resolved=none users=0 friendships=0 wal_records=0 "
   FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: a count flag that is not 1 to 19 decimal digits is a usage error
+# (exit 2) and writes nothing; valid counts still run.
+graphstore_crash_test(D6_crashRejectsBadCounts [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D" || { echo "FAIL setup"; exit 1; }
+for bad in "--max-ops abc" "--max-ops 5x" "--max-ops -1" "--checkpoint-records x" "--checkpoint-records 1e3"; do
+  eval "\"\$H\" write \"\$D\" --seed 7 $bad --max-ops 5" > "$D/bad.out" 2>&1
+  rc=$?
+  [ "$rc" -eq 2 ] || { cat "$D/bad.out"; echo "FAIL write --seed 7 $bad exit $rc"; exit 1; }
+done
+"$H" write "$D" --seed 7x --max-ops 5 > "$D/bad.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] || { echo "FAIL write --seed 7x exit $rc"; exit 1; }
+[ ! -e "$D/ops.log" ] || { echo "FAIL a refused write left ops.log"; exit 1; }
+"$H" write "$D" --seed 7 --max-ops 5 || { echo "FAIL valid write exit $?"; exit 1; }
+[ "$(grep -c '^C ' "$D/ops.log")" -eq 5 ] || { echo "FAIL valid write did not confirm 5 ops"; exit 1; }
+echo "D6 counts PASS"
+]=])
+set_tests_properties(D6_crashRejectsBadCounts PROPERTIES
+  PASS_REGULAR_EXPRESSION "D6 counts PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: an ops.log that exists but cannot be read stops write and verify
+# with exit 4 instead of being read as empty, and the log is left unchanged.
+graphstore_crash_test(D6_crashRefusesUnreadableOpsLog [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D" || { echo "FAIL setup"; exit 1; }
+if [ "$(id -u)" -eq 0 ]; then echo "D6 unreadable PASS (skipped: root reads any file)"; exit 0; fi
+"$H" write "$D" --seed 7 --max-ops 5 || { echo "FAIL first write exit $?"; exit 1; }
+cp "$D/ops.log" "$D/ops.ok" || { echo "FAIL copy ops.log"; exit 1; }
+chmod 200 "$D/ops.log" || { echo "FAIL chmod"; exit 1; }
+"$H" write "$D" --seed 7 --max-ops 1 > "$D/write.out" 2> "$D/write.err"
+wrc=$?
+"$H" verify "$D" > "$D/verify.out" 2> "$D/verify.err"
+vrc=$?
+chmod 600 "$D/ops.log"
+cat "$D/write.out" "$D/write.err" "$D/verify.out" "$D/verify.err"
+[ "$wrc" -eq 4 ] || { echo "FAIL write on unreadable ops.log exit $wrc"; exit 1; }
+grep -q "cannot read $D/ops.log" "$D/write.err" || { echo "FAIL write stderr lacks cannot read"; exit 1; }
+[ "$vrc" -eq 4 ] || { echo "FAIL verify on unreadable ops.log exit $vrc"; exit 1; }
+grep -q "cannot read $D/ops.log" "$D/verify.err" || { echo "FAIL verify stderr lacks cannot read"; exit 1; }
+cmp "$D/ops.log" "$D/ops.ok" || { echo "FAIL ops.log changed"; exit 1; }
+echo "D6 unreadable PASS"
+]=])
+set_tests_properties(D6_crashRefusesUnreadableOpsLog PROPERTIES
+  PASS_REGULAR_EXPRESSION "D6 unreadable PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: verify exits 4 when the torn final line cannot be cut, instead of
+# passing with the torn line still in ops.log.
+graphstore_crash_test(D6_crashVerifyReportsFailedTornCut [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D" || { echo "FAIL setup"; exit 1; }
+if [ "$(id -u)" -eq 0 ]; then echo "D6 torn cut PASS (skipped: root writes any file)"; exit 0; fi
+"$H" write "$D" --seed 7 --max-ops 5 || { echo "FAIL first write exit $?"; exit 1; }
+printf 'A 6 F' >> "$D/ops.log"
+chmod 400 "$D/ops.log" || { echo "FAIL chmod"; exit 1; }
+"$H" verify "$D" > "$D/verify.out" 2> "$D/verify.err"
+rc=$?
+chmod 600 "$D/ops.log"
+cat "$D/verify.out" "$D/verify.err"
+[ "$rc" -eq 4 ] || { echo "FAIL verify with an uncuttable torn line exit $rc"; exit 1; }
+grep -q "cannot cut the torn line of $D/ops.log" "$D/verify.err" || { echo "FAIL verify stderr lacks cannot cut"; exit 1; }
+echo "D6 torn cut PASS"
+]=])
+set_tests_properties(D6_crashVerifyReportsFailedTornCut PROPERTIES
+  PASS_REGULAR_EXPRESSION "D6 torn cut PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: a held file that cannot be written stops the writer with exit 4
+# at once instead of holding while the driver waits for a file that never
+# appears. TIMEOUT 60 bounds the 600 second hold a missed check would start.
+graphstore_crash_test(D6_crashHoldReportsFailedWrite [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D/held" || { echo "FAIL setup"; exit 1; }
+"$H" write "$D" --seed 7 --hold-after 0 > "$D/write.out" 2> "$D/write.err"
+rc=$?
+cat "$D/write.out" "$D/write.err"
+[ "$rc" -eq 4 ] || { echo "FAIL hold with an unwritable held file exit $rc"; exit 1; }
+grep -q "cannot write $D/held" "$D/write.err" || { echo "FAIL stderr lacks cannot write"; exit 1; }
+echo "D6 hold PASS"
+]=])
+set_tests_properties(D6_crashHoldReportsFailedWrite PROPERTIES
+  TIMEOUT 60
+  PASS_REGULAR_EXPRESSION "D6 hold PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")
+
+# D6 row 1: an ops-<n>.log that exists but cannot be read stops write-threads
+# and verify-threads with exit 4, the store error code single-writer write
+# and verify use, and the log is left unchanged.
+graphstore_crash_test(D6_crashThreadsRefuseUnreadableOpsLog [=[
+H=$1; D=$2
+rm -rf "$D" && mkdir -p "$D" || { echo "FAIL setup"; exit 1; }
+if [ "$(id -u)" -eq 0 ]; then echo "D6 threads unreadable PASS (skipped: root reads any file)"; exit 0; fi
+"$H" write-threads "$D" --seed 7 --writers 2 --readers 0 --max-ops 5 || { echo "FAIL first write-threads exit $?"; exit 1; }
+cp "$D/ops-0.log" "$D/ops-0.ok" || { echo "FAIL copy ops-0.log"; exit 1; }
+chmod 000 "$D/ops-0.log" || { echo "FAIL chmod"; exit 1; }
+"$H" write-threads "$D" --seed 7 --writers 2 --readers 0 --max-ops 1 > "$D/write.out" 2> "$D/write.err"
+wrc=$?
+"$H" verify-threads "$D" --writers 2 > "$D/verify.out" 2> "$D/verify.err"
+vrc=$?
+chmod 600 "$D/ops-0.log"
+cat "$D/write.out" "$D/write.err" "$D/verify.out" "$D/verify.err"
+[ "$wrc" -eq 4 ] || { echo "FAIL write-threads on unreadable ops-0.log exit $wrc"; exit 1; }
+grep -q "cannot read $D/ops-0.log" "$D/write.err" || { echo "FAIL write-threads stderr lacks cannot read"; exit 1; }
+[ "$vrc" -eq 4 ] || { echo "FAIL verify-threads on unreadable ops-0.log exit $vrc"; exit 1; }
+grep -q "cannot read $D/ops-0.log" "$D/verify.err" || { echo "FAIL verify-threads stderr lacks cannot read"; exit 1; }
+cmp "$D/ops-0.log" "$D/ops-0.ok" || { echo "FAIL ops-0.log changed"; exit 1; }
+echo "D6 threads unreadable PASS"
+]=])
+set_tests_properties(D6_crashThreadsRefuseUnreadableOpsLog PROPERTIES
+  PASS_REGULAR_EXPRESSION "D6 threads unreadable PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL|MISMATCH")

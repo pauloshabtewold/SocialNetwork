@@ -54,6 +54,19 @@ Status checkBulkHeight(const std::string& indexPath, std::uint16_t maxHeight, Tr
                       ", above indexMaxHeight " + std::to_string(maxHeight));
 }
 
+// post: InvalidArgument naming indexPath when a kind tree of height is
+//       taller than maxHeight
+Status checkTreeHeight(const std::string& indexPath, std::uint16_t maxHeight, TreeKind kind,
+                       std::uint16_t height) {
+    if (height <= maxHeight) {
+        return Status::okStatus();
+    }
+    return Status(StatusCode::InvalidArgument,
+                  indexPath + ": the " + kindName(kind) + " index has height " +
+                      std::to_string(height) + ", above indexMaxHeight " +
+                      std::to_string(maxHeight));
+}
+
 }  // namespace
 
 std::string_view crashPointName(CrashPoint point) {
@@ -281,8 +294,12 @@ Status DurableStore::openFiles() {
 // index is rebuilt from the records after replay.
 Status DurableStore::openIndexFile() {
     const Status regular = refuseNonRegularPath(indexPath_);
-    if (!regular.ok() || !pathExists(indexPath_)) {
+    if (!regular.ok()) {
         return regular;
+    }
+    const Result<bool> exists = pathExists(indexPath_);
+    if (!exists.ok() || !exists.value()) {
+        return exists.status();
     }
     Result<DiskManager> index = DiskManager::openForRecovery(indexPath_, kIndexPageFlag);
     if (!index.ok()) {
@@ -297,8 +314,16 @@ Status DurableStore::prepareFiles() {
     if (!regular.ok()) {
         return regular;
     }
-    if (!pathExists(path_)) {
-        if (logFileHasRecords(walPath_)) {
+    const Result<bool> dataExists = pathExists(path_);
+    if (!dataExists.ok()) {
+        return dataExists.status();
+    }
+    if (!dataExists.value()) {
+        const Result<bool> logged = logFileHasRecords(walPath_);
+        if (!logged.ok()) {
+            return logged.status();
+        }
+        if (logged.value()) {
             return Status(StatusCode::Corruption, path_ + ": the data file is missing but " +
                                                       walPath_ + " holds log records");
         }
@@ -308,8 +333,9 @@ Status DurableStore::prepareFiles() {
         }
         return WriteAheadLog::createAtomically(walPath_, 1);
     }
-    if (pathExists(walPath_)) {
-        return Status::okStatus();
+    const Result<bool> walExists = pathExists(walPath_);
+    if (!walExists.ok() || walExists.value()) {
+        return walExists.status();
     }
     // A store written by saveUsers: its log starts after the largest page LSN
     // in the file, so no later record can be skipped as already applied.
@@ -393,7 +419,18 @@ Result<bool> DurableStore::loadOrRebuildIndex(const StoreContents& contents) {
             return false;
         }
     }
-    Status status = rebuildIndexFile(contents, dataLsn.value());
+    // Refused before the build, so open never publishes a <path>.idx whose
+    // trees it would then refuse.
+    Status status = checkTreeHeight(indexPath_, options_.indexMaxHeight, TreeKind::Users,
+                                    bulkBuildHeight(TreeKind::Users, contents.rows.size()));
+    if (status.ok()) {
+        status = checkTreeHeight(
+            indexPath_, options_.indexMaxHeight, TreeKind::Friends,
+            bulkBuildHeight(TreeKind::Friends, contents.friendLocations.size()));
+    }
+    if (status.ok()) {
+        status = rebuildIndexFile(contents, dataLsn.value());
+    }
     if (status.ok()) {
         status = checkIndexHeights();
     }
@@ -441,11 +478,10 @@ Status DurableStore::loadIndexMeta() {
 Status DurableStore::checkIndexHeights() const {
     for (const auto& [kind, root] : {std::pair{TreeKind::Users, indexMeta_.users},
                                      std::pair{TreeKind::Friends, indexMeta_.friends}}) {
-        if (root.height > options_.indexMaxHeight) {
-            return Status(StatusCode::InvalidArgument,
-                          indexPath_ + ": the " + kindName(kind) + " index has height " +
-                              std::to_string(root.height) + ", above indexMaxHeight " +
-                              std::to_string(options_.indexMaxHeight));
+        const Status checked = checkTreeHeight(indexPath_, options_.indexMaxHeight, kind,
+                                               root.height);
+        if (!checked.ok()) {
+            return checked;
         }
     }
     return Status::okStatus();
@@ -1124,6 +1160,11 @@ Status DurableStore::replaceAll(const std::vector<UserRow>& rows) {
         });
     const Status reopened = reopenData(written.ok());
     if (!written.ok()) {
+        if (!reopened.ok()) {
+            return poison(Status(written.code(), written.message() +
+                                                     "; reopening the data file then failed: " +
+                                                     reopened.message()));
+        }
         return poison(written);
     }
     return reopened.ok() ? reopened : poison(reopened);

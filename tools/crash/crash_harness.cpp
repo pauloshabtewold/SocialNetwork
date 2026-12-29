@@ -31,7 +31,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -70,6 +69,7 @@ using graphstore::crashtool::nextSeq;
 using graphstore::crashtool::Op;
 using graphstore::crashtool::OpsLog;
 using graphstore::crashtool::opsLogPath;
+using graphstore::crashtool::parseCount;
 using graphstore::crashtool::readFile;
 using graphstore::crashtool::Replay;
 using graphstore::crashtool::replayLog;
@@ -102,7 +102,11 @@ std::optional<WriteArgs> parseWriteArgs(int argc, char** argv) {
     bool seeded = false;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::string flag = argv[i];
-        const std::uint64_t value = std::strtoull(argv[i + 1], nullptr, 10);
+        const std::optional<std::uint64_t> parsed = parseCount(argv[i + 1]);
+        if (!parsed) {
+            return std::nullopt;
+        }
+        const std::uint64_t value = *parsed;
         if (flag == "--seed") {
             args.seed = value;
             seeded = true;
@@ -191,7 +195,11 @@ private:
 
 // Writes <dir>/held and sleeps until the driver kills the process.
 int hold(const std::string& dir) {
-    std::ofstream(dir + "/held") << "held\n";
+    std::ofstream held(dir + "/held");
+    held << "held\n";
+    if (!held.flush()) {
+        return fail(kExitStoreError, "cannot write " + dir + "/held");
+    }
     std::this_thread::sleep_for(std::chrono::seconds(kHoldSeconds));
     return fail(kExitStoreError, "held for " + std::to_string(kHoldSeconds) +
                                      " seconds and nobody killed the writer");
@@ -199,7 +207,11 @@ int hold(const std::string& dir) {
 
 int writeMode(const WriteArgs& args) {
     std::string problem;
-    const std::optional<std::uint64_t> first = nextSeq(readFile(opsLogPath(args.dir)), problem);
+    const std::optional<std::string> text = readFile(opsLogPath(args.dir), problem);
+    if (!text) {
+        return fail(kExitStoreError, problem);
+    }
+    const std::optional<std::uint64_t> first = nextSeq(*text, problem);
     if (!first) {
         return fail(kExitUnresolved, problem);
     }
@@ -248,8 +260,12 @@ int writeMode(const WriteArgs& args) {
 // ---------------------------------------------------------------------------
 
 int verifyMode(const std::string& dir) {
-    const std::string text = cutTornLine(opsLogPath(dir));
-    Replay replay = replayLog(completeLines(text));
+    std::string problem;
+    const std::optional<std::string> text = cutTornLine(opsLogPath(dir), problem);
+    if (!text) {
+        return fail(kExitStoreError, problem);
+    }
+    Replay replay = replayLog(completeLines(*text));
     if (!replay.error.empty()) {
         std::cout << replay.error << "\n";
         return kExitMismatch;
