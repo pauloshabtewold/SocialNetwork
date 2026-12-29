@@ -239,12 +239,28 @@ void encodeIndexMeta(PageSpan page, const IndexMeta& meta) {
 PoolNodeReader::PoolNodeReader(BufferPool& pool) : pool_(pool) {}
 
 Status PoolNodeReader::read(PageId id, PageSpan out) {
+    held_.reset();
     Result<PageGuard> fetched = pool_.fetchPage(id);
     if (!fetched.ok()) {
         return fetched.status();
     }
     std::ranges::copy(fetched.value().constData(), out.begin());
     return Status::okStatus();
+}
+
+// A reader holds at most one index pin, because the previous pin is released
+// before every fetch: N reader threads pin at most N index frames through
+// view, so a pool of kMaxIndexImages frames reaches PoolFull through lookups
+// only with that many readers at once. The span is read without the pool
+// latch, which buffer_pool.h allows for the bytes of a pinned frame.
+Result<ConstPageSpan> PoolNodeReader::view(PageId id, PageSpan) {
+    held_.reset();
+    Result<PageGuard> fetched = pool_.fetchPage(id);
+    if (!fetched.ok()) {
+        return fetched.status();
+    }
+    held_.emplace(std::move(fetched).value());
+    return held_->constData();
 }
 
 Result<PageSpan> PoolNodeReader::modify(PageId id) {

@@ -26,3 +26,19 @@ Scripts and a query bench that produce the raw files under `docs/measurements/`.
   because locked smoke tests pin their output.
 - `suggest` and `distance` are timed on the small dataset only. Both run a search per
   user, which makes them quadratic, and `src/graph` is locked.
+
+## Layout for M8
+
+- `tools/bench` holds the programs that use only the C++ standard library and the OS
+  (`graphstore_graph_bench`, `graphstore_warm_lookup`, `graphstore_open_time`), their step
+  scripts, `bench_suite.sh` (the m6 file names) and `m7_suite.sh` (file names from `--prefix`).
+- `tools/lookup` and `tools/crash` are checksum-locked by
+  `tests/bench_tools/locked_tools.cksum`; a new bench never goes there.
+- `tools/baseline` holds `graphstore_baseline`, the unordered_map and database baseline, built
+  only with `-DGRAPHSTORE_BASELINES=ON`; its library and build details are in
+  `tools/baseline/README.md`, and nothing in this directory names that library:
+  `M7_M003_S2` fails on that name in any file under `src/` or `tools/bench`.
+- Raw files are flat under `docs/measurements/`, because the trace check of
+  `docs/measurements.md` reads only that directory.
+- An M8 server bench is a program in `tools/bench` with its own step script and one more step in
+  a suite script, following `m7_suite.sh`.

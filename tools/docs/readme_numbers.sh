@@ -1,10 +1,10 @@
 #!/bin/sh
 # Prints the README numbers block, or with --write puts it in place of the
 # block in README.md. The block holds the machine and build lines of
-# docs/measurements/m6-read-threads.txt, the release build commands recorded
-# in docs/measurements.md, the suite command rebuilt from the args line of
-# docs/measurements/m6-suite.txt, and one table row per row of the
-# '## Summary, milestone 6' table of docs/measurements.md. Each table value is
+# docs/measurements/m7-after-read-threads.txt, the release build commands
+# recorded in docs/measurements.md, the suite command rebuilt from the args
+# line of docs/measurements/m7-after-suite.txt, and one table row per row of
+# the '## Summary, milestone 7' table of docs/measurements.md. Each table value is
 # copied byte for byte from its raw file: the text after '<field>=' on the one
 # line that starts with the row's line text. No value is typed here, so the
 # block can only say what the committed raw files say.
@@ -34,8 +34,8 @@ fi
 root=${1:-.}
 measurements=$root/docs/measurements.md
 raw_dir=$root/docs/measurements
-machine_file=m6-read-threads.txt
-suite_file=m6-suite.txt
+machine_file=m7-after-read-threads.txt
+suite_file=m7-after-suite.txt
 
 die() {
   echo "$me: $*" >&2
@@ -52,17 +52,17 @@ machine_lines=$(awk 'NR == 1 { next } /^info / { seen = 1; print; next } seen { 
   "$raw_dir/$machine_file") || die "cannot read $raw_dir/$machine_file"
 [ -n "$machine_lines" ] || die "$raw_dir/$machine_file holds no machine lines"
 
-# The fenced block after the release build sentence of the milestone 6 machine
+# The fenced block after the release build sentence of the milestone 7 machine
 # and build section.
 build_lines=$(awk '
-  $0 == "## Machine and build, milestone 6" { in_sec = 1; next }
+  $0 == "## Machine and build, milestone 7" { in_sec = 1; next }
   in_sec && /^## / { exit }
   in_sec && $0 == "Release build, from the repository root, with `-j2`:" { want = 1; next }
   want && !fence && $0 == "```sh" { fence = 1; next }
   fence && $0 == "```" { done = 1; exit }
   fence { print }
   END { if (!done) exit 1 }' "$measurements") ||
-  die "$measurements has no release build block in its milestone 6 machine and build section"
+  die "$measurements has no release build block in its milestone 7 machine and build section"
 
 suite_args=$(awk 'NR == 1 && /^args / { print substr($0, 6); found = 1 } END { if (!found) exit 1 }' \
   "$raw_dir/$suite_file") || die "$raw_dir/$suite_file has no first line 'args ...'"
@@ -89,7 +89,7 @@ table_rows=$(awk -v raw_dir="$raw_dir" '
     if (key ~ /_per_sec$/) { u = substr(key, 1, length(key) - 8); gsub(/_/, " ", u); return u " per second" }
     return "count"
   }
-  $0 == "## Summary, milestone 6" { in_sec = 1; next }
+  $0 == "## Summary, milestone 7" { in_sec = 1; next }
   in_sec && /^## / { exit }
   !in_sec || !/^\|/ { next }
   /^\| measurement \| value \| raw file \| line \| key \|$/ { header = 1; next }
@@ -126,24 +126,24 @@ table_rows=$(awk -v raw_dir="$raw_dir" '
   }
   END {
     if (bad) exit 1
-    if (!in_sec) { print "readme_numbers.sh: no \"## Summary, milestone 6\" section" > "/dev/stderr"; exit 1 }
-    if (rowno == 0) { print "readme_numbers.sh: the milestone 6 summary holds no rows" > "/dev/stderr"; exit 1 }
+    if (!in_sec) { print "readme_numbers.sh: no \"## Summary, milestone 7\" section" > "/dev/stderr"; exit 1 }
+    if (rowno == 0) { print "readme_numbers.sh: the milestone 7 summary holds no rows" > "/dev/stderr"; exit 1 }
   }' "$measurements") || die "cannot build the table from $measurements"
 
 block() {
   printf '%s\n\n' "$begin_marker"
   printf '%s\n' "Sources: the machine lines, the suite arguments and each table value are copied byte for byte"
   printf '%s\n' "from the raw files under docs/measurements/; the release build commands are copied from the"
-  printf '%s\n\n' "milestone 6 machine and build section of [docs/measurements.md](docs/measurements.md)."
+  printf '%s\n\n' "milestone 7 machine and build section of [docs/measurements.md](docs/measurements.md)."
   printf '%s\n' "Machine and build: the machine lines and the program info lines of"
   printf '%s\n\n' "[docs/measurements/$machine_file](docs/measurements/$machine_file), copied unedited."
   printf '%s\n%s\n%s\n\n' '```' "$machine_lines" '```'
-  printf '%s\n' "Release build, from the repository root, as the milestone 6 machine and build section of"
+  printf '%s\n' "Release build, from the repository root, as the milestone 7 machine and build section of"
   printf '%s\n\n' "[docs/measurements.md](docs/measurements.md) records it:"
   printf '%s\n%s\n%s\n\n' '```sh' "$build_lines" '```'
-  printf '%s\n' "Benchmark suite, from the repository root: \`sh tools/bench/bench_suite.sh\` followed by the"
+  printf '%s\n' "Benchmark suite, from the repository root: \`sh tools/bench/m7_suite.sh\` followed by the"
   printf '%s\n\n' "\`args\` line of [docs/measurements/$suite_file](docs/measurements/$suite_file):"
-  printf '%s\n%s\n%s\n\n' '```sh' "sh tools/bench/bench_suite.sh $suite_args" '```'
+  printf '%s\n%s\n%s\n\n' '```sh' "sh tools/bench/m7_suite.sh $suite_args" '```'
   printf '%s\n' "Each value is the text after \`<field>=\` on the one line of the raw file that starts with the"
   printf '%s\n\n' "line text, copied byte for byte; the unit is the one the field name states."
   printf '%s\n' "| measurement | value | unit | raw file | line | field |"

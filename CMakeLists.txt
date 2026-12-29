@@ -11,6 +11,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # turns it ON where the gcc toolchain is fixed.
 option(GRAPHSTORE_WERROR "Treat compiler warnings as errors" OFF)
 
+# OFF by default so the default build, CI and the engine need no library
+# beyond the C++ standard library and the OS; tools/baseline/README.md names
+# what the opt-in target links.
+option(GRAPHSTORE_BASELINES "Build the opt-in baseline bench" OFF)
+
 include(cmake/GraphStoreBuild.cmake)
 
 enable_testing()
@@ -22,6 +27,9 @@ add_subdirectory(tools/crash)
 add_subdirectory(tools/lookup)
 add_subdirectory(tools/cli)
 add_subdirectory(tools/bench)
+if(GRAPHSTORE_BASELINES)
+  add_subdirectory(tools/baseline)
+endif()
 add_subdirectory(tests)
 # Test directories added outside the locked tests/CMakeLists.txt register
 # here.
@@ -36,3 +44,6 @@ add_subdirectory(tests/bench_tools)
 add_subdirectory(tests/docs_measure)
 add_subdirectory(tests/docs_final)
 add_subdirectory(tests/docs_readme)
+add_subdirectory(tests/bench_m7)
+add_subdirectory(tests/baseline)
+add_subdirectory(tests/docs_m7)

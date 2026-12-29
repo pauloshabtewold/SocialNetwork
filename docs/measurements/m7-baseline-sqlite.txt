@@ -1,0 +1,24 @@
+args build-baseline/tools/baseline/graphstore_baseline build-baseline/m7meas-sqlite sqlite 1000000 5000000 100000 20261225
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+info sqlite_version=3.43.2
+loaded engine=sqlite users=1000000 friendships=5000000 friend_records=10000000
+load engine=sqlite load_us=6800393
+open engine=sqlite open_us=1612
+pools engine=sqlite db_bytes=163528704 cache_kib=160720
+warm engine=sqlite kind=findUser n=100000 min_ns=2667 median_ns=3375 p99_ns=7167 max_ns=87792 total_ns=356972609 hash=6028883747591019843
+batch engine=sqlite kind=findUser n=100000 total_ns=334530292 mean_ns=3345
+warm engine=sqlite kind=friendsOf n=100000 min_ns=1667 median_ns=2875 p99_ns=5500 max_ns=133916 total_ns=312059741 hash=9575987881127102947
+batch engine=sqlite kind=friendsOf n=100000 total_ns=287473542 mean_ns=2874
+warm engine=sqlite kind=isFriend n=100000 min_ns=1208 median_ns=2500 p99_ns=3875 max_ns=114375 total_ns=252719443 hash=18178914836283676420
+batch engine=sqlite kind=isFriend n=100000 total_ns=248893125 mean_ns=2488

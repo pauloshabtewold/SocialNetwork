@@ -324,9 +324,10 @@ Result<UserRow> decodeUserRecord(std::span<const std::byte> record, const std::s
     row.id = getU64(record, 0);
     row.birthYear = getU64(record, 8);
     row.zip = getU64(record, 16);
-    for (std::byte b : record.subspan(kUserRecordFixedBytes)) {
-        row.name.push_back(static_cast<char>(b));
-    }
+    // char may alias any object, so one assign reads all the name bytes as
+    // chars.
+    const std::span<const std::byte> name = record.subspan(kUserRecordFixedBytes);
+    row.name.assign(reinterpret_cast<const char*>(name.data()), name.size());
     return row;
 }
 

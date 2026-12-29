@@ -1,0 +1,19 @@
+args build-release/tools/cli/graphstore build-release/m7meas-before/recovery-large 1000000 5000000 20261225 4096
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+generated file=build-release/m7meas-before/recovery-large/users.txt users=1000000 friendships=5000000 friend_records=10000000 seed=20261225
+load file=build-release/m7meas-before/recovery-large/users.txt users=1000000 friendships=5000000 friend_records=10000000 read_us=2720274 store_us=8886500
+stats users=1002048 friend_records=10004096 data_pages=59918 index_pages=44295
+open open_us=6391837 records_replayed=4096 images_applied=8161 pages_repaired=0 torn_bytes_cut=0 index_rebuilt=0
+verify index=ok
+recovery confirmed=4096 users=1002048 expected_users=1002048 friend_records=10004096 expected_friend_records=10004096 index=ok

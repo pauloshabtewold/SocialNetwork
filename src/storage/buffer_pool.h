@@ -4,7 +4,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <list>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -140,12 +140,17 @@ private:
     friend class PageGuard;
     using FrameId = std::size_t;
 
+    // Ends the LRU links: no frame before the head or after the tail.
+    static constexpr FrameId kNoFrame = std::numeric_limits<FrameId>::max();
+
     struct FrameMeta {
         PageId page = 0;
         bool dirty = false;
         std::uint32_t pins = 0;
-        // Position in lru_, valid while inLru, so touch and evict are O(1).
-        std::list<FrameId>::iterator lruPos{};
+        // Neighbours in the LRU list, valid while inLru, so touch and evict
+        // are O(1).
+        FrameId lruPrev = kNoFrame;
+        FrameId lruNext = kNoFrame;
         bool inLru = false;
         // Set while a miss reads the page outside the latch; the loading
         // thread holds the frame's one pin.
@@ -160,8 +165,14 @@ private:
     //       read; lock holds latch_ again on return
     Result<PageGuard> loadPage(std::unique_lock<std::mutex>& lock, PageId id);
     // pre: latch_ held
-    // post: a frame holding no page, taken from freeFrames_ or evicted from lru_
+    // post: a frame holding no page, taken from freeFrames_ or evicted from
+    //       the head of the LRU list
     Result<FrameId> claimFrame();
+    // pre: latch_ held; lruPushBack: frame is not in the list; lruRemove:
+    //      frame is in the list
+    // post: frame is the tail, or out of the list with its links reset
+    void lruPushBack(FrameId frame);
+    void lruRemove(FrameId frame);
     // post: the frame's page is on file and clean, or stays dirty on error
     Status writeFrame(FrameId frame);
     // post: Ok once the attached log is durable up to the page's LSN;
@@ -181,8 +192,12 @@ private:
     std::vector<std::byte> bytes_;
     std::vector<FrameMeta> frames_;
     std::vector<FrameId> freeFrames_;
-    // Unpinned resident frames, least recently used at the front.
-    std::list<FrameId> lru_;
+    // Unpinned resident frames as a list linked through FrameMeta: the head
+    // is the least recently unpinned frame and the next eviction victim, the
+    // tail the most recently unpinned one, the order buffer_pool_test.cpp
+    // pins. The links live in frames_, so pin and unpin allocate nothing.
+    FrameId lruHead_ = kNoFrame;
+    FrameId lruTail_ = kNoFrame;
     std::unordered_map<PageId, FrameId> pageTable_;
     Stats stats_;
     mutable std::mutex latch_;

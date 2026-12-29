@@ -133,6 +133,21 @@ Status readNode(NodeAccess& access, PageId id, TreeKind kind, std::uint16_t leve
     return checkHeader(page, id, kind, level);
 }
 
+// post: node id seen through access.view and checked as a node at level;
+//       scratch is only written when the access copies
+Result<ConstPageSpan> viewNode(NodeAccess& access, PageId id, TreeKind kind,
+                               std::uint16_t level, PageBuffer& scratch) {
+    Result<ConstPageSpan> page = access.view(id, scratch);
+    if (!page.ok()) {
+        return page.status();
+    }
+    const Status header = checkHeader(page.value(), id, kind, level);
+    if (!header.ok()) {
+        return header;
+    }
+    return page;
+}
+
 // pre: checkHeader(page, id, kind, level) is Ok
 Node decodeNode(ConstPageSpan page, PageId id, TreeKind kind, std::uint16_t level) {
     Node node;
@@ -233,27 +248,62 @@ Status checkRootHeight(TreeKind kind, const TreeRoot& root, std::uint16_t maxHei
     return Status::okStatus();
 }
 
-// post: page holds the leaf whose key range holds key, read through access;
-//       Corruption for a root height outside 1 to maxHeight
-Status descendToLeaf(NodeAccess& access, TreeKind kind, const TreeRoot& root,
-                     std::uint16_t maxHeight, IndexKey key, PageBuffer& page, PageId& leafId) {
+// post: the leaf whose key range holds key, seen through access.view, and its
+//       id in leafId; the span is valid until the next view or read on
+//       access. Corruption for a root height outside 1 to maxHeight
+Result<ConstPageSpan> descendToLeaf(NodeAccess& access, TreeKind kind, const TreeRoot& root,
+                                    std::uint16_t maxHeight, IndexKey key, PageBuffer& scratch,
+                                    PageId& leafId) {
     const Status height = checkRootHeight(kind, root, maxHeight);
     if (!height.ok()) {
         return height;
     }
     PageId id = root.root;
-    for (std::uint16_t level = root.height; level-- > 0;) {
-        const Status status = readNode(access, id, kind, level, page);
-        if (!status.ok()) {
-            return status;
+    for (auto level = static_cast<std::uint16_t>(root.height - 1); level > 0; --level) {
+        const Result<ConstPageSpan> page = viewNode(access, id, kind, level, scratch);
+        if (!page.ok()) {
+            return page.status();
         }
-        if (level > 0) {
-            id = childPage(page, kind, level, childIndexFor(page, kind, level, key));
-        }
+        id = childPage(page.value(), kind, level, childIndexFor(page.value(), kind, level, key));
     }
-    leafId = id;
-    return Status::okStatus();
+    Result<ConstPageSpan> leaf = viewNode(access, id, kind, 0, scratch);
+    if (leaf.ok()) {
+        leafId = id;
+    }
+    return leaf;
 }
+
+// Remembers the leaves a scan has visited: inline for the first
+// kInlineLeaves, which covers a friendsOf scan of one or two leaves with no
+// allocation, and in a hash set past that, so a long scan stays bounded by
+// the number of distinct leaves.
+class VisitedLeaves {
+public:
+    explicit VisitedLeaves(PageId first) { insert(first); }
+
+    // post: true when id was not visited before; it is visited now
+    bool insert(PageId id) {
+        if (!overflow_.empty()) {
+            return overflow_.insert(id).second;
+        }
+        const auto used = inline_.begin() + signedIndex(count_);
+        if (std::find(inline_.begin(), used, id) != used) {
+            return false;
+        }
+        if (count_ < inline_.size()) {
+            inline_[count_++] = id;
+            return true;
+        }
+        overflow_.insert(inline_.begin(), inline_.end());
+        return overflow_.insert(id).second;
+    }
+
+private:
+    static constexpr std::size_t kInlineLeaves = 8;
+    std::array<PageId, kInlineLeaves> inline_{};
+    std::size_t count_ = 0;
+    std::unordered_set<PageId> overflow_;
+};
 
 Result<Node> loadForChange(NodeAccess& access, PageId id, TreeKind kind, std::uint16_t level) {
     Result<PageSpan> page = access.modify(id);
@@ -706,6 +756,14 @@ std::string nodeName(PageId id) {
     return "page " + std::to_string(id);
 }
 
+Result<ConstPageSpan> NodeAccess::view(PageId id, PageSpan scratch) {
+    const Status status = read(id, scratch);
+    if (!status.ok()) {
+        return status;
+    }
+    return ConstPageSpan(scratch);
+}
+
 BTree::BTree(TreeKind kind, std::uint16_t maxHeight) : kind_(kind), maxHeight_(maxHeight) {}
 
 Status BTree::initEmpty(NodeAccess& nodes, TreeRoot& root) const {
@@ -739,14 +797,15 @@ Status BTree::insert(NodeAccess& nodes, TreeRoot& root, IndexKey key,
 }
 
 Result<bool> BTree::erase(NodeAccess& nodes, TreeRoot& root, IndexKey key) const {
-    PageBuffer page{};
+    PageBuffer scratch;
     PageId leafId = 0;
-    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, key, page, leafId);
-    if (!status.ok()) {
-        return status;
+    Result<ConstPageSpan> leafPage =
+        descendToLeaf(nodes, kind_, root, maxHeight_, key, scratch, leafId);
+    if (!leafPage.ok()) {
+        return leafPage.status();
     }
-    const std::size_t pos = lowerBound(page, kind_, 0, key);
-    if (!leafHolds(page, kind_, pos, key)) {
+    const std::size_t pos = lowerBound(leafPage.value(), kind_, 0, key);
+    if (!leafHolds(leafPage.value(), kind_, pos, key)) {
         return false;
     }
     Result<Node> leaf = loadForChange(nodes, leafId, kind_, 0);
@@ -758,7 +817,7 @@ Result<bool> BTree::erase(NodeAccess& nodes, TreeRoot& root, IndexKey key) const
     node.keys.erase(node.keys.begin() + signedIndex(pos));
     node.values.erase(node.values.begin() + signedIndex(pos * width),
                       node.values.begin() + signedIndex((pos + 1) * width));
-    status = storeNode(nodes, node, kind_);
+    const Status status = storeNode(nodes, node, kind_);
     if (!status.ok()) {
         return status;
     }
@@ -766,14 +825,18 @@ Result<bool> BTree::erase(NodeAccess& nodes, TreeRoot& root, IndexKey key) const
     return true;
 }
 
+// The scratch buffers below are not zero-filled: a node access either hands
+// out its own bytes or fills scratch whole before anything reads it.
 Result<std::optional<IndexValue>> BTree::find(NodeAccess& nodes, const TreeRoot& root,
                                               IndexKey key) const {
-    PageBuffer page{};
+    PageBuffer scratch;
     PageId leafId = 0;
-    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, key, page, leafId);
-    if (!status.ok()) {
-        return status;
+    Result<ConstPageSpan> leaf =
+        descendToLeaf(nodes, kind_, root, maxHeight_, key, scratch, leafId);
+    if (!leaf.ok()) {
+        return leaf.status();
     }
+    const ConstPageSpan page = leaf.value();
     const std::size_t pos = lowerBound(page, kind_, 0, key);
     if (!leafHolds(page, kind_, pos, key)) {
         return std::optional<IndexValue>{};
@@ -785,28 +848,29 @@ Result<std::optional<IndexValue>> BTree::find(NodeAccess& nodes, const TreeRoot&
 
 Status BTree::scanFrom(NodeAccess& nodes, const TreeRoot& root, IndexKey from,
                        const ScanCallback& callback) const {
-    PageBuffer page{};
+    PageBuffer scratch;
     PageId leafId = 0;
-    Status status = descendToLeaf(nodes, kind_, root, maxHeight_, from, page, leafId);
-    if (!status.ok()) {
-        return status;
+    Result<ConstPageSpan> leaf =
+        descendToLeaf(nodes, kind_, root, maxHeight_, from, scratch, leafId);
+    if (!leaf.ok()) {
+        return leaf.status();
     }
     // Emptied leaves stay linked, so a link cycle through empty leaves would
     // never meet a key that stops the scan; every visited leaf is remembered,
     // which bounds the loop by the number of distinct leaves.
-    std::unordered_set<PageId> visited{leafId};
-    std::size_t pos = lowerBound(page, kind_, 0, from);
-    while (visitLeafFrom(page, kind_, pos, callback)) {
-        const PageId next = getU64(page, kNodeLinkOffset);
+    VisitedLeaves visited(leafId);
+    std::size_t pos = lowerBound(leaf.value(), kind_, 0, from);
+    while (visitLeafFrom(leaf.value(), kind_, pos, callback)) {
+        const PageId next = getU64(leaf.value(), kNodeLinkOffset);
         if (next == 0) {
             return Status::okStatus();
         }
-        if (!visited.insert(next).second) {
+        if (!visited.insert(next)) {
             return corrupt(leafId, "next-leaf link returns to " + nodeName(next));
         }
-        status = readNode(nodes, next, kind_, 0, page);
-        if (!status.ok()) {
-            return status;
+        leaf = viewNode(nodes, next, kind_, 0, scratch);
+        if (!leaf.ok()) {
+            return leaf.status();
         }
         leafId = next;
         pos = 0;
@@ -871,17 +935,17 @@ Status BTree::verify(NodeAccess& nodes, const TreeRoot& root) const {
 }
 
 Result<std::uint16_t> BTree::freeRootEntries(NodeAccess& nodes, const TreeRoot& root) const {
-    Status status = checkRootHeight(kind_, root, maxHeight_);
+    const Status status = checkRootHeight(kind_, root, maxHeight_);
     if (!status.ok()) {
         return status;
     }
-    PageBuffer page{};
+    PageBuffer scratch;
     const auto level = static_cast<std::uint16_t>(root.height - 1);
-    status = readNode(nodes, root.root, kind_, level, page);
-    if (!status.ok()) {
-        return status;
+    const Result<ConstPageSpan> page = viewNode(nodes, root.root, kind_, level, scratch);
+    if (!page.ok()) {
+        return page.status();
     }
-    return static_cast<std::uint16_t>(capacityAt(kind_, level) - nodeCount(page));
+    return static_cast<std::uint16_t>(capacityAt(kind_, level) - nodeCount(page.value()));
 }
 
 }  // namespace graphstore::storage

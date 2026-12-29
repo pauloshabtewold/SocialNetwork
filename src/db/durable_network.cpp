@@ -17,18 +17,16 @@ namespace graphstore {
 
 storage::Result<std::unique_ptr<DurableNetwork>> DurableNetwork::open(
     const std::string& path, storage::DurableOptions options) {
-    storage::Result<std::unique_ptr<storage::DurableStore>> opened =
-        storage::DurableStore::open(path, options);
+    // openWithRows hands out the rows its own data-page pass decoded, so open
+    // reads each page once.
+    storage::Result<storage::DurableStore::OpenedStore> opened =
+        storage::DurableStore::openWithRows(path, options);
     if (!opened.ok()) {
         return opened.status();
     }
-    std::unique_ptr<storage::DurableStore> store = std::move(opened).value();
-    storage::Result<std::vector<storage::UserRow>> rows = store->readAll();
-    if (!rows.ok()) {
-        return rows.status();
-    }
+    std::unique_ptr<storage::DurableStore> store = std::move(opened.value().store);
     Network network;
-    for (storage::UserRow& row : rows.value()) {
+    for (storage::UserRow& row : opened.value().rows) {
         const std::size_t position = network.numUsers();
         if (network.addUser(detail::toUser(row)) != 0) {
             return storage::Status(storage::StatusCode::Corruption,
