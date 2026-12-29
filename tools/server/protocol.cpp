@@ -1,10 +1,12 @@
 #include "protocol.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -163,6 +165,13 @@ IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payl
         return IoResult::TooLarge;
     }
     return readExact(fd, length, wakeFd, payload);
+}
+
+IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload) {
+    const auto cap = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+        maxBytes, std::numeric_limits<std::uint32_t>::max()));
+    std::uint32_t length = 0;
+    return readFrame(fd, cap, wakeFd, payload, length);
 }
 
 bool setCloseOnExec(int fd) {

@@ -23,6 +23,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -45,6 +46,22 @@ constexpr std::array<std::string_view, 4> kExclusiveCommands = {"add-user", "add
 constexpr const char* kLoadRefusal =
     "load: not served over the network; load the store with graphstore load before starting "
     "the server\n";
+
+// An accept that fails for a reason poll cannot clear (EMFILE, ENFILE) leaves
+// the listener readable, so the acceptor waits this long on the wake pipe
+// alone before it tries again rather than spinning.
+constexpr int kAcceptBackoffMs = 100;
+
+// post: fd's O_NONBLOCK flag set to nonBlocking; false with errno set when
+//       fcntl failed
+bool setNonBlocking(int fd, bool nonBlocking) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return false;
+    }
+    const int wanted = nonBlocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    return wanted == flags || ::fcntl(fd, F_SETFL, wanted) == 0;
+}
 
 // A peer whose request broke the protocol gets this long to read the error
 // frame before its socket is closed.
@@ -71,7 +88,10 @@ int listenOn(const sockaddr_in& address, const std::string& where, std::string& 
     const char* failed = nullptr;
     if (::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) != 0) {
         failed = "setsockopt";
-    } else if (!setCloseOnExec(fd)) {
+    } else if (!setCloseOnExec(fd) || !setNonBlocking(fd, true)) {
+        // Non-blocking, so an accept after poll never waits for a connection
+        // that was reset and dropped from the queue in between, which BSD
+        // kernels do; such an accept fails and run polls again.
         failed = "fcntl";
     } else if (::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
         failed = "bind";
@@ -146,7 +166,15 @@ Server::~Server() {
 }
 
 void Server::run() {
+    bool backoff = false;
     while (true) {
+        if (backoff) {
+            pollfd wake{wakeRead_, POLLIN, 0};
+            if (::poll(&wake, 1, kAcceptBackoffMs) > 0 && (wake.revents & POLLIN) != 0) {
+                break;
+            }
+            backoff = false;
+        }
         std::array<pollfd, 2> fds{};
         fds[0].fd = listenFd_;
         fds[0].events = POLLIN;
@@ -166,7 +194,7 @@ void Server::run() {
             break;
         }
         if (ready > 0 && (fds[0].revents & POLLIN) != 0) {
-            acceptOne();
+            backoff = !acceptOne();
         }
         joinWorkers(false);
     }
@@ -184,16 +212,35 @@ void Server::stop() {
     }
 }
 
-void Server::acceptOne() {
+// post: false when accept failed for a reason that leaves the listener
+//       readable, so run backs off before it polls again; true otherwise
+bool Server::acceptOne() {
     const int fd = ::accept(listenFd_, nullptr, nullptr);
     if (fd < 0) {
-        // A connection reset before accept, or EINTR: the next poll tries
-        // again.
-        return;
+        const int failure = errno;
+        // The listener is non-blocking: EAGAIN or EWOULDBLOCK means the
+        // pending connection was reset and dropped before accept, and
+        // ECONNABORTED or EINTR likewise leave nothing to report.
+        if (failure == EAGAIN || failure == EWOULDBLOCK || failure == ECONNABORTED ||
+            failure == EINTR) {
+            return true;
+        }
+        if (failure != lastAcceptErrno_) {
+            std::cerr << options_.host << ":" << port_ << ": accept: " << std::strerror(failure)
+                      << "\n";
+            lastAcceptErrno_ = failure;
+        }
+        return false;
     }
-    if (!configureSocket(fd)) {
+    lastAcceptErrno_ = 0;
+    // BSD kernels give the accepted socket the listener's O_NONBLOCK; the
+    // connection threads rely on blocking sends.
+    if (!setNonBlocking(fd, false) || !configureSocket(fd)) {
+        const int failure = errno;
+        std::cerr << options_.host << ":" << port_
+                  << ": cannot configure an accepted socket: " << std::strerror(failure) << "\n";
         ::close(fd);
-        return;
+        return true;
     }
     bool full = false;
     {
@@ -211,7 +258,7 @@ void Server::acceptOne() {
                                         " connections\n"}));
         closeAfterReply(fd, wakeRead_, 0);
         ++busyRefused_;
-        return;
+        return true;
     }
     Worker& worker = workers_.emplace_back();
     try {
@@ -223,9 +270,10 @@ void Server::acceptOne() {
         ::close(fd);
         const std::lock_guard<std::mutex> lock(slotsMutex_);
         --liveConnections_;
-        return;
+        return true;
     }
     ++connectionsServed_;
+    return true;
 }
 
 void Server::serveConnection(int fd, std::atomic<bool>* done) {

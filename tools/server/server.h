@@ -83,7 +83,9 @@ public:
     void run();
 
     // post: run and every connection wake up and end; safe from any thread
-    //       and more than once
+    //       and more than once. It does not interrupt a send, so run returns
+    //       only after a peer that stopped reading a large response reads on
+    //       or goes away
     void stop();
 
     std::uint64_t connectionsServed() const { return connectionsServed_.load(); }
@@ -99,7 +101,7 @@ private:
     Server(cli::Session& session, const ServerOptions& options, int listenFd, int wakeRead,
            int wakeWrite, std::uint16_t port);
 
-    void acceptOne();
+    bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
     bool converse(int fd);
     Response answer(const std::string& line);
@@ -123,6 +125,9 @@ private:
     std::size_t liveConnections_ = 0;
     // Touched only by the thread in run and by the destructor.
     std::list<Worker> workers_;
+    // The errno of the accept failure last reported, 0 after an accept that
+    // succeeded, so a failure that repeats is reported once. Run thread only.
+    int lastAcceptErrno_ = 0;
 
     std::atomic<std::uint64_t> connectionsServed_{0};
     std::atomic<std::uint64_t> requestsServed_{0};

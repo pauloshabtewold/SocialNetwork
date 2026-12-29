@@ -75,6 +75,10 @@ IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out);
 IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payload,
                    std::uint32_t& length);
 
+// post: the five-argument readFrame without the length; a maxBytes above the
+//       largest u32 length sets no cap
+IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload);
+
 // post: FD_CLOEXEC set on fd, so a program the process starts does not keep
 //       it open; false with errno set when fcntl failed
 bool setCloseOnExec(int fd);
