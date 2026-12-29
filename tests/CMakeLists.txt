@@ -58,12 +58,12 @@ add_test(NAME M_002_S6_yrcj_m001m003TestFilesUnchanged
 #   cmake --build build -j2 && ctest --test-dir build` on a clean clone builds
 #   graphstore_graph and graphstore_tests with no Qt and exits 0.
 # M-001-S9-yrcj: `git log --follow --oneline src/graph/network.cpp` reaches the
-#   initial commit 65e2f8f, `git ls-files` lists no .pro, .ui,
-#   socialnetworkwindow or social_network.cpp file, and
+#   initial commit 65e2f8f, `git ls-files` lists no .pro or .ui file and no
+#   source of the removed Qt app or the old console program, and
 #   `! git grep -nE '#include <[Q]|find_package[(]Qt'` exits 0.
-# M-002-S1-yrcj: a push of the branch runs both jobs of
-#   .github/workflows/ci.yml, asan-ubsan and release, on ubuntu-latest, and
-#   both finish green.
+# M-002-S1-yrcj: a push of the branch runs the three jobs of
+#   .github/workflows/ci.yml, asan-ubsan, release and tsan, on ubuntu-latest,
+#   and all three finish green.
 # M-002-S4-yrcj: the release job of .github/workflows/ci.yml builds
 #   graphstore_graph and graphstore_tests with gcc and -DGRAPHSTORE_WERROR=ON
 #   and passes ctest.
