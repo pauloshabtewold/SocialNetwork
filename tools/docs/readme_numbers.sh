@@ -12,8 +12,9 @@
 # Usage: sh tools/docs/readme_numbers.sh [--write] [<repo-root>]
 #   <repo-root>  defaults to the current directory
 # Exit 0 on success, 1 when a source file, section, line or field is missing,
-# a line text starts more than one raw line, or README.md does not hold one
-# BEGIN and one END marker line (--write), 2 on a usage error.
+# a line text starts more than one raw line, or README.md does not hold
+# exactly one BEGIN marker line followed by one END marker line (--write,
+# which then leaves README.md unchanged), 2 on a usage error.
 
 set -u
 
@@ -158,7 +159,11 @@ readme=$root/README.md
 nbegin=$(grep -cxF -- "$begin_marker" "$readme")
 nend=$(grep -cxF -- "$end_marker" "$readme")
 [ "$nbegin" = 1 ] && [ "$nend" = 1 ] ||
-  die "$readme holds $nbegin BEGIN and $nend END marker lines, expected one each"
+  die "$readme holds $nbegin BEGIN and $nend END marker lines, expected one each; README.md left unchanged"
+begin_at=$(grep -nxF -- "$begin_marker" "$readme" | cut -d: -f1)
+end_at=$(grep -nxF -- "$end_marker" "$readme" | cut -d: -f1)
+[ "$begin_at" -lt "$end_at" ] ||
+  die "$readme has its END marker line ($end_at) above its BEGIN marker line ($begin_at); README.md left unchanged"
 
 tmp_block=$readme.numbers.$$
 tmp_readme=$readme.new.$$
@@ -173,5 +178,7 @@ awk -v b="$begin_marker" -v e="$end_marker" -v blockfile="$tmp_block" '
   }
   skip && $0 == e { skip = 0; next }
   skip { next }
-  { print }' "$readme" > "$tmp_readme" || die "cannot write $tmp_readme"
+  { print }
+  END { if (skip) exit 1 }' "$readme" > "$tmp_readme" ||
+  die "cannot write $tmp_readme or no END marker line follows BEGIN; README.md left unchanged"
 mv "$tmp_readme" "$readme" || die "cannot replace $readme"

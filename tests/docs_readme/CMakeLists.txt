@@ -8,3 +8,13 @@ add_test(NAME D4_readmeNumbersTraceToRaw
     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d4
     -P ${CMAKE_CURRENT_SOURCE_DIR}/readme_numbers_test.cmake
 )
+
+# D4: readme_numbers.sh --write exits nonzero and leaves README.md unchanged
+# for any marker layout other than one BEGIN line followed by one END line,
+# and puts the block in place on that layout.
+add_test(NAME D4_readmeNumbersWriteRefusesBadMarkers
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d4_write
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/readme_numbers_write_test.cmake
+)
