@@ -863,7 +863,9 @@ loads the same users and friendships and answers the same warm lookups as
 `std::unordered_map`; it has no file to reopen or cache, so it prints no `open` or `pools` line.
 The SQLite engine runs in WAL mode with `synchronous=FULL` and memory mapping off, with a page
 cache sized from the database file, as the `pools` line shows; its `open` line is the reopen of
-the closed database. `tools/baseline/README.md` holds the schema and settings. Write latency per
+the closed database. That reopen times `sqlite3_open_v2` and the prepare of the three lookup
+statements, which read the schema and no data pages, so it is not comparable to graphstore's open
+rows, which check every data page and build the index. `tools/baseline/README.md` holds the schema and settings. Write latency per
 operation is not compared.
 
 Map engine:
@@ -885,15 +887,15 @@ SQLite engine:
 ```
 info sqlite_version=3.43.2
 loaded engine=sqlite users=1000000 friendships=5000000 friend_records=10000000
-load engine=sqlite load_us=6090028
-open engine=sqlite open_us=1477
+load engine=sqlite load_us=6800393
+open engine=sqlite open_us=1612
 pools engine=sqlite db_bytes=163528704 cache_kib=160720
-warm engine=sqlite kind=findUser n=100000 min_ns=2792 median_ns=3500 p99_ns=4750 max_ns=12072625 total_ns=371133834 hash=6028883747591019843
-batch engine=sqlite kind=findUser n=100000 total_ns=392351667 mean_ns=3923
-warm engine=sqlite kind=friendsOf n=100000 min_ns=1750 median_ns=3250 p99_ns=13584 max_ns=12086208 total_ns=490489601 hash=9575987881127102947
-batch engine=sqlite kind=friendsOf n=100000 total_ns=689370500 mean_ns=6893
-warm engine=sqlite kind=isFriend n=100000 min_ns=1500 median_ns=3083 p99_ns=13542 max_ns=12072000 total_ns=701218801 hash=18178914836283676420
-batch engine=sqlite kind=isFriend n=100000 total_ns=756642792 mean_ns=7566
+warm engine=sqlite kind=findUser n=100000 min_ns=2667 median_ns=3375 p99_ns=7167 max_ns=87792 total_ns=356972609 hash=6028883747591019843
+batch engine=sqlite kind=findUser n=100000 total_ns=334530292 mean_ns=3345
+warm engine=sqlite kind=friendsOf n=100000 min_ns=1667 median_ns=2875 p99_ns=5500 max_ns=133916 total_ns=312059741 hash=9575987881127102947
+batch engine=sqlite kind=friendsOf n=100000 total_ns=287473542 mean_ns=2874
+warm engine=sqlite kind=isFriend n=100000 min_ns=1208 median_ns=2500 p99_ns=3875 max_ns=114375 total_ns=252719443 hash=18178914836283676420
+batch engine=sqlite kind=isFriend n=100000 total_ns=248893125 mean_ns=2488
 ```
 
 The warm hash of each kind equals graphstore's in `docs/measurements/m7-after-warm-lookup.txt`, so
@@ -973,6 +975,9 @@ scale threads=8 permille=10979
 agree equal=1
 ```
 
+The threads=1 row runs first in each run and includes the warm-up of the pools, so the scale
+line for threads=2 overstates how reads scale from 1 thread to 2.
+
 Graph query time, raw output: `docs/measurements/m7-before-graph-large.txt`,
 `docs/measurements/m7-after-graph-large.txt`, `docs/measurements/m7-before-graph-small.txt` and
 `docs/measurements/m7-after-graph-small.txt`. Times are nanoseconds per call.
@@ -1022,9 +1027,9 @@ Each value is the text after `<key>=` on the named line of the named raw file un
 | warm findUser median, unordered_map baseline, nanoseconds | 250 | `m7-baseline-map.txt` | `warm engine=map kind=findUser ` | `median_ns` |
 | warm friendsOf median, unordered_map baseline, nanoseconds | 333 | `m7-baseline-map.txt` | `warm engine=map kind=friendsOf ` | `median_ns` |
 | warm isFriend median, unordered_map baseline, nanoseconds | 125 | `m7-baseline-map.txt` | `warm engine=map kind=isFriend ` | `median_ns` |
-| warm findUser median, SQLite baseline, nanoseconds | 3500 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=findUser ` | `median_ns` |
-| warm friendsOf median, SQLite baseline, nanoseconds | 3250 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=friendsOf ` | `median_ns` |
-| warm isFriend median, SQLite baseline, nanoseconds | 3083 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=isFriend ` | `median_ns` |
+| warm findUser median, SQLite baseline, nanoseconds | 3375 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=findUser ` | `median_ns` |
+| warm friendsOf median, SQLite baseline, nanoseconds | 2875 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=friendsOf ` | `median_ns` |
+| warm isFriend median, SQLite baseline, nanoseconds | 2500 | `m7-baseline-sqlite.txt` | `warm engine=sqlite kind=isFriend ` | `median_ns` |
 | cold findUser median with index, after, nanoseconds | 152208 | `m7-after-lookup-time.txt` | `lookup kind=findUser path=index ` | `median_ns` |
 | cold friendsOf median with index, after, nanoseconds | 169958 | `m7-after-lookup-time.txt` | `lookup kind=friendsOf path=index ` | `median_ns` |
 | cold isFriend median with index, after, nanoseconds | 170792 | `m7-after-lookup-time.txt` | `lookup kind=isFriend path=index ` | `median_ns` |
@@ -1046,5 +1051,5 @@ Each value is the text after `<key>=` on the named line of the named raw file un
 | CRC throughput, after, bytes per second | 1663265040 | `m7-after-open-time.txt` | `crc32 bytes=` | `bytes_per_sec` |
 | graphstore load, microseconds | 8882523 | `m7-after-warm-lookup.txt` | `load load_us=` | `load_us` |
 | unordered_map baseline load, microseconds | 295374 | `m7-baseline-map.txt` | `load engine=map ` | `load_us` |
-| SQLite baseline load, microseconds | 6090028 | `m7-baseline-sqlite.txt` | `load engine=sqlite ` | `load_us` |
-| SQLite baseline reopen, microseconds | 1477 | `m7-baseline-sqlite.txt` | `open engine=sqlite ` | `open_us` |
+| SQLite baseline load, microseconds | 6800393 | `m7-baseline-sqlite.txt` | `load engine=sqlite ` | `load_us` |
+| SQLite baseline reopen, microseconds | 1612 | `m7-baseline-sqlite.txt` | `open engine=sqlite ` | `open_us` |

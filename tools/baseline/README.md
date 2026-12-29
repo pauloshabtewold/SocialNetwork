@@ -38,6 +38,11 @@ sh tools/baseline/baseline_time.sh build-baseline/tools/baseline/graphstore_base
 | `warm engine=<e> kind=<k> n= min_ns= median_ns= p99_ns= max_ns= total_ns= hash=` | both | each call timed alone |
 | `batch engine=<e> kind=<k> n= total_ns= mean_ns=` | both | the whole loop timed once |
 
+The sqlite `open` time covers `sqlite3_open_v2` and the prepare of the three
+lookup statements, which read the schema and no data pages, so it is not
+comparable to graphstore's open times, which check every data page and build the
+index.
+
 The map engine prints no `open` or `pools` line: an in-memory map has no file to
 reopen or cache. The hash of each kind equals `graphstore_warm_lookup`'s for the
 same arguments, because both draw the same data and hash every answer the same way.
