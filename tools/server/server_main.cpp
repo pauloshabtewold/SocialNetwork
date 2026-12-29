@@ -13,9 +13,10 @@
 //
 // Exit codes: 0 stopped by a signal, 2 usage or a bad argument, 4 a store
 // error (no store at the path, a lost data file, a store another process
-// holds, a failed close) or a failed poll on the listener (the store is open by
-// then and is closed, as for a failed close), 6 the address
-// cannot be bound or listened on, or the stop signals cannot be blocked.
+// holds, a failed close) or a failed poll on the listener, reported as a store
+// error because the store is already open and is closed on that path, 6 the
+// address cannot be bound or listened on, or the stop signals cannot be
+// blocked.
 
 #include <chrono>
 #include <cstddef>
@@ -144,7 +145,9 @@ int main(int argc, char** argv) {
         return usage();
     }
     // A client that leaves mid-response must not kill the server; the sockets
-    // also suppress SIGPIPE themselves where the OS allows.
+    // also suppress SIGPIPE themselves where the OS allows, because the
+    // library runs inside the gtest process too, which must not set
+    // process-wide signal state.
     signal(SIGPIPE, SIG_IGN);
     // A shell starts a background job with SIGINT ignored, and an ignored
     // signal is dropped before sigwait can take it, so both get their default

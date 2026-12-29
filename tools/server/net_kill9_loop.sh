@@ -119,7 +119,7 @@ while [ "$r" -le "$rounds" ]; do
   wait "$spid"
   status=$?
   # The writer ends once its connections fail; it is bounded so a hung
-  # writer fails the round instead of the whole loop hanging.
+  # writer fails the round and the loop does not hang.
   i=0
   while [ "$i" -lt 600 ] && kill -0 "$wpid" 2> /dev/null; do
     sleep 0.1

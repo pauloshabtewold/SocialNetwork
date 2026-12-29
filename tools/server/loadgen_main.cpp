@@ -18,12 +18,13 @@
 //
 // writer: W connections (1 to 63) write by the pairing rule until the server
 // goes away, and append one line per acknowledged change to F: 'user <id>
-// <name>' or 'friend <a> <b>'. Names are 'k9 w<i> n<k>', so two rounds write
-// the same names; --seed is checked but does not change the writer's writes.
-// That is safe because the kill -9 loop (net_kill9_loop.sh), which kills the
-// server under the writer, re-verifies every earlier round's ack file after
-// each round: a user lost in round r fails round r before a later round can
-// reuse its id.
+// <name>' or 'friend <a> <b>'. Names are 'k9 w<i> n<k>', so two rounds
+// write the same names; --seed is required and checked (run and writer
+// share parseTarget) but does not change the writer's writes. A user lost
+// in one round can therefore get its id back in a later round under the
+// same name and look present. The kill -9 loop (net_kill9_loop.sh), which
+// kills the server under the writer, re-verifies every earlier round's ack
+// file after each round, so the lossy round fails before that can happen.
 //
 // Pairing rule: a client keeps its own users created by an acknowledged
 // add-user and not yet befriended. With two or more it befriends the two
@@ -73,8 +74,9 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kExitFailed = 1;
 constexpr int kExitUsage = 2;
-// The server's default cap is 64 connections; one run may briefly hold its
-// stats connection as well, so 63 workers always fit.
+// The server's default cap is 64 connections. A run closes its stats
+// connection before the workers connect, but the server may not have seen that
+// close yet, so 63 workers always fit.
 constexpr std::uint64_t kMaxClients = 63;
 // Every tenth request of a mixed run is a write.
 constexpr std::uint64_t kWriteEvery = 10;

@@ -2,12 +2,13 @@
 
 This guide covers milestone 8: `graphstore_server`, the GSP1 wire protocol it speaks, and how the
 durability promise of the CLI carries over the network. Each part says how the code works, why it
-was built that way, what else was considered, likely interview questions with answers, and
-exercises to code yourself. Run the quickstart in the README first, so a configured `build`
-directory exists before you try the Check commands. Tests you write for the server go in files of
-your own under `tests/server_tools`, added to `graphstore_server_tests` in
-`tests/server_tools/CMakeLists.txt`. Measured results are in
-[docs/measurements.md](../measurements.md).
+was built that way, what else was considered, likely interview questions with answers, and exercises
+to code yourself. Run the quickstart in the README first, so a configured `build` directory exists
+before you try the Check commands. Tests you write for the server go in files of your own under
+`tests/server_tools`, added to `graphstore_server_tests` in `tests/server_tools/CMakeLists.txt`.
+Keep the `ServerProtocol` or `ServerCore` suite names, or an `M8_` prefix for a smoke test: other
+ctests count tests by name patterns, and another prefix can match one of them. Measured results are
+in [docs/measurements.md](../measurements.md).
 
 ## Part 1: The wire protocol
 
@@ -44,7 +45,7 @@ way, but an argument with a tab or carriage return, which the CLI refuses, or a 
 holding a space does not.
 
 The magic bytes let the server drop a peer that speaks another protocol (an HTTP request, a port
-scanner) with one error frame instead of reading its first bytes as a frame length. The request
+scanner) with one error frame, so its first bytes are never read as a frame length. The request
 cap is checked before the payload is read, so a peer cannot make the server allocate a buffer of
 its choosing.
 
@@ -68,7 +69,7 @@ its choosing.
 2. **What does the request cap protect against?**
    Without it a peer could send a huge length and make the server allocate that much before it
    checks anything. The cap is compared with the length before any allocation.
-3. **Why are the lengths written with shifts instead of copying a `uint32_t`?**
+3. **Why are the lengths written with shifts and not by copying a `uint32_t`?**
    Copying the integer writes it in the host's byte order. Shifts write the most significant byte
    first everywhere, which is the protocol's order.
 4. **Why does the response carry stdout and stderr apart?**
@@ -148,7 +149,7 @@ and macOS: a readable pipe wakes every `poll` that watches it.
    write from changing that network while they read it.
 3. **What happens to a client that connects when the server is full?**
    The acceptor sends one code 5 frame naming the cap and closes the connection, so the client
-   fails at once with exit 5 instead of hanging.
+   fails at once with exit 5 and does not hang.
 4. **Why does a busy or protocol-error close drain the peer's bytes first?**
    Closing a socket with unread bytes makes TCP send a reset, which can destroy the error frame
    before the peer reads it. The server shuts down its write side and reads and drops what the
@@ -172,18 +173,19 @@ and macOS: a readable pipe wakes every `poll` that watches it.
 
 ### How it works here
 
-A command prints `added` only after the store synced the log record, and the server sends a
-response only after the command returned. So an acknowledged write over the network is as durable
-as a printed CLI line. `tools/server/net_kill9_loop.sh` tests that. Each round starts a server,
-starts `graphstore_loadgen writer`, which adds users and befriends pairs of its own new users and
-appends one line per acknowledged change to an ack log, and kills the server with `kill -9` after
-a seeded delay. The writer gets a new seed in each round, but `--seed` does not change what it
-writes: every user name is `k9 w<i> n<k>`, so rounds repeat names.
-`net_kill9_verify.sh` then opens the store with the `graphstore` CLI, not the server, and checks
-every acknowledged user and friendship and the index, over the ack logs of every round so far.
-So a user lost in round r fails round r before a later round can reuse its id. A round also fails when the writer reports
-a refused write or exits with a status other than 0, so a round in which the kill landed before
-the writer connected cannot pass with nothing checked.
+A command prints `added` only after the store synced the log record, and the server sends a response
+only after the command returned. So an acknowledged write over the network is as durable as a
+printed CLI line. `tools/server/net_kill9_loop.sh` tests that. Each round starts a server, starts
+`graphstore_loadgen writer`, which adds users and befriends pairs of its own new users and appends
+one line per acknowledged change to an ack log, and kills the server with `kill -9` after a seeded
+delay. The writer gets a new seed in each round. It requires `--seed` because `run` and `writer`
+share one set of target flags, and the flag does not change what it writes. Every user name is
+`k9 w<i> n<k>`, so rounds repeat names: a user lost in round r can get its id back in a later round
+under the same name and look present. `net_kill9_verify.sh` then opens the store with the
+`graphstore` CLI, not the server, and checks every acknowledged user and friendship and the index,
+over the ack logs of every round so far. So a user lost in round r fails round r before that can
+happen. A round also fails when the writer reports a refused write or exits with a status other than
+0, so a round in which the kill landed before the writer connected cannot pass with nothing checked.
 
 `tools/server/m8_suite.sh` measures load. It generates and loads one store, starts one server and
 runs `graphstore_loadgen run` for each client count, first with reads only (`friends` and `user`
@@ -205,8 +207,8 @@ the system, not its capacity.
 
 ### Alternatives considered
 
-- Killing the load generator instead of the server. It would test nothing about the store; the
-  server holds the store and is the process whose crash matters.
+- Killing the load generator and leaving the server running. It would test nothing about the
+  store; the server holds the store and is the process whose crash matters.
 - Verifying through the restarted server. That would reuse the code under test to check itself.
 - Random writes between any users. Repeated pairs would be refused, and errors would hide real
   failures.

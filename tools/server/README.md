@@ -25,7 +25,7 @@ GSP1, every integer unsigned and big-endian:
   above 268435456 bytes.
 - Codes: 0 to 4 are the exit codes of the `graphstore` CLI (0 done, 2 usage, 3 users file, 4 store
   error); a stdin session of `graphstore_client` exits 1 when a command failed. 5 means busy: the
-  server is at its connection cap, sends one code 5 frame naming the cap instead of a greeting and
+  server is at its connection cap, sends one code 5 frame naming the cap, with no greeting, and
   closes. 6 means a protocol or connection error: a bad magic or an oversized request gets one
   code 6 frame naming the reason before the close, and the client programs exit 6 when they cannot
   connect or the server ends a connection mid-frame. `graphstore_server` itself exits 6 when it
@@ -42,14 +42,18 @@ GSP1, every integer unsigned and big-endian:
   acknowledged change survives `kill -9` of the server as a printed CLI line does.
 - Lock order: the server gate, then the `DurableNetwork` latch, then the store latch. The gate is
   taken once per request around the whole command and never inside a `DurableNetwork` call.
+  `SharedLatch` is not recursive and prefers writers, so taking the gate under a lower latch can
+  deadlock against a writer waiting on the gate.
 - `add-user`, `add-friend`, `remove-friend` and `checkpoint` hold the gate alone; every other
   command holds it shared. `user` and `stats` read `DurableNetwork::network()` without a latch,
   so no change may run beside them. A new command that changes the store joins that list in
   `server.cpp`.
 - Each socket is closed only by the thread that owns it: the acceptor for a busy connection, the
-  connection's own thread otherwise. A connection's thread frees its slot as it exits.
-- SIGPIPE never kills a process: the sockets send with `MSG_NOSIGNAL` or set `SO_NOSIGPIPE`, and
-  the three programs ignore SIGPIPE as well.
+  connection's own thread otherwise. A connection's thread frees its slot as it exits, not when the
+  acceptor joins it, so a closed slot is reusable at once.
+- SIGPIPE never kills a process: the sockets send with `MSG_NOSIGNAL` or set `SO_NOSIGPIPE`. The
+  library suppresses it per socket because it also runs inside the gtest process, which must not set
+  process-wide signal state; the three programs ignore SIGPIPE as well.
 - A response is built in full before it is sent, and stopping the server never interrupts a send,
   so a stop leaves no truncated frame. The stop therefore waits for a peer that has stopped
   reading a large response until that peer reads on or goes away, and SIGTERM can then leave the
@@ -63,11 +67,14 @@ GSP1, every integer unsigned and big-endian:
 
 ## Decisions
 
-- One thread per connection under a cap (`--max-connections`, default 64), not an event loop:
-  blocking reads and writes keep each request path straight and checkable under
-  ThreadSanitizer, and a `poll` reactor or `epoll`/`kqueue` would need two backends or a hand-off
-  queue for a handful of load clients. Over the cap a client gets a busy frame at once instead of
-  waiting.
+- One thread per connection under a cap (`--max-connections`, default 64, room for the load test's
+  clients and control connections with a bounded number of thread stacks), not an event loop:
+  blocking reads and writes keep each request path straight and checkable under ThreadSanitizer, and
+  a `poll` reactor or `epoll`/`kqueue` would need two backends or a hand-off queue for a handful of
+  load clients. Over the cap a client gets a busy frame at once and does not wait.
+- Codes 0 to 4 keep the CLI's meanings so a script can swap `graphstore` for `graphstore_client`.
+  Busy and connection failure have codes of their own because an operator acts on them
+  differently: retry later, or check the address.
 - The gate is `storage::SharedLatch`, not `std::shared_mutex`: glibc's rwlock prefers readers, so
   writers could starve on the Linux CI while macOS behaves otherwise. `DurableNetwork` already
   runs one writer at a time, so the gate costs no write concurrency.
@@ -100,16 +107,17 @@ GSP1, every integer unsigned and big-endian:
   `step <name> exit=<code>` line per step) and `<outdir>/m8-server-load.txt` (the args, machine,
   info, load, listening, run, stopped, verify, stats and open lines). It refuses a non-empty
   workdir or outdir and deletes nothing.
-- `sh tools/server/net_kill9_loop.sh <build-dir> <workdir> --rounds R --seed S --writers W
-  --users U --friendships F` kills the server with `kill -9` at a seeded moment in each round
-  while `graphstore_loadgen writer` writes through it, then checks every acknowledged change. It
-  gives the writer the seed plus the round number; the writer checks `--seed`, but the flag does
-  not change what it writes. Every user name is `k9 w<i> n<k>`, so rounds repeat names. After
-  each round the loop checks the ack logs of every round so far, so a user lost in round r fails
-  round r before a later round can reuse its id. It prints one `round` line per round and a `SUMMARY` line, and
-  exits 1 at the first failed round: one that lost an acknowledged change or left a bad index, or
-  whose writer saw a refused write, was still running after the kill or exited with a status
-  other than 0.
+- `sh tools/server/net_kill9_loop.sh <build-dir> <workdir> --rounds R --seed S --writers W --users U
+  --friendships F` kills the server with `kill -9` at a seeded moment in each round while
+  `graphstore_loadgen writer` writes through it, then checks every acknowledged change. It gives the
+  writer the seed plus the round number; the writer requires and checks `--seed` because `run` and
+  `writer` share one set of target flags, and the flag does not change what it writes. Every user
+  name is `k9 w<i> n<k>`, so rounds repeat names: a user lost in round r can get its id back in a
+  later round under the same name and look present. The loop checks the ack logs of every round so
+  far after each round, which fails round r before that can happen. It prints one `round` line per
+  round and a `SUMMARY` line, and exits 1 at the first failed round: one that lost an acknowledged
+  change or left a bad index, or whose writer saw a refused write, was still running after the kill
+  or exited with a status other than 0.
 - `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
   writer ack logs through one `graphstore shell` session and prints
   `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is

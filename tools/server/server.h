@@ -14,9 +14,11 @@
 // them, while a request already inside the runner finishes and its response
 // is sent whole. Each socket is closed only by the thread that owns it.
 //
-// Lock order: the server gate, then the DurableNetwork latch, then the store
-// latch. The gate is taken once per request around the whole runner call and
-// never inside a DurableNetwork call.
+// Lock order: the server gate, then the DurableNetwork latch, then the
+// store latch. The gate is taken once per request around the whole runner
+// call and never inside a DurableNetwork call. SharedLatch is not recursive
+// and prefers writers, so taking the gate under a lower latch can deadlock
+// against a writer waiting on the gate.
 //
 // Not copyable or movable: connection threads point at it.
 
