@@ -1,0 +1,22 @@
+args build-baseline/tools/baseline/graphstore_baseline build-baseline/m7meas-map map 1000000 5000000 100000 20261225
+Darwin 23.2.0 arm64
+Mac14,7
+Apple M2
+8589934592
+8
+4
+4
+14.2.1
+info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
+info build_type=Release
+info sanitizers=none
+info ndebug=yes
+info sqlite_version=3.43.2
+loaded engine=map users=1000000 friendships=5000000 friend_records=10000000
+load engine=map load_us=295374
+warm engine=map kind=findUser n=100000 min_ns=0 median_ns=250 p99_ns=417 max_ns=3667 total_ns=24020750 hash=6028883747591019843
+batch engine=map kind=findUser n=100000 total_ns=18101792 mean_ns=181
+warm engine=map kind=friendsOf n=100000 min_ns=0 median_ns=333 p99_ns=542 max_ns=12542 total_ns=32514706 hash=9575987881127102947
+batch engine=map kind=friendsOf n=100000 total_ns=29839833 mean_ns=298
+warm engine=map kind=isFriend n=100000 min_ns=0 median_ns=125 p99_ns=458 max_ns=3250 total_ns=15706830 hash=18178914836283676420
+batch engine=map kind=isFriend n=100000 total_ns=7947292 mean_ns=79
