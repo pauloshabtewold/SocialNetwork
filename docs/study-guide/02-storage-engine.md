@@ -39,7 +39,10 @@ behavior and keeps the file layout independent of the host.
 - Casting a struct over the page buffer. Rejected: alignment, padding, aliasing and byte order
   would decide the file format.
 - zlib's CRC. Rejected: the engine uses only the standard library and the operating system.
-- Slicing-by-8 or hardware CRC32C. Faster, but more code or platform intrinsics.
+- Slicing-by-8, taken: `crc32.cpp` folds eight bytes per step through eight tables built at
+  compile time, composing each word from single bytes, and gives the same IEEE values.
+  Hardware CRC instructions stay rejected: their intrinsic headers are outside the standard
+  library, and the common ARM instruction computes CRC32C, not the IEEE polynomial on disk.
 - A cryptographic hash. It targets deliberate tampering; this check targets accidental damage.
 
 ### Interview questions
@@ -171,9 +174,10 @@ can fail elsewhere, hence the fallback.
 `BufferPool` (`src/storage/buffer_pool.h`) takes a `DiskManager` and a capacity in bytes and
 keeps that many bytes divided by 4096 frames, at least one, in one `std::vector`. An
 `unordered_map` finds the frame of a page id. `fetchPage` and `newPage` return a `PageGuard`
-that pins the page and unpins it when destroyed. Unpinned frames sit in a `std::list` in
-least-recently-used order, and each frame keeps its list iterator, so moving or evicting it takes
-constant time. A free frame is used before anything is evicted. A dirty victim is written first;
+that pins the page and unpins it when destroyed. Unpinned frames are linked in
+least-recently-used order through previous and next frame ids stored in each frame's metadata,
+so moving or evicting a frame takes constant time and pinning or unpinning allocates nothing. A
+free frame is used before anything is evicted. A dirty victim is written first;
 if that write fails, it stays resident and dirty and the error is returned. With every frame
 pinned the result is `PoolFull`. `flushAll` writes dirty pages in ascending page id order. The
 destructor writes nothing. A store save or load uses `kDefaultStoreCacheBytes` = 64 * 4096
