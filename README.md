@@ -44,7 +44,8 @@ the store's pages through the index or by scanning the records.
 
 Needs CMake 3.24 or newer, Ninja and a C++20 compiler (Apple clang or gcc). CMake fetches
 GoogleTest for the tests at configure time; the engine itself uses only the C++ standard
-library and POSIX calls of the operating system (`open`, `pread`, `pwrite`, `fsync`, `fcntl`).
+library and POSIX file calls of the operating system, such as `open`, `pread`, `pwrite`,
+`fsync`, `fcntl`, `flock` and `rename`.
 From a clean clone:
 
 ```bash
