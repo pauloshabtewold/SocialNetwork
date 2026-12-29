@@ -266,7 +266,7 @@ Part 5 of the study guide, listed under More, explains the design, and
 
 No performance numbers are published in this README outside the generated block below. The
 block is written by `sh tools/docs/readme_numbers.sh --write` and holds the headline values of the
-milestone 6 summary table in [docs/measurements.md](docs/measurements.md); its first paragraph
+milestone 7 summary table in [docs/measurements.md](docs/measurements.md); its first paragraph
 names where each part is copied from. A ctest regenerates the block and checks each value against
 its raw file, so a number here cannot drift from its measurement. The full measured values, with
 the raw output, are in [docs/measurements.md](docs/measurements.md).
@@ -275,10 +275,10 @@ the raw output, are in [docs/measurements.md](docs/measurements.md).
 
 Sources: the machine lines, the suite arguments and each table value are copied byte for byte
 from the raw files under docs/measurements/; the release build commands are copied from the
-milestone 6 machine and build section of [docs/measurements.md](docs/measurements.md).
+milestone 7 machine and build section of [docs/measurements.md](docs/measurements.md).
 
 Machine and build: the machine lines and the program info lines of
-[docs/measurements/m6-read-threads.txt](docs/measurements/m6-read-threads.txt), copied unedited.
+[docs/measurements/m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt), copied unedited.
 
 ```
 Darwin 23.2.0 arm64
@@ -295,19 +295,19 @@ info sanitizers=none
 info ndebug=yes
 ```
 
-Release build, from the repository root, as the milestone 6 machine and build section of
+Release build, from the repository root, as the milestone 7 machine and build section of
 [docs/measurements.md](docs/measurements.md) records it:
 
 ```sh
 cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release -j2 --target graphstore graphstore_graph_bench graphstore_lookup graphstore_read_threads graphstore_crash
+cmake --build build-release -j2 --target graphstore graphstore_graph_bench graphstore_lookup graphstore_read_threads graphstore_crash graphstore_warm_lookup graphstore_open_time
 ```
 
-Benchmark suite, from the repository root: `sh tools/bench/bench_suite.sh` followed by the
-`args` line of [docs/measurements/m6-suite.txt](docs/measurements/m6-suite.txt):
+Benchmark suite, from the repository root: `sh tools/bench/m7_suite.sh` followed by the
+`args` line of [docs/measurements/m7-after-suite.txt](docs/measurements/m7-after-suite.txt):
 
 ```sh
-sh tools/bench/bench_suite.sh build-release build-release/m6meas build-release/m6out --users 100000 --friendships 500000 --lookups 1000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
+sh tools/bench/m7_suite.sh build-release build-release/m7meas-after build-release/m7out-after --prefix m7-after --users 1000000 --friendships 5000000 --lookups 1000 --warm-lookups 100000 --thread-lookups 30000 --seed 20261225 --recovery-ops 4096 --recovery-repeats 5 --open-repeats 3 --crc-bytes 67108864 --small-users 2000 --small-friendships 10000 --queries 100 --slow-queries 10
 ```
 
 Each value is the text after `<field>=` on the one line of the raw file that starts with the
@@ -315,36 +315,49 @@ line text, copied byte for byte; the unit is the one the field name states.
 
 | measurement | value | unit | raw file | line | field |
 | ----------- | ----- | ---- | -------- | ---- | ----- |
-| users loaded | 100000 | count | [m6-load.txt](docs/measurements/m6-load.txt) | `load file=` | `users` |
-| friendships loaded | 500000 | count | [m6-load.txt](docs/measurements/m6-load.txt) | `load file=` | `friendships` |
-| friend records stored | 1000000 | count | [m6-load.txt](docs/measurements/m6-load.txt) | `load file=` | `friend_records` |
-| users file read time | 264617 | microseconds | [m6-load.txt](docs/measurements/m6-load.txt) | `load file=` | `read_us` |
-| store write time | 850017 | microseconds | [m6-load.txt](docs/measurements/m6-load.txt) | `load file=` | `store_us` |
-| reopen of the loaded store | 385067 | microseconds | [m6-load.txt](docs/measurements/m6-load.txt) | `open open_us=` | `open_us` |
-| findUser median with index | 23083 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=findUser path=index ` | `median_ns` |
-| findUser median without index (scan) | 5438167 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=findUser path=scan ` | `median_ns` |
-| friendsOf median with index | 101125 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=friendsOf path=index ` | `median_ns` |
-| friendsOf median without index (scan) | 57496208 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=friendsOf path=scan ` | `median_ns` |
-| isFriend median with index | 100708 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=isFriend path=index ` | `median_ns` |
-| isFriend median without index (scan) | 57232292 | nanoseconds | [m6-lookup-time.txt](docs/measurements/m6-lookup-time.txt) | `lookup kind=isFriend path=scan ` | `median_ns` |
-| read speed with 1 thread | 61132 | lookups per second | [m6-read-threads.txt](docs/measurements/m6-read-threads.txt) | `read threads=1 ` | `lookups_per_sec` |
-| read speed with 2 threads | 111686 | lookups per second | [m6-read-threads.txt](docs/measurements/m6-read-threads.txt) | `read threads=2 ` | `lookups_per_sec` |
-| read speed with 4 threads | 203866 | lookups per second | [m6-read-threads.txt](docs/measurements/m6-read-threads.txt) | `read threads=4 ` | `lookups_per_sec` |
-| read speed with 8 threads | 141735 | lookups per second | [m6-read-threads.txt](docs/measurements/m6-read-threads.txt) | `read threads=8 ` | `lookups_per_sec` |
-| harness recovery after kill -9, repeat 1 | 1211429 | microseconds | [m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt) | `repeat 1 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 2 | 1211216 | microseconds | [m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt) | `repeat 2 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 3 | 1258703 | microseconds | [m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt) | `repeat 3 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 4 | 1210779 | microseconds | [m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt) | `repeat 4 verify ` | `recovery_us` |
-| harness recovery after kill -9, repeat 5 | 1190843 | microseconds | [m6-recovery-time.txt](docs/measurements/m6-recovery-time.txt) | `repeat 5 verify ` | `recovery_us` |
-| loaded-store recovery after kill -9, changes confirmed | 4096 | count | [m6-recovery-large.txt](docs/measurements/m6-recovery-large.txt) | `recovery confirmed=` | `confirmed` |
-| loaded-store recovery reopen | 1414615 | microseconds | [m6-recovery-large.txt](docs/measurements/m6-recovery-large.txt) | `open open_us=` | `open_us` |
-| loaded-store recovery, log records replayed | 4096 | count | [m6-recovery-large.txt](docs/measurements/m6-recovery-large.txt) | `open open_us=` | `records_replayed` |
-| shortest path median, large set | 6052708 | nanoseconds | [m6-graph-large.txt](docs/measurements/m6-graph-large.txt) | `query kind=path ` | `median_ns` |
-| groups median, large set | 12541667 | nanoseconds | [m6-graph-large.txt](docs/measurements/m6-graph-large.txt) | `query kind=groups ` | `median_ns` |
-| shortest path median, small set | 103041 | nanoseconds | [m6-graph-small.txt](docs/measurements/m6-graph-small.txt) | `query kind=path ` | `median_ns` |
-| groups median, small set | 143500 | nanoseconds | [m6-graph-small.txt](docs/measurements/m6-graph-small.txt) | `query kind=groups ` | `median_ns` |
-| suggestions median, small set | 140519834 | nanoseconds | [m6-graph-small.txt](docs/measurements/m6-graph-small.txt) | `query kind=suggest ` | `median_ns` |
-| distance median, small set | 1400667 | nanoseconds | [m6-graph-small.txt](docs/measurements/m6-graph-small.txt) | `query kind=distance ` | `median_ns` |
+| users loaded | 1000000 | count | [m7-after-load.txt](docs/measurements/m7-after-load.txt) | `load file=` | `users` |
+| friendships loaded | 5000000 | count | [m7-after-load.txt](docs/measurements/m7-after-load.txt) | `load file=` | `friendships` |
+| warm findUser median, before | 1291 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=findUser ` | `median_ns` |
+| warm findUser nearest-rank tail, before | 6500 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=findUser ` | `p99_ns` |
+| warm friendsOf median, before | 1333 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=friendsOf ` | `median_ns` |
+| warm friendsOf nearest-rank tail, before | 2833 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=friendsOf ` | `p99_ns` |
+| warm isFriend median, before | 1667 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=isFriend ` | `median_ns` |
+| warm isFriend nearest-rank tail, before | 2334 | nanoseconds | [m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt) | `warm engine=graphstore kind=isFriend ` | `p99_ns` |
+| warm findUser median, after | 708 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=findUser ` | `median_ns` |
+| warm findUser nearest-rank tail, after | 1209 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=findUser ` | `p99_ns` |
+| warm friendsOf median, after | 792 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=friendsOf ` | `median_ns` |
+| warm friendsOf nearest-rank tail, after | 1208 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=friendsOf ` | `p99_ns` |
+| warm isFriend median, after | 667 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=isFriend ` | `median_ns` |
+| warm isFriend nearest-rank tail, after | 1000 | nanoseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `warm engine=graphstore kind=isFriend ` | `p99_ns` |
+| warm findUser median, unordered_map baseline | 250 | nanoseconds | [m7-baseline-map.txt](docs/measurements/m7-baseline-map.txt) | `warm engine=map kind=findUser ` | `median_ns` |
+| warm friendsOf median, unordered_map baseline | 333 | nanoseconds | [m7-baseline-map.txt](docs/measurements/m7-baseline-map.txt) | `warm engine=map kind=friendsOf ` | `median_ns` |
+| warm isFriend median, unordered_map baseline | 125 | nanoseconds | [m7-baseline-map.txt](docs/measurements/m7-baseline-map.txt) | `warm engine=map kind=isFriend ` | `median_ns` |
+| warm findUser median, SQLite baseline | 3500 | nanoseconds | [m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt) | `warm engine=sqlite kind=findUser ` | `median_ns` |
+| warm friendsOf median, SQLite baseline | 3250 | nanoseconds | [m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt) | `warm engine=sqlite kind=friendsOf ` | `median_ns` |
+| warm isFriend median, SQLite baseline | 3083 | nanoseconds | [m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt) | `warm engine=sqlite kind=isFriend ` | `median_ns` |
+| cold findUser median with index, after | 152208 | nanoseconds | [m7-after-lookup-time.txt](docs/measurements/m7-after-lookup-time.txt) | `lookup kind=findUser path=index ` | `median_ns` |
+| cold friendsOf median with index, after | 169958 | nanoseconds | [m7-after-lookup-time.txt](docs/measurements/m7-after-lookup-time.txt) | `lookup kind=friendsOf path=index ` | `median_ns` |
+| cold isFriend median with index, after | 170792 | nanoseconds | [m7-after-lookup-time.txt](docs/measurements/m7-after-lookup-time.txt) | `lookup kind=isFriend path=index ` | `median_ns` |
+| read speed with 1 thread, after | 16271 | lookups per second | [m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt) | `read threads=1 ` | `lookups_per_sec` |
+| read speed with 2 threads, after | 173251 | lookups per second | [m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt) | `read threads=2 ` | `lookups_per_sec` |
+| read speed with 4 threads, after | 131244 | lookups per second | [m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt) | `read threads=4 ` | `lookups_per_sec` |
+| read speed with 8 threads, after | 178646 | lookups per second | [m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt) | `read threads=8 ` | `lookups_per_sec` |
+| store-clean open median, before | 3420082 | microseconds | [m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt) | `open kind=store-clean summary ` | `median_us` |
+| network-clean open median, before | 4914179 | microseconds | [m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt) | `open kind=network-clean summary ` | `median_us` |
+| store-wal open median, before | 5292921 | microseconds | [m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt) | `open kind=store-wal summary ` | `median_us` |
+| network-wal open median, before | 6752181 | microseconds | [m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt) | `open kind=network-wal summary ` | `median_us` |
+| store-clean open median, after | 1914627 | microseconds | [m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt) | `open kind=store-clean summary ` | `median_us` |
+| network-clean open median, after | 2086547 | microseconds | [m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt) | `open kind=network-clean summary ` | `median_us` |
+| store-wal open median, after | 2845977 | microseconds | [m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt) | `open kind=store-wal summary ` | `median_us` |
+| network-wal open median, after | 3199992 | microseconds | [m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt) | `open kind=network-wal summary ` | `median_us` |
+| loaded-store recovery reopen, before | 6391837 | microseconds | [m7-before-recovery-large.txt](docs/measurements/m7-before-recovery-large.txt) | `open open_us=` | `open_us` |
+| loaded-store recovery reopen, after | 2632057 | microseconds | [m7-after-recovery-large.txt](docs/measurements/m7-after-recovery-large.txt) | `open open_us=` | `open_us` |
+| CRC throughput, before | 431784032 | bytes per second | [m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt) | `crc32 bytes=` | `bytes_per_sec` |
+| CRC throughput, after | 1663265040 | bytes per second | [m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt) | `crc32 bytes=` | `bytes_per_sec` |
+| graphstore load | 8882523 | microseconds | [m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt) | `load load_us=` | `load_us` |
+| unordered_map baseline load | 295374 | microseconds | [m7-baseline-map.txt](docs/measurements/m7-baseline-map.txt) | `load engine=map ` | `load_us` |
+| SQLite baseline load | 6090028 | microseconds | [m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt) | `load engine=sqlite ` | `load_us` |
+| SQLite baseline reopen | 1477 | microseconds | [m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt) | `open engine=sqlite ` | `open_us` |
 
 <!-- END generated by tools/docs/readme_numbers.sh -->
 
@@ -368,7 +381,38 @@ One run of `tools/bench/bench_suite.sh` measured:
 - the suite's own arguments and the exit code of each step:
   [docs/measurements/m6-suite.txt](docs/measurements/m6-suite.txt)
 
-The benchmark suite section of [docs/measurements.md](docs/measurements.md) lists the step that
+The milestone 7 run of `tools/bench/m7_suite.sh` before the fixes, one raw file per step:
+
+- users and friendships loaded with `graphstore load`: [docs/measurements/m7-before-load.txt](docs/measurements/m7-before-load.txt)
+- cold lookup time with and without the index: [docs/measurements/m7-before-lookup-time.txt](docs/measurements/m7-before-lookup-time.txt)
+- read speed with 1, 2, 4 and 8 threads: [docs/measurements/m7-before-read-threads.txt](docs/measurements/m7-before-read-threads.txt)
+- recovery time after `kill -9` on the crash harness store: [docs/measurements/m7-before-recovery-time.txt](docs/measurements/m7-before-recovery-time.txt)
+- recovery time after `kill -9` of a `graphstore shell` on the loaded store: [docs/measurements/m7-before-recovery-large.txt](docs/measurements/m7-before-recovery-large.txt)
+- graph query time on the loaded store: [docs/measurements/m7-before-graph-large.txt](docs/measurements/m7-before-graph-large.txt)
+- graph query time on the smaller store: [docs/measurements/m7-before-graph-small.txt](docs/measurements/m7-before-graph-small.txt)
+- warm lookup time with every page in the pools: [docs/measurements/m7-before-warm-lookup.txt](docs/measurements/m7-before-warm-lookup.txt)
+- open time, clean and with a log to replay, and CRC32 throughput: [docs/measurements/m7-before-open-time.txt](docs/measurements/m7-before-open-time.txt)
+- the suite's own arguments and the exit code of each step: [docs/measurements/m7-before-suite.txt](docs/measurements/m7-before-suite.txt)
+
+The milestone 7 run of `tools/bench/m7_suite.sh` after the fixes, one raw file per step:
+
+- users and friendships loaded with `graphstore load`: [docs/measurements/m7-after-load.txt](docs/measurements/m7-after-load.txt)
+- cold lookup time with and without the index: [docs/measurements/m7-after-lookup-time.txt](docs/measurements/m7-after-lookup-time.txt)
+- read speed with 1, 2, 4 and 8 threads: [docs/measurements/m7-after-read-threads.txt](docs/measurements/m7-after-read-threads.txt)
+- recovery time after `kill -9` on the crash harness store: [docs/measurements/m7-after-recovery-time.txt](docs/measurements/m7-after-recovery-time.txt)
+- recovery time after `kill -9` of a `graphstore shell` on the loaded store: [docs/measurements/m7-after-recovery-large.txt](docs/measurements/m7-after-recovery-large.txt)
+- graph query time on the loaded store: [docs/measurements/m7-after-graph-large.txt](docs/measurements/m7-after-graph-large.txt)
+- graph query time on the smaller store: [docs/measurements/m7-after-graph-small.txt](docs/measurements/m7-after-graph-small.txt)
+- warm lookup time with every page in the pools: [docs/measurements/m7-after-warm-lookup.txt](docs/measurements/m7-after-warm-lookup.txt)
+- open time, clean and with a log to replay, and CRC32 throughput: [docs/measurements/m7-after-open-time.txt](docs/measurements/m7-after-open-time.txt)
+- the suite's own arguments and the exit code of each step: [docs/measurements/m7-after-suite.txt](docs/measurements/m7-after-suite.txt)
+
+The milestone 7 baselines from `tools/baseline/baseline_time.sh`:
+
+- warm lookups on a `std::unordered_map`: [docs/measurements/m7-baseline-map.txt](docs/measurements/m7-baseline-map.txt)
+- load, reopen and warm lookups on SQLite: [docs/measurements/m7-baseline-sqlite.txt](docs/measurements/m7-baseline-sqlite.txt)
+
+The benchmark suite sections of [docs/measurements.md](docs/measurements.md) list the step that
 writes each raw file. Part 6 of the study guide explains how to read the results.
 
 ## Roadmap
@@ -388,6 +432,11 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 6. Benchmarks and a command-line tool (done): `graphstore` loads data, adds users and friendships
    and runs shortest path, groups, suggestions and stats in an interactive shell, which is the
    demo; explained in [part 6 of the study guide](docs/study-guide/06-cli-benchmarks.md).
+7. Performance pass (done): warm index lookups search tree nodes in place in the buffer pool,
+   whose least-recently-used list allocates nothing, and open checks CRC32 eight bytes at a time,
+   checks each logged image once and reads each data page once; measured before and after at ten
+   times the milestone 6 size, beside a `std::unordered_map` and a SQLite baseline, in
+   [docs/measurements.md](docs/measurements.md).
 
 ## Limits
 

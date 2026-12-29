@@ -7,7 +7,7 @@
 #       for SOURCE_DIR now;
 #   (b) independently of the generator, each table row names the raw file,
 #       line prefix and field of the matching row of the '## Summary,
-#       milestone 6' table of docs/measurements.md, in the same order, and its
+#       milestone 7' table of docs/measurements.md, in the same order, and its
 #       value is the text after '<field>=' on the one line of that raw file
 #       under docs/measurements/ that starts with the line prefix.
 
@@ -118,9 +118,9 @@ if(NOT EXISTS "${measurements_path}")
 else()
   file(READ "${measurements_path}" mdoc)
   string(REPLACE ";" "," mdoc "${mdoc}")
-  string(FIND "${mdoc}" "\n## Summary, milestone 6\n" at)
+  string(FIND "${mdoc}" "\n## Summary, milestone 7\n" at)
   if(at EQUAL -1)
-    fail("docs/measurements.md has no '## Summary, milestone 6' section")
+    fail("docs/measurements.md has no '## Summary, milestone 7' section")
   else()
     math(EXPR at "${at} + 1")
     string(SUBSTRING "${mdoc}" ${at} -1 msec)
@@ -201,10 +201,10 @@ endforeach()
 list(LENGTH readme_rows nreadme)
 list(LENGTH summary_rows nsummary)
 if(nsummary EQUAL 0)
-  fail("docs/measurements.md '## Summary, milestone 6' holds no rows")
+  fail("docs/measurements.md '## Summary, milestone 7' holds no rows")
 endif()
 if(NOT readme_rows STREQUAL summary_rows)
-  fail("README.md numbers table rows (${nreadme}) are not the ${nsummary} rows of the docs/measurements.md milestone 6 summary in order: README '${readme_rows}', summary '${summary_rows}'")
+  fail("README.md numbers table rows (${nreadme}) are not the ${nsummary} rows of the docs/measurements.md milestone 7 summary in order: README '${readme_rows}', summary '${summary_rows}'")
 endif()
 
 if(failures GREATER 0)

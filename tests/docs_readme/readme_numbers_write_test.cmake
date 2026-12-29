@@ -2,7 +2,7 @@
 #   -DSOURCE_DIR=<repo root>
 #   -DWORK_DIR=<scratch dir, emptied first>
 # Runs tools/docs/readme_numbers.sh --write on a scratch tree holding a copy of
-# README.md, docs/measurements.md and the milestone 6 raw files. For each
+# README.md, docs/measurements.md and the milestone 7 raw files. For each
 # marker layout other than exactly one BEGIN line followed by one END line
 # (END above BEGIN, either marker missing, either marker twice) --write must
 # exit nonzero and leave README.md byte-unchanged with no temp file left
@@ -31,7 +31,7 @@ set(tree "${WORK_DIR}/tree")
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${tree}/docs/measurements")
 file(COPY "${SOURCE_DIR}/docs/measurements.md" DESTINATION "${tree}/docs")
-file(GLOB raw_files "${SOURCE_DIR}/docs/measurements/m6-*.txt")
+file(GLOB raw_files "${SOURCE_DIR}/docs/measurements/m7-*.txt")
 file(COPY ${raw_files} DESTINATION "${tree}/docs/measurements")
 
 # Each case: a name and README text built around the two marker lines.
