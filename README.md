@@ -3,11 +3,15 @@
 ## What it is
 
 GraphStore is a small graph database in C++20. It keeps users and friendships in its own paged
-storage engine with checksummed pages and a buffer pool, makes every change durable through a
-write-ahead log that survives `kill -9`, finds users and friendships through an on-disk B+ tree
-index, and lets many readers work beside one writer. A command-line tool, `graphstore`, loads data
-and runs graph queries, one command at a time or in an interactive shell. The engine uses only the
-C++ standard library and the operating system. The GitHub repo keeps the name SocialNetwork.
+storage engine with checksummed pages and a buffer pool. Adding a user and adding or removing a
+friendship are made durable through a write-ahead log that survives `kill -9`; `load` replaces the
+whole store with an atomic snapshot, a synced temporary file renamed over the old one. It finds
+users and friendships through an on-disk B+ tree index, and several threads can share one store:
+reads run in parallel with each other, while a change holds the store alone. Posts are not stored.
+A command-line tool, `graphstore`, loads data and runs graph queries, one command at a time or in
+an interactive shell. The engine uses only the C++ standard library and the operating system. The
+project and its GitHub repo are named graphstore
+([github.com/pauloshabtewold/graphstore](https://github.com/pauloshabtewold/graphstore)).
 
 ## Architecture
 
@@ -32,15 +36,16 @@ C++ standard library and the operating system. The GitHub repo keeps the name So
                                          <store>   <store>.wal  <store>.idx
 ```
 
-A change goes to the store first, is logged and synced, and only then reaches the in-memory
-`Network`, so a confirmed change is on disk. Graph queries run on the `Network`; lookups by id read
+A change goes to the store first and is synced there, as one log record or, for `load`, as a
+snapshot, and only then reaches the in-memory `Network`, so a confirmed change is on disk. Graph queries run on the `Network`; lookups by id read
 the store's pages through the index or by scanning the records.
 
 ## Quickstart
 
 Needs CMake 3.24 or newer, Ninja and a C++20 compiler (Apple clang or gcc). CMake fetches
 GoogleTest for the tests at configure time; the engine itself uses only the C++ standard
-library and POSIX calls of the operating system (`open`, `pread`, `pwrite`, `fsync`, `fcntl`).
+library and POSIX file calls of the operating system, such as `open`, `pread`, `pwrite`,
+`fsync`, `fcntl`, `flock` and `rename`.
 From a clean clone:
 
 ```bash
@@ -156,12 +161,14 @@ tools/bench/          graphstore_graph_bench, which times graph queries, and the
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
 tools/lookup/         graphstore_lookup, which times lookups with and without the index, and
                       graphstore_read_threads, which times them from several threads
-.github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job
+.github/              GitHub Actions workflow: ASan and UBSan job, gcc Release job,
+                      ThreadSanitizer job
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
 ```
 
-Removed and kept in git history: the Qt app (main.cpp, socialnetworkwindow.h, socialnetworkwindow.cpp, socialnetwork.ui), network.pro, network_en_US.ts and the old console program social_network.cpp.
+Removed and kept in git history: the Qt app with its qmake and translation files, and the old
+console program.
 
 ## Persistence
 
@@ -245,7 +252,7 @@ Part 5 of the study guide, listed under More, explains the design, and
   has to write each logged image over its page, and a change is either wholly there or absent.
 - The B+ tree index in its own file, `<store>.idx`, so the data file keeps the format of earlier
   milestones and the index can be rebuilt from the records.
-- One writer at a time with many readers, behind a latch that prefers writers, so a stream of
+- One writer at a time or many readers, behind a latch that prefers writers, so a stream of
   readers cannot starve a change.
 - No third-party code in the engine: the standard library and POSIX calls only, checked by
   `tools/ci/check_std_only.sh`.
@@ -439,6 +446,8 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - the lookup program's exit for disagreeing answers has no test
 - the measurements are single runs on one shared Mac, not averages over repeated runs
 - `displayPosts` accepts a `showOnlyPublic` flag but ignores it, so private posts are listed too
+- posts are not stored durably: the store, `DurableNetwork` and the `graphstore` CLI keep only
+  users and friendships, and a post added with `addPost` is gone after a restart
 
 ## More
 

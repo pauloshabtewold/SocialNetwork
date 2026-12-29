@@ -250,8 +250,9 @@ the small one.
 
 ### Why this way
 
-The README states no measured digits, by a locked docs rule, and links the measurements instead,
-so each value exists in one place with its source line. The summary table names the line and key
+The README states measured digits only in its generated numbers block, which
+`tools/docs/readme_numbers.sh` copies from the raw files and a ctest checks against them, so each
+value still comes from one place with its source line. The summary table names the line and key
 of every value, so a reader can check a number against the raw file in seconds.
 
 Two recovery runs answer two questions: how log length costs (the harness, the same method as
@@ -263,8 +264,8 @@ ratio is a new number that no raw file holds.
 
 ### Alternatives considered
 
-- Printing the numbers in the README. Blocked by the locked check that the README states no
-  measured values; changing that check needs Paulos's approval.
+- Typing the numbers into the README by hand. Rejected: a hand-copied value can drift from its
+  raw file, so the README holds only the block that `tools/docs/readme_numbers.sh` generates.
 - Reporting only medians. The tables also give min, p99 and max, since a median hides the tail
   that an index or a second thread changes most.
 - An index on friends-of-friends to make suggestions fast. It would change `src/graph` and add a

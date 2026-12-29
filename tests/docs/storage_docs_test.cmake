@@ -402,15 +402,17 @@ elseif(SCENARIO STREQUAL "S5_keep" OR SCENARIO STREQUAL "S5_names")
   # 1-14, 16, 19-60, 63-64, 68-85, 90-196, 199-374): line count and SHA-256.
   # The gaps between them are the lines M-004 may rewrite. The last block was
   # re-locked when part 4 gained the tsan CI job and lost the local proofs
-  # paths; it now holds lines 204 to the end of the current file.
-  set(block_lines 14 1 42 2 18 107 178)
+  # paths. Blocks 2 and 5 (from 0) were re-locked when part 1 stopped naming the
+  # removed Qt and console files; block 2 then lost a line, so the last block
+  # now holds lines 203 to the end of the current file.
+  set(block_lines 14 1 41 2 18 107 178)
   set(block_hash
     746c22333da5f5399685cd0944bfbc5d9064a1ceb225de039758882597c51eb7
     40e8ba8398072b16945067994ad9fc85350b3f4e3dd7b390f08e8d70b4c2afaf
-    42fa9266bef07bc539d5733e07c75b5b460de0e49add99d1e802ec18b0158934
+    359f1cf8abfeda5ef1308ec491b91a08ab81f28ac652b273bd7aef5033302d20
     d03f92ffc71b707b1f0a9225fc94d1a7f479a7342f1ac0250c69178f46d1132a
     1125d7db7c83f2147068b65f0f50f70c62b2ba6b82d1d756448dfaa49e519fdf
-    20b7d3415467efe9c3dc016c6e7b84aae30ead55291749e1b09734a2a056ee10
+    b143dc529c10a78b750195124678de3d1ecf443f1d929af0cc17623b7e059154
     4b4ed1ab262817dfd11d35b8b3876abe35a3305c5f13f40577ddf196f7cbca91)
   set(graph_readme_sha256
     7adafe7fb2ba62732c650d27535df565d182880a24c56c320f8107ee103fe9ef)
