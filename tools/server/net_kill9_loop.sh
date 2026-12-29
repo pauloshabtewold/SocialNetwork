@@ -131,6 +131,7 @@ while [ "$r" -le "$rounds" ]; do
     fail_round "the writer was still running 60 seconds after the kill"
   fi
   wait "$wpid"
+  wstatus=$?
   if [ "$status" -ne 137 ]; then
     cat "$workdir/server-$r.err"
     fail_round "server exit status $status, expected 137 (killed by kill -9)"
@@ -142,6 +143,13 @@ while [ "$r" -le "$rounds" ]; do
   if grep -q '^writer error' "$workdir/writer-$r.err"; then
     cat "$workdir/writer-$r.err"
     fail_round "the writer saw a refused write"
+  fi
+  # A writer cut off by the kill after connecting exits 0. Any other status,
+  # such as 6 when the kill landed before its connections opened, leaves the
+  # round with writes unchecked, so it fails.
+  if [ "$wstatus" -ne 0 ]; then
+    cat "$workdir/writer-$r.err"
+    fail_round "writer exit status $wstatus, expected 0"
   fi
   [ -f "$workdir/acks-$r.txt" ] || fail_round "the writer wrote no ack log"
   set -- "$@" "$workdir/acks-$r.txt"
