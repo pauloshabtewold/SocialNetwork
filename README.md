@@ -492,8 +492,11 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    explained in [part 7 of the study guide](docs/study-guide/07-server.md).
 9. Hardening (done): every open except `load` refuses to create a store, so a store removed after
    its existence check is reported missing and never recreated empty, and the server closes a
-   connection that stays idle past its idle timeout and frees the slot; the checks on the real
-   programs are in [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md).
+   connection that stays idle past its idle timeout and frees the slot. The runs of the real
+   programs on a missing path, in [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md),
+   show the existence check those programs make before they open a store; the store's own check
+   under its lock, for a store removed after that check, is covered by the tests in
+   `tests/m9_followup/`.
 
 ## Limits
 
