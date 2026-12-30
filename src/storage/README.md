@@ -53,8 +53,9 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   earlier ones leave before any page is touched, each record is synced before the next, and the
   pool frames take the images only after the closing record is synced, so the data file never
   holds a page of an open group. It pins at most the pool's frames minus `kTxnFrameReserve` pages
-  of each pool, and defers its new pages until that sync, so a transaction refused before it
-  writes restores its in-memory index copy and leaves the store usable.
+  of each pool, and defers its new pages until the group is built and claims their frames before
+  the first record is written, so a transaction refused before it writes restores its in-memory
+  index copy and leaves the store usable.
 - A page LSN equals the LSN of the record holding the page's latest image. LSN 0 means never
   logged.
 - All user pages come before all friendship pages.
