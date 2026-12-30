@@ -6,7 +6,9 @@
 // the Network method that gives it.
 
 #include <cstdint>
+#include <cstddef>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,6 +58,22 @@ int storeLoad(Session& session, LoadInput& input, std::ostream& out, std::ostrea
 
 // post: the words of line, split on runs of spaces, tabs and carriage returns
 std::vector<std::string> splitWords(const std::string& line);
+
+// The arguments of add-user.
+struct NewUser {
+    std::string name;
+    std::size_t birthYear = 0;
+    std::size_t zip = 0;
+};
+
+// post: add-user's arguments, the name words before the birth year and zip
+//       joined by single spaces; nothing when add-user would print its usage
+//       line for them
+std::optional<NewUser> parseAddUserArgs(const std::vector<std::string>& args);
+
+// post: 'usage: <command> <its arguments>' and a line end, the line a
+//       command prints for arguments it refuses
+std::string usageLine(const std::string& name);
 
 // post: whether name is one of the commands runCommand runs
 bool isCommand(const std::string& name);

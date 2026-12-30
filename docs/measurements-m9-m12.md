@@ -24,8 +24,29 @@ sh tools/server/m9_check.sh build-release build-release/m9check > docs/measureme
 
 The `graphstore_shell`, `graphstore_friends` and `graphstore_server` lines are the three programs
 run on a path with no store: each exits 4 and `files=none` shows that nothing, not even a lock
-file, was created there. The `idle` line is a `graphstore_server --idle-timeout 2
---max-connections 1` whose only slot an idle client holds: `closed_after_ms` is the time from the
+file, was created there. Those three lines come from the CLI's existence check
+(`checkStoreForOpen` in `tools/cli/commands.cpp`, which `graphstore_server` calls too), which
+refuses the path before any file is opened; the store's own check under the lock, for a store
+removed after that check, is covered by the `M9F_` tests in `tests/m9_followup/`. The `idle`
+line is a `graphstore_server --idle-timeout 2 --max-connections 1` whose only slot an idle client holds: `closed_after_ms` is the time from the
 start of that client until a second client was served, measured with `time -p` in hundredths of a second,
 so it is the idle wait plus the client start and at most one retry of the second client.
 `slot_reused=yes` says the freed slot served the next connection.
+
+## Transactions (milestone 10)
+
+Raw file: `docs/measurements/m10-kill9-txn.txt`, written by
+
+```sh
+sh tools/txn_crash/txn_kill9_loop.sh build-release build-release/m10k9 --rounds 100 --seed 20261229 --users 2000 --friendships 10000 --txn-users 50 --txn-friendships 20 > docs/measurements/m10-kill9-txn.txt
+```
+
+Each round starts `graphstore_txn_crash run` on the store the earlier rounds left, kills it with
+`kill -9` after a seeded delay and verifies the store against every transaction the program
+acknowledged. A transaction of 50 new users and 20 friendships is written as one group of log
+records; `max_group_records` is the most records one acknowledged commit wrote. The `SUMMARY`
+line of the raw file, copied whole:
+
+```text
+SUMMARY rounds=100 partial=0 lost=0 max_group_records=2
+```

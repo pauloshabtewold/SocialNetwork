@@ -18,6 +18,12 @@
 // them, while a request already inside the runner finishes and its response
 // is sent whole. Each socket is closed only by the thread that owns it.
 //
+// Each connection has its own transaction state (cli::TxnState), kept by its
+// thread and not in the shared Session: begin, the queued changes and
+// rollback are that connection's alone, and an open transaction is rolled
+// back when its connection ends for any reason, the idle timeout and stop()
+// included.
+//
 // Lock order: the server gate, then the DurableNetwork latch, then the
 // store latch. The gate is taken once per request around the whole runner
 // call and never inside a DurableNetwork call. SharedLatch is not recursive
@@ -41,6 +47,7 @@
 
 #include "commands.h"
 #include "protocol.h"
+#include "txn_shell.h"
 #include "storage/shared_latch.h"
 
 namespace graphstore::server {
@@ -120,8 +127,9 @@ private:
     bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
     std::optional<int> converse(int fd);
-    Response answer(const std::string& line);
-    int runGuarded(const std::vector<std::string>& words, std::ostream& out, std::ostream& err);
+    Response answer(const std::string& line, cli::TxnState& txn);
+    int runGuarded(const std::vector<std::string>& words, cli::TxnState& txn, std::ostream& out,
+                   std::ostream& err);
     void joinWorkers(bool all);
 
     cli::Session& session_;

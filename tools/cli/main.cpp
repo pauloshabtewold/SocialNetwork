@@ -25,6 +25,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "bench_data.h"
@@ -87,18 +88,30 @@ bool regularFile(const std::string& path) {
     return std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::regular;
 }
 
+// post: whether fd and the entry named path are the same file (st_dev and
+//       st_ino); false when either status cannot be read or path names
+//       nothing
+bool isFileAtPath(int fd, const std::string& path) {
+    struct stat held {};
+    struct stat named {};
+    return ::fstat(fd, &held) == 0 && ::lstat(path.c_str(), &named) == 0 &&
+           held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+}
+
 // DurableNetwork::open creates <store>.lock before it checks anything else,
 // so a load refused at open leaves one. It is removed only while this
-// process holds its flock, so no other process is using it, and only when no
-// data file, log or index is a regular file beside it, so it guards no store.
+// process holds its flock and the path still names the locked file, so no
+// other process holds that file, and only when no data file, log or index is
+// a regular file beside it, so it guards no store. A flock on a file already
+// unlinked says nothing about the file now at the path, which may be held.
 void removeUnusedLock(const std::string& store) {
     const std::string lockPath = store + ".lock";
     const int fd = ::open(lockPath.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         return;
     }
-    if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && !regularFile(store) &&
-        !regularFile(store + ".wal") && !regularFile(store + ".idx")) {
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && isFileAtPath(fd, lockPath) &&
+        !regularFile(store) && !regularFile(store + ".wal") && !regularFile(store + ".idx")) {
         std::error_code ec;
         std::filesystem::remove(lockPath, ec);
         if (ec) {

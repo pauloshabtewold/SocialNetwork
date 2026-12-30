@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 
 #include "storage/index_verify.h"
 #include "storage/slotted_page.h"
@@ -24,6 +25,42 @@ namespace {
 
 FriendRecordLocation decodeFriendRecord(std::span<const std::byte> record, RecordLocation at) {
     return {getU64(record, 0), getU64(record, 8), at};
+}
+
+// Opens that find <path>.lock replaced between their open and their flock
+// before one gives up; each retry needs another process to replace the file.
+constexpr int kLockAttempts = 100;
+
+// post: an open descriptor for lockPath and created set when this call made
+//       the file; O_EXCL makes created exact even when another open creates
+//       the file at the same moment
+Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created) {
+    Result<UniqueFd> made = openRegularFile(lockPath, O_CREAT | O_EXCL | O_RDWR);
+    created = made.ok();
+    if (created) {
+        return made;
+    }
+    return openRegularFile(lockPath, O_RDWR);
+}
+
+// post: true when fd and the entry named path are the same file (st_dev and
+//       st_ino), false when path names another file or nothing; IoError
+//       naming path when either status cannot be read
+Result<bool> isFileAtPath(int fd, const std::string& path) {
+    struct stat held {};
+    if (::fstat(fd, &held) != 0) {
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read file status: " + errnoText(err));
+    }
+    struct stat named {};
+    if (::lstat(path.c_str(), &named) != 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            return false;
+        }
+        return Status(StatusCode::IoError, path + ": cannot read file status: " + errnoText(err));
+    }
+    return held.st_dev == named.st_dev && held.st_ino == named.st_ino;
 }
 
 bool isIndexPageType(PageType type) {
@@ -69,6 +106,18 @@ Status checkTreeHeight(const std::string& indexPath, std::uint16_t maxHeight, Tr
 
 }  // namespace
 
+std::string friendshipRefusal(BatchOp::Kind kind, std::uint64_t a, std::uint64_t b,
+                              bool abStored, bool baStored) {
+    const std::string pair = std::to_string(a) + "-" + std::to_string(b);
+    if (kind == BatchOp::Kind::AddFriendship && abStored && baStored) {
+        return "friendship " + pair + " already exists";
+    }
+    if (kind == BatchOp::Kind::RemoveFriendship && !abStored && !baStored) {
+        return "friendship " + pair + " does not exist";
+    }
+    return {};
+}
+
 std::string_view crashPointName(CrashPoint point) {
     switch (point) {
         case CrashPoint::None: return "None";
@@ -86,9 +135,27 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::ReplaceAfterIndexRemove: return "ReplaceAfterIndexRemove";
         case CrashPoint::IndexBuildAfterTempSync: return "IndexBuildAfterTempSync";
         case CrashPoint::IndexBuildAfterRename: return "IndexBuildAfterRename";
+        case CrashPoint::TxnAfterFirstRecordSync: return "TxnAfterFirstRecordSync";
+        case CrashPoint::TxnAfterLastRecordWrite: return "TxnAfterLastRecordWrite";
+        case CrashPoint::TxnAfterCommitSync: return "TxnAfterCommitSync";
     }
     return "Unknown";
 }
+
+namespace {
+
+// The caps and the new-page mode of one PendingOp.
+struct PendingLimits {
+    std::size_t dataPages = kMaxDataImages;
+    std::size_t indexPages = kMaxIndexImages;
+    // Names the change in the cap message: "mutation" or "transaction".
+    const char* what = "mutation";
+    // With both disks set, new pages are deferred, as PendingOp describes.
+    DiskManager* dataDisk = nullptr;
+    DiskManager* indexDisk = nullptr;
+};
+
+}  // namespace
 
 // The pages one mutation touches: each is pinned in its pool (data pages in
 // the data pool, index pages in the index pool) and changed only in a scratch
@@ -97,16 +164,27 @@ std::string_view crashPointName(CrashPoint point) {
 // spans handed out stay valid for the whole mutation. As the NodeAccess of
 // the B+ tree it lets a tree change see its own earlier node changes, and it
 // carries the index meta the mutation builds.
+//
+// A transaction's op defers its new pages: touchNew hands out a scratch page
+// with the id the file's next allocation will give, and materialize takes the
+// pool frames once every change is built, before the first log record is
+// written. A transaction refused before it writes then leaves both files and
+// both pools as they were, so the store needs no poison and no reopen, and
+// nothing that can fail runs after the closing record is synced.
 class DurableStore::PendingOp : public NodeAccess {
 public:
     struct Touched {
-        PageGuard guard;
+        std::optional<PageGuard> guard;
         PageImage image;
+        // Set for a deferred new page, which has no frame until materialize.
+        std::optional<PageType> deferredType;
     };
 
-    PendingOp(BufferPool& data, BufferPool& index, const IndexMeta& meta)
-        : data_(data), index_(index), meta_(meta) {
-        pages_.reserve(kWalMaxImages);
+    using Limits = PendingLimits;
+
+    PendingOp(BufferPool& data, BufferPool& index, const IndexMeta& meta, Limits limits = {})
+        : data_(data), index_(index), meta_(meta), limits_(limits) {
+        pages_.reserve(limits_.dataPages + limits_.indexPages);
     }
 
     // post: the scratch copy of page id, the same one when id is touched again
@@ -133,11 +211,48 @@ public:
         if (!room.ok()) {
             return room;
         }
+        if (limits_.dataDisk != nullptr && limits_.indexDisk != nullptr) {
+            DiskManager& disk = indexPage ? *limits_.indexDisk : *limits_.dataDisk;
+            std::size_t& deferred = indexPage ? deferredIndex_ : deferredData_;
+            const PageId id = disk.firstId() + disk.pageCount() + deferred;
+            ++deferred;
+            ++(indexPage ? indexPages_ : dataPages_);
+            Touched& page = pages_.emplace_back();
+            page.image.id = id;
+            page.deferredType = type;
+            initPage(page.image.bytes, id, type);
+            return PageSpan(page.image.bytes);
+        }
         Result<PageGuard> created = poolFor(indexPage).newPage(type);
         if (!created.ok()) {
             return created.status();
         }
         return keep(std::move(created).value(), indexPage);
+    }
+
+    // pre: every change of the op is built and none of its records is written
+    // post: every deferred page has its pool frame, taken in creation order so
+    //       each gets the id touchNew predicted; Corruption when one does not
+    Status materialize() {
+        for (Touched& page : pages_) {
+            if (!page.deferredType) {
+                continue;
+            }
+            const bool indexPage = isIndexPageId(page.image.id);
+            Result<PageGuard> created = poolFor(indexPage).newPage(*page.deferredType);
+            if (!created.ok()) {
+                return created.status();
+            }
+            if (created.value().pageId() != page.image.id) {
+                return Status(StatusCode::Corruption,
+                              "a transaction's new page " + std::to_string(page.image.id) +
+                                  " was allocated as page " +
+                                  std::to_string(created.value().pageId()));
+            }
+            page.guard.emplace(std::move(created).value());
+            page.deferredType.reset();
+        }
+        return Status::okStatus();
     }
 
     std::optional<PageSpan> find(PageId id) {
@@ -151,6 +266,8 @@ public:
 
     std::vector<Touched>& pages() { return pages_; }
     IndexMeta& meta() { return meta_; }
+    std::size_t dataPages() const { return dataPages_; }
+    std::size_t indexPages() const { return indexPages_; }
 
     Status read(PageId id, PageSpan out) override {
         if (std::optional<PageSpan> found = find(id)) {
@@ -174,30 +291,33 @@ private:
 
     Status checkRoom(bool indexPage) const {
         const std::size_t used = indexPage ? indexPages_ : dataPages_;
-        const std::size_t cap = indexPage ? kMaxIndexImages : kMaxDataImages;
+        const std::size_t cap = indexPage ? limits_.indexPages : limits_.dataPages;
         if (used == cap) {
             return Status(StatusCode::InvalidArgument,
-                          "a mutation touches more than " + std::to_string(cap) +
-                              (indexPage ? " index pages" : " data pages"));
+                          std::string("a ") + limits_.what + " touches more than " +
+                              std::to_string(cap) + (indexPage ? " index pages" : " data pages"));
         }
         return Status::okStatus();
     }
 
     PageSpan keep(PageGuard guard, bool indexPage) {
         ++(indexPage ? indexPages_ : dataPages_);
-        PageImage image;
-        image.id = guard.pageId();
-        std::ranges::copy(guard.constData(), image.bytes.begin());
-        pages_.push_back({std::move(guard), image});
-        return PageSpan(pages_.back().image.bytes);
+        Touched& page = pages_.emplace_back();
+        page.image.id = guard.pageId();
+        std::ranges::copy(guard.constData(), page.image.bytes.begin());
+        page.guard.emplace(std::move(guard));
+        return PageSpan(page.image.bytes);
     }
 
     BufferPool& data_;
     BufferPool& index_;
     IndexMeta meta_;
+    Limits limits_;
     std::vector<Touched> pages_;
     std::size_t dataPages_ = 0;
     std::size_t indexPages_ = 0;
+    std::size_t deferredData_ = 0;
+    std::size_t deferredIndex_ = 0;
 };
 
 std::size_t DurableStore::FriendKeyHash::operator()(const FriendKey& key) const {
@@ -269,34 +389,50 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     // closes every descriptor, so a kill -9 never leaves a stale lock. The
     // lock file is never renamed, unlike the data file and the log.
     const std::string lockPath = path_ + ".lock";
-    bool lockCreated = false;
     if (!options_.createIfMissing) {
         // Checked before the lock file is created, so the common miss leaves
-        // no file at all; the check under the flock below is the one that
-        // decides, because the store can vanish between the two.
+        // no file at all; the check under the flock in prepareFiles is the
+        // one that decides, because the store can vanish between the two.
         const Status present = refuseMissingStore();
         if (!present.ok()) {
             return present;
         }
-        const Result<bool> lockExists = pathExists(lockPath);
-        if (!lockExists.ok()) {
-            return lockExists.status();
-        }
-        lockCreated = !lockExists.value();
     }
-    Result<UniqueFd> lock = openRegularFile(lockPath, O_CREAT | O_RDWR);
-    if (!lock.ok()) {
-        return lock.status();
-    }
-    if (::flock(lock.value().get(), LOCK_EX | LOCK_NB) != 0) {
-        const int err = errno;
-        if (err == EWOULDBLOCK) {
+    // A flock guards the file it was taken on, not the path. The lock file
+    // can be unlinked while this open waits between its open and its flock
+    // (prepareFiles and graphstore load remove an unused one), and a later
+    // open then locks a new file at the path. So a flock counts only once the
+    // path still names the locked file; otherwise the open starts over.
+    bool lockCreated = false;
+    for (int attempt = 0; lock_.get() < 0; ++attempt) {
+        if (attempt == kLockAttempts) {
             return Status(StatusCode::IoError,
-                          path_ + ": the store is open in another handle or process");
+                          lockPath + ": the lock file was replaced during every one of " +
+                              std::to_string(kLockAttempts) + " attempts to lock it");
         }
-        return Status(StatusCode::IoError, lockPath + ": cannot lock: " + errnoText(err));
+        Result<UniqueFd> lock = openLockFile(lockPath, lockCreated);
+        if (!lock.ok()) {
+            return lock.status();
+        }
+        if (options_.afterLockFileOpen) {
+            options_.afterLockFileOpen();
+        }
+        if (::flock(lock.value().get(), LOCK_EX | LOCK_NB) != 0) {
+            const int err = errno;
+            if (err == EWOULDBLOCK) {
+                return Status(StatusCode::IoError,
+                              path_ + ": the store is open in another handle or process");
+            }
+            return Status(StatusCode::IoError, lockPath + ": cannot lock: " + errnoText(err));
+        }
+        const Result<bool> current = isFileAtPath(lock.value().get(), lockPath);
+        if (!current.ok()) {
+            return current.status();
+        }
+        if (current.value()) {
+            lock_ = std::move(lock).value();
+        }
     }
-    lock_ = std::move(lock).value();
 
     Status status = prepareFiles(lockCreated);
     if (!status.ok()) {
@@ -315,6 +451,11 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     status = openIndexFile();
     if (status.ok()) {
         status = recoverIfNeeded();
+    }
+    // A version 1 log cannot hold a record group, so a store opened on one
+    // gets a fresh log in the current format before its first write.
+    if (status.ok() && log_->formatVersion() != kWalFormatVersion) {
+        status = resetLog();
     }
     if (!status.ok()) {
         return status;
@@ -370,23 +511,23 @@ Status DurableStore::prepareFiles(bool lockCreated) {
     if (!regular.ok()) {
         return regular;
     }
-    const Result<bool> dataExists = pathExists(path_);
-    if (!dataExists.ok()) {
-        return dataExists.status();
-    }
-    if (!dataExists.value()) {
-        const Status missing = refuseMissingStore();
-        if (missing.code() != StatusCode::NotFound) {
-            return missing;
-        }
+    const Status missing = refuseMissingStore();
+    if (missing.code() == StatusCode::NotFound) {
         if (!options_.createIfMissing) {
-            // Under the flock no other handle can create the store, so this
-            // miss is final. Only a lock file this call created is removed:
-            // one that was there before may guard another process's store.
-            // It is unlinked while the flock is still held, so no other
-            // open can be using it.
+            // The open reports the store as this check found it; a store
+            // that appears later is seen by the next open. Only a lock file
+            // this call created is removed: one that was there before may
+            // guard another process's store. It is unlinked while the flock
+            // is held and only while the path still names the locked file,
+            // so an open that has the same file open finds the path changed
+            // after its flock and starts over on a new lock file.
             if (lockCreated) {
-                const Status removed = removeFileIfExists(path_ + ".lock");
+                const std::string lockPath = path_ + ".lock";
+                const Result<bool> current = isFileAtPath(lock_.get(), lockPath);
+                Status removed = current.status();
+                if (current.ok() && current.value()) {
+                    removed = removeFileIfExists(lockPath);
+                }
                 lock_.reset();
                 if (!removed.ok()) {
                     return removed;
@@ -399,6 +540,9 @@ Status DurableStore::prepareFiles(bool lockCreated) {
             return created;
         }
         return WriteAheadLog::createAtomically(walPath_, 1);
+    }
+    if (!missing.ok()) {
+        return missing;
     }
     const Result<bool> walExists = pathExists(walPath_);
     if (!walExists.ok() || walExists.value()) {
@@ -419,7 +563,7 @@ Status DurableStore::prepareFiles(bool lockCreated) {
 }
 
 Status DurableStore::recoverIfNeeded() {
-    if (log_->recordCount() == 0 && log_->tornBytesCut() == 0) {
+    if (log_->recordCount() == 0 && log_->tornBytesCut() == 0 && log_->groupRecordsCut() == 0) {
         return Status::okStatus();
     }
     Result<RecoveryReport> report =
@@ -750,10 +894,12 @@ Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
         status = Status(StatusCode::InvalidArgument,
                         path_ + ": user " + std::to_string(a) + " cannot befriend itself");
     }
-    if (status.ok() && hasFriendship(a, b) && hasFriendship(b, a)) {
-        status = Status(StatusCode::InvalidArgument, path_ + ": friendship " + std::to_string(a) +
-                                                         "-" + std::to_string(b) +
-                                                         " already exists");
+    if (status.ok()) {
+        const std::string refusal = friendshipRefusal(BatchOp::Kind::AddFriendship, a, b,
+                                                      hasFriendship(a, b), hasFriendship(b, a));
+        if (!refusal.empty()) {
+            status = Status(StatusCode::InvalidArgument, path_ + ": " + refusal);
+        }
     }
     if (status.ok()) {
         const auto missing = static_cast<std::uint16_t>((hasFriendship(a, b) ? 0 : 1) +
@@ -766,17 +912,19 @@ Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
     if (!status.ok()) {
         return status;
     }
-    return runMutation([&](PendingOp& op) {
-        for (const auto& [user, other] : {std::pair{a, b}, std::pair{b, a}}) {
-            if (!hasFriendship(user, other)) {
-                const Status appended = appendFriendRecord(op, user, other);
-                if (!appended.ok()) {
-                    return appended;
-                }
+    return runMutation([&](PendingOp& op) { return addMissingDirections(op, a, b); });
+}
+
+Status DurableStore::addMissingDirections(PendingOp& op, std::uint64_t a, std::uint64_t b) {
+    for (const auto& [user, other] : {std::pair{a, b}, std::pair{b, a}}) {
+        if (!hasFriendship(user, other)) {
+            const Status appended = appendFriendRecord(op, user, other);
+            if (!appended.ok()) {
+                return appended;
             }
         }
-        return writeMetaCounts(op);
-    });
+    }
+    return writeMetaCounts(op);
 }
 
 Status DurableStore::removeFriendship(std::uint64_t a, std::uint64_t b) {
@@ -788,10 +936,12 @@ Status DurableStore::removeFriendship(std::uint64_t a, std::uint64_t b) {
     if (status.ok()) {
         status = checkUser(b);
     }
-    if (status.ok() && !hasFriendship(a, b) && !hasFriendship(b, a)) {
-        status = Status(StatusCode::InvalidArgument, path_ + ": friendship " + std::to_string(a) +
-                                                         "-" + std::to_string(b) +
-                                                         " does not exist");
+    if (status.ok()) {
+        const std::string refusal = friendshipRefusal(BatchOp::Kind::RemoveFriendship, a, b,
+                                                      hasFriendship(a, b), hasFriendship(b, a));
+        if (!refusal.empty()) {
+            status = Status(StatusCode::InvalidArgument, path_ + ": " + refusal);
+        }
     }
     if (status.ok()) {
         status = checkpointIfDue();
@@ -799,20 +949,22 @@ Status DurableStore::removeFriendship(std::uint64_t a, std::uint64_t b) {
     if (!status.ok()) {
         return status;
     }
-    return runMutation([&](PendingOp& op) {
-        for (const auto& [user, other] : {std::pair{a, b}, std::pair{b, a}}) {
-            if (hasFriendship(user, other)) {
-                const Status removed = removeFriendRecord(op, user, other);
-                if (!removed.ok()) {
-                    return removed;
-                }
-            }
-            if (a == b) {
-                break;
+    return runMutation([&](PendingOp& op) { return removePresentDirections(op, a, b); });
+}
+
+Status DurableStore::removePresentDirections(PendingOp& op, std::uint64_t a, std::uint64_t b) {
+    for (const auto& [user, other] : {std::pair{a, b}, std::pair{b, a}}) {
+        if (hasFriendship(user, other)) {
+            const Status removed = removeFriendRecord(op, user, other);
+            if (!removed.ok()) {
+                return removed;
             }
         }
-        return writeMetaCounts(op);
-    });
+        if (a == b) {
+            break;
+        }
+    }
+    return writeMetaCounts(op);
 }
 
 Status DurableStore::runMutation(const std::function<Status(PendingOp&)>& build) {
@@ -1130,10 +1282,231 @@ Status DurableStore::commit(PendingOp& op) {
         return status;
     }
     for (PendingOp::Touched& page : op.pages()) {
-        std::ranges::copy(page.image.bytes, page.guard.data().begin());
-        page.guard.markDirty();
+        std::ranges::copy(page.image.bytes, page.guard->data().begin());
+        page.guard->markDirty();
     }
     return Status::okStatus();
+}
+
+struct DurableStore::IndexState {
+    std::uint64_t userCount = 0;
+    std::uint64_t friendRecordCount = 0;
+    std::vector<PageId> userPages;
+    std::vector<FriendPage> friendPages;
+    std::unordered_map<FriendKey, RecordLocation, FriendKeyHash> friendIndex;
+    IndexMeta indexMeta;
+};
+
+DurableStore::IndexState DurableStore::saveIndexState() const {
+    return {userCount_, friendRecordCount_, userPages_, friendPages_, friendIndex_, indexMeta_};
+}
+
+void DurableStore::restoreIndexState(IndexState state) {
+    userCount_ = state.userCount;
+    friendRecordCount_ = state.friendRecordCount;
+    userPages_ = std::move(state.userPages);
+    friendPages_ = std::move(state.friendPages);
+    friendIndex_ = std::move(state.friendIndex);
+    indexMeta_ = state.indexMeta;
+}
+
+// The checks of addUser, addFriendship and removeFriendship with their
+// messages, run over the ops in order against the friendships the earlier
+// ops add and remove, before any page is touched.
+Status DurableStore::validateBatch(std::span<const BatchOp> ops) const {
+    std::uint64_t users = userCount_;
+    std::unordered_set<FriendKey, FriendKeyHash> added;
+    std::unordered_set<FriendKey, FriendKeyHash> removed;
+    const auto friends = [&](std::uint64_t u, std::uint64_t v) {
+        const FriendKey key{u, v};
+        return added.contains(key) || (hasFriendship(u, v) && !removed.contains(key));
+    };
+    const std::string prefix = path_ + ": ";
+    for (std::size_t i = 0; i < ops.size(); ++i) {
+        const BatchOp& change = ops[i];
+        std::string reason;
+        if (change.kind == BatchOp::Kind::AddUser) {
+            if (change.row.id != users) {
+                reason = "user id " + std::to_string(change.row.id) + " is not the next id " +
+                         std::to_string(users);
+            } else if (!change.row.friends.empty()) {
+                reason = "user " + std::to_string(change.row.id) +
+                         ": a new user has no friends; add them with addFriendship";
+            } else {
+                const Status sizes = checkRecordSizes(path_, {change.row});
+                if (!sizes.ok()) {
+                    reason = sizes.message().starts_with(prefix)
+                                 ? sizes.message().substr(prefix.size())
+                                 : sizes.message();
+                }
+            }
+            if (reason.empty()) {
+                ++users;
+            }
+        } else {
+            const std::uint64_t a = change.a;
+            const std::uint64_t b = change.b;
+            const bool adding = change.kind == BatchOp::Kind::AddFriendship;
+            if (a >= users || b >= users) {
+                reason = "unknown user " + std::to_string(a >= users ? a : b);
+            } else if (adding && a == b) {
+                reason = "user " + std::to_string(a) + " cannot befriend itself";
+            } else {
+                reason = friendshipRefusal(change.kind, a, b, friends(a, b), friends(b, a));
+            }
+            if (reason.empty()) {
+                for (const FriendKey key : {FriendKey{a, b}, FriendKey{b, a}}) {
+                    if (adding) {
+                        removed.erase(key);
+                        added.insert(key);
+                    } else {
+                        added.erase(key);
+                        removed.insert(key);
+                    }
+                }
+            }
+        }
+        if (!reason.empty()) {
+            return Status(StatusCode::InvalidArgument,
+                          prefix + "change " + std::to_string(i) + ": " + reason);
+        }
+    }
+    return Status::okStatus();
+}
+
+Status DurableStore::buildBatchOp(PendingOp& op, const BatchOp& change) {
+    switch (change.kind) {
+        case BatchOp::Kind::AddUser: return writeUser(op, change.row);
+        case BatchOp::Kind::AddFriendship: return addMissingDirections(op, change.a, change.b);
+        case BatchOp::Kind::RemoveFriendship:
+            return removePresentDirections(op, change.a, change.b);
+    }
+    return Status(StatusCode::InvalidArgument, path_ + ": unknown change kind");
+}
+
+Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
+    const std::unique_lock<SharedLatch> lock(latch_);
+    Status status = refuseWrite();
+    if (!status.ok() || ops.empty()) {
+        return status;
+    }
+    status = validateBatch(ops);
+    std::uint64_t userInserts = 0;
+    std::uint64_t friendInserts = 0;
+    for (const BatchOp& change : ops) {
+        userInserts += change.kind == BatchOp::Kind::AddUser ? 1 : 0;
+        friendInserts += change.kind == BatchOp::Kind::AddFriendship ? 2 : 0;
+    }
+    const auto clamp = [](std::uint64_t n) {
+        return static_cast<std::uint16_t>(std::min<std::uint64_t>(n, 0xFFFF));
+    };
+    if (status.ok()) {
+        status = refuseFullIndex(TreeKind::Users, clamp(userInserts));
+    }
+    if (status.ok()) {
+        status = refuseFullIndex(TreeKind::Friends, clamp(friendInserts));
+    }
+    if (status.ok()) {
+        status = checkpointIfDue();
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    // Every build step below edits the in-memory index, and new pages are
+    // deferred, so restoring this copy undoes a refused build completely.
+    IndexState saved = saveIndexState();
+    PendingOp::Limits limits;
+    limits.dataPages = pool_->frameCount() - kTxnFrameReserve;
+    limits.indexPages = indexPool_->frameCount() - kTxnFrameReserve;
+    limits.what = "transaction";
+    limits.dataDisk = &*disk_;
+    limits.indexDisk = &*indexDisk_;
+    PendingOp op(*pool_, *indexPool_, indexMeta_, limits);
+    for (const BatchOp& change : ops) {
+        status = buildBatchOp(op, change);
+        if (!status.ok()) {
+            break;
+        }
+    }
+    if (status.ok()) {
+        status = writeIndexMeta(op);
+    }
+    if (!status.ok()) {
+        restoreIndexState(std::move(saved));
+        return status;
+    }
+    Result<BatchStats> written = commitGroup(op);
+    if (!written.ok()) {
+        return poison(written.status());
+    }
+    indexMeta_ = op.meta();
+    lastBatch_ = written.value();
+    return Status::okStatus();
+}
+
+// Each record is synced before the next is written, so at most one record of
+// the group is ever unsynced and the torn-tail rule of the log holds as for
+// single changes; the pool frames take the images only after the closing
+// record is synced, so the data file never holds a page of an open group.
+// The frames of new pages are claimed before the first record is written, so
+// once the closing record is synced only copies into pinned frames remain and
+// a durable group is never reported as failed.
+Result<BatchStats> DurableStore::commitGroup(PendingOp& op) {
+    const Status claimed = op.materialize();
+    if (!claimed.ok()) {
+        return claimed;
+    }
+    std::vector<PendingOp::Touched*> pages;
+    pages.reserve(op.pages().size());
+    for (PendingOp::Touched& page : op.pages()) {
+        pages.push_back(&page);
+    }
+    // Ascending page ids, as for one record; data page 0 comes first, so it
+    // is in the first record, whose LSN writeIndexMeta bound the index to.
+    std::ranges::sort(pages, {}, [](const PendingOp::Touched* page) { return page->image.id; });
+    const std::size_t records = (pages.size() + kWalMaxImages - 1) / kWalMaxImages;
+    const Lsn first = log_->nextLsn();
+    for (std::size_t r = 0; r < records; ++r) {
+        const Lsn lsn = first + r;
+        const std::size_t begin = r * kWalMaxImages;
+        const std::size_t end = std::min(pages.size(), begin + kWalMaxImages);
+        std::vector<PageImage> images;
+        images.reserve(end - begin);
+        for (std::size_t i = begin; i < end; ++i) {
+            setPageLsn(pages[i]->image.bytes, lsn);
+            sealChecksum(pages[i]->image.bytes);
+            images.push_back(pages[i]->image);
+        }
+        const bool last = r + 1 == records;
+        Result<Lsn> appended = log_->append(images, !last);
+        if (!appended.ok()) {
+            return appended.status();
+        }
+        Status status = last ? crashAt(CrashPoint::TxnAfterLastRecordWrite) : Status::okStatus();
+        if (status.ok()) {
+            status = log_->flushTo(appended.value());
+        }
+        if (status.ok() && r == 0) {
+            status = crashAt(CrashPoint::TxnAfterFirstRecordSync);
+        }
+        if (!status.ok()) {
+            return status;
+        }
+    }
+    const Status status = crashAt(CrashPoint::TxnAfterCommitSync);
+    if (!status.ok()) {
+        return status;
+    }
+    for (PendingOp::Touched& page : op.pages()) {
+        std::ranges::copy(page.image.bytes, page.guard->data().begin());
+        page.guard->markDirty();
+    }
+    return BatchStats{records, op.dataPages(), op.indexPages()};
+}
+
+BatchStats DurableStore::lastBatch() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
+    return lastBatch_;
 }
 
 Status DurableStore::checkpoint() {

@@ -35,10 +35,16 @@ using Lsn = std::uint64_t;
 //     [4,8)   length u32
 //     [8,16)  LSN u64
 //     [16,20) image count u32, 1 to kWalMaxImages
-//     [20,32) reserved, zero
+//     [20,24) flags u32: bit 0 kWalRecordMore, any other bit is Corruption;
+//             read as zero in a version 1 log, whose reserved bytes were
+//             never checked
+//     [24,32) reserved, zero
 //     then count images: page id u64, then the 4096 page bytes
-// One length and one CRC32 cover the whole record, so a mutation that changes
-// several pages is all-or-nothing without a commit marker.
+// One length and one CRC32 cover the whole record, so one record is
+// all-or-nothing. A group is the records up to and including the first one
+// without kWalRecordMore: a single change is a group of one record, and a
+// transaction too large for one record spans several. Only closed groups
+// count: open cuts the records of a trailing group that was never closed.
 inline constexpr std::size_t kWalHeaderSize = 32;
 inline constexpr std::size_t kWalRecordHeaderSize = 32;
 inline constexpr std::size_t kWalImageBytes = 8 + kPageSize;
@@ -54,7 +60,13 @@ inline constexpr std::string_view kWalMagic = "GRAPHWAL";
 // An image id carrying kIndexPageFlag names a page of the index file.
 // Version 1 covers flagged ids: they reuse the u64 image id field, and a log
 // with no flagged id replays as a data-only log.
-inline constexpr std::uint32_t kWalFormatVersion = 1;
+// Version 2 adds the record flags. A version 1 binary does not read the
+// reserved bytes and would replay half of a group as complete, so the bump
+// makes it refuse a version 2 log instead.
+inline constexpr std::uint32_t kWalFormatVersion = 2;
+inline constexpr std::uint32_t kWalOldestReadableVersion = 1;
+// Record flag: more records of this group follow.
+inline constexpr std::uint32_t kWalRecordMore = 1;
 
 // post: storePath + ".wal", the log that belongs to the store at storePath
 std::string walPathFor(const std::string& storePath);
@@ -73,9 +85,9 @@ struct PageImage {
     std::array<std::byte, kPageSize> bytes{};
 };
 
-// An open write-ahead log of page images. Redo only: there are no multi-step
-// transactions, so no undo information is kept. Move-only; all state is per
-// instance.
+// An open write-ahead log of page images. Redo only: a transaction buffers
+// its changes until commit and no page of an unclosed group reaches the data
+// file, so no undo information is kept. Move-only; all state is per instance.
 //
 // append, flushTo and every getter may be called from several threads: two
 // buffer pools can evict dirty pages from two reader threads at once, and
@@ -102,7 +114,10 @@ public:
     //       and synced, and cutOffset(), tornBytesCut() and recordsCut() say
     //       where and what was cut. Only an unconfirmed record can be torn,
     //       because a write is confirmed only after its record is synced and
-    //       the next record is written only after that.
+    //       the next record is written only after that. Then the records
+    //       after the last closing record, a group a crash left open, are
+    //       cut and synced too and counted in groupRecordsCut(), so
+    //       nextLsn() reuses their LSNs.
     //       Errors: IoError, NotAGraphStoreFile for a short header or wrong
     //       magic, Corruption for a header checksum mismatch, a valid-CRC
     //       record whose image is inconsistent, or a damaged record followed
@@ -110,8 +125,10 @@ public:
     //       record holds (the message names the offset, the LSN found or
     //       expected and the byte count from the offset to the end of the
     //       file, and the file is left unchanged, because cutting there would
-    //       drop confirmed records), UnsupportedFormat for another version or
-    //       page size; every message starts with path.
+    //       drop confirmed records), Corruption naming the offset and LSN for
+    //       a valid-CRC record with a flag bit other than kWalRecordMore,
+    //       UnsupportedFormat for a version other than 1 or 2 or another page
+    //       size; every message starts with path.
     static Result<WriteAheadLog> open(const std::string& path);
 
     WriteAheadLog(const WriteAheadLog&) = delete;
@@ -129,9 +146,10 @@ public:
 
     // pre: 1 to kWalMaxImages images, each sealed (sealChecksum) with its page
     //      LSN equal to nextLsn()
-    // post: the record is written after the last one and its LSN returned;
-    //       it is not durable until flushTo covers it
-    Result<Lsn> append(std::span<const PageImage> images);
+    // post: the record is written after the last one with kWalRecordMore set
+    //       when more is true, and its LSN returned; it is not durable until
+    //       flushTo covers it
+    Result<Lsn> append(std::span<const PageImage> images, bool more = false);
 
     // post: Ok once every record up to lsn is on stable storage; a no-op when
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
@@ -152,6 +170,13 @@ public:
     // post: 1 when a torn tail was cut at open, else 0; a cut tail holds no
     //       valid later record, so it is at most the one unconfirmed record
     std::uint64_t recordsCut() const;
+    // post: the LSN of the last record that closes a group, startLsn() - 1
+    //       when none does
+    Lsn lastClosedLsn() const;
+    // post: records of a trailing open group cut when the log was opened
+    std::uint64_t groupRecordsCut() const;
+    // post: the header's format version, 1 or 2
+    std::uint32_t formatVersion() const;
     const std::string& path() const;
 
     // post: flushTo calls hook after it has read the LSN it will report
@@ -164,6 +189,7 @@ public:
 private:
     WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn);
     Status scanRecords();
+    Status cutOpenGroup();
 
     UniqueFd fd_;
     std::string path_;
@@ -174,6 +200,10 @@ private:
     std::uint64_t cutOffset_ = kWalHeaderSize;
     std::uint64_t tornBytesCut_ = 0;
     std::uint64_t recordsCut_ = 0;
+    Lsn lastClosedLsn_ = 0;
+    std::uint64_t closedEndOffset_ = kWalHeaderSize;
+    std::uint64_t groupRecordsCut_ = 0;
+    std::uint32_t formatVersion_ = kWalFormatVersion;
     // Guards every field above except path_, which is fixed after open.
     mutable std::mutex mutex_;
     std::function<void()> beforeSyncHook_;

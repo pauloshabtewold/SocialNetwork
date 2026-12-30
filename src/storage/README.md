@@ -41,6 +41,21 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   up to that page's LSN.
 - One log record per mutation, holding the full image of every page it changes, under one
   length and one CRC32. It applies as a whole or not at all.
+- Log format version 2: the flags field of a record's header sets `kWalRecordMore` when more records
+  of its group follow. A group is the records up to the first one without it; a single mutation
+  is a group of one. Version 1 logs open with their flags read as zero, any other version is
+  `UnsupportedFormat`, and any other flag bit is `Corruption`. A store opened on a version 1 log
+  writes a fresh version 2 log before its first write.
+- `WriteAheadLog::open` cuts the records of a trailing group that was never closed, after the
+  torn-tail rule, and counts them in `groupRecordsCut`, so replay sees closed groups only and the
+  next record reuses their LSNs.
+- `applyBatch` writes a transaction as one group: every change is checked against the state the
+  earlier ones leave before any page is touched, each record is synced before the next, and the
+  pool frames take the images only after the closing record is synced, so the data file never
+  holds a page of an open group. It pins at most the pool's frames minus `kTxnFrameReserve` pages
+  of each pool, and defers its new pages until the group is built and claims their frames before
+  the first record is written, so a transaction refused before it writes restores its in-memory
+  index copy and leaves the store usable.
 - A page LSN equals the LSN of the record holding the page's latest image. LSN 0 means never
   logged.
 - All user pages come before all friendship pages.

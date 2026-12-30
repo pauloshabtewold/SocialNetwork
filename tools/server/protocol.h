@@ -60,8 +60,6 @@ std::string encodeResponse(const Response& response);
 //       runs past its end
 std::optional<Response> decodeResponse(const std::string& payload);
 
-// TimedOut is last so every other value keeps the number it had before the
-// idle timeout existed.
 enum class IoResult { Ok, Closed, Woken, Error, TooLarge, TimedOut };
 
 // post: Ok once every byte of bytes is sent, retrying partial sends and
@@ -72,8 +70,7 @@ enum class IoResult { Ok, Closed, Woken, Error, TooLarge, TimedOut };
 //       instead
 IoResult sendAll(int fd, const std::string& bytes);
 
-// The timeout is a trailing default so the four- and five-argument calls
-// written before it keep compiling and keep waiting without limit.
+// timeoutMs defaults to -1, which waits without limit.
 // post: Ok with exactly n bytes in out; Woken as soon as wakeFd is readable
 //       (wakeFd -1 waits on fd alone); Closed at end of stream, mid-read
 //       included; TimedOut when one wait for bytes of fd lasts timeoutMs

@@ -4,6 +4,8 @@
 add_library(graphstore_db STATIC
   durable_network.cpp
   durable_network.h
+  transaction.cpp
+  transaction.h
   network_store.cpp
   network_store.h
   row_convert.cpp

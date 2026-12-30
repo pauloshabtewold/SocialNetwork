@@ -33,5 +33,15 @@ The `graphstore` program: one-shot commands and a shell over `DurableNetwork`.
   open without create, after the existence check that gives the friendly messages, so a store
   removed between the check and the open gets the same no-store line and exit 4 and is never
   recreated empty.
+- `begin`, `commit` and `rollback` in the shell group the `add-user`, `add-friend` and
+  `remove-friend` lines between them into one transaction. Inside it those lines print
+  `queued add-user id=<id>`, `queued add-friend a=<a> b=<b>` or `queued remove-friend a=<a> b=<b>`
+  and change nothing yet; `commit` prints `committed changes=<n>` once every change is durable and
+  `rollback` prints `rolled back changes=<n>`. A refused change is not queued and gets the message
+  and code the direct command gives. `begin` with a transaction open and `commit` or `rollback`
+  with none exit 2. A commit after another change was committed since `begin` fails with the
+  `Conflict` message and exit 4, writing nothing. The end of input rolls an open transaction back
+  and prints its `rolled back` line on stderr. The state lives in `txn_shell.h`, not in `Session`,
+  so the server gives each connection its own.
 - Every user id is checked against `numUsers` before a query, because the `Network` queries
   answer an unknown id with an empty result and the tool would print `none` for a typo.

@@ -12,11 +12,12 @@ under `tests/storage`. Measured results are in [measurements.md](../measurements
 ### How it works here
 
 `WriteAheadLog` (`src/storage/wal.h`) owns the file `<store>.wal`. It starts with a 32-byte
-header: the magic `GRAPHWAL`, a format version, the page size, a start LSN and a CRC32. Records
-follow. Each has a 32-byte header (CRC32, length, LSN, image count) and then 1 to
-`kWalMaxImages` images, each a page id and the 4096 bytes of that page. The limit is a design
-default: 8 in milestone 3, and `kWalMaxImages = kMaxDataImages + kMaxIndexImages` (24) in
-milestone 4, where index pages join the record (see [part 4](04-btree-index.md)).
+header: the magic `GRAPHWAL`, a format version (2 since milestone 10; version 1 logs still open),
+the page size, a start LSN and a CRC32. Records follow. Each has a 32-byte header (CRC32, length,
+LSN, image count and, in version 2, a flags field) and then 1 to `kWalMaxImages` images, each a
+page id and the 4096 bytes of that page. The limit is a design default: 8 in milestone 3, and
+`kWalMaxImages = kMaxDataImages + kMaxIndexImages` (24) in milestone 4, where index pages join
+the record (see [part 4](04-btree-index.md)).
 Record number i in the file, counting from zero, has LSN start + i.
 One length and one CRC32 cover the whole record.
 
@@ -41,8 +42,10 @@ Otherwise it truncates the file there and syncs it.
 A successful `write` only reaches the operating system's cache, so the confirmation has to wait
 for a sync. Logging before applying means a page can never reach the data file without a durable
 record able to rebuild it. Full page images make replaying a record harmless however often it
-happens, and they repair a page that was half written. A single checksum over the record makes a
-change that spans several pages all-or-nothing with no commit marker. Because a write is
+happens, and they repair a page that was half written. A single checksum over the record makes one
+record all-or-nothing, and a flag bit set on every record of a transaction but its last joins
+those records into a group that replays only once it is closed (see
+[part 8](08-transactions.md)). Because a write is
 confirmed only after its record is synced, a torn record at the end of the log was never
 confirmed, so cutting it loses nothing that was promised.
 
@@ -52,8 +55,10 @@ confirmed, so cutting it loses nothing that was promised.
   Rejected: recovery and the milestone 4 B+ tree need page-level redo.
 - Byte-range deltas with a full image on the first touch after a checkpoint, as PostgreSQL does.
   Deferred: more rules, worth it only if measurements show that log volume matters.
-- Separate commit records. Rejected: more states to recover.
-- Undo information in the style of ARIES. Not needed without multi-step transactions.
+- Separate commit records. Rejected: more states to recover; milestone 10 marks that a group
+  continues in each record's flags instead ([part 8](08-transactions.md)).
+- Undo information in the style of ARIES. Still not needed: a transaction buffers its changes
+  until commit, and no page of an unclosed group reaches the data file.
 - Retrying a failed sync. Rejected: the operating system may already have dropped the data, so
   the store is poisoned and must be reopened.
 
@@ -69,8 +74,10 @@ confirmed, so cutting it loses nothing that was promised.
    The log file is replaced at every checkpoint, so offsets start over. Page LSNs must keep
    growing, so the header carries the start LSN.
 4. **How does a multi-page change stay atomic without a commit record?**
-   It is one record with one length and one CRC32. A record cut short fails the check, and none
-   of its images is applied.
+   A single change is one record with one length and one CRC32: a record cut short fails the
+   check, and none of its images is applied. A transaction too large for one record is a group
+   whose records all but the last carry a flag; open cuts a group that was never closed, so none
+   of its records is replayed.
 5. **How does `open` tell a torn tail from damage?**
    Only the last, unsynced record can be torn. More bytes than one record can hold, or a later
    valid record, mean something else went wrong, so `open` returns `Corruption` and cuts nothing.
@@ -139,8 +146,8 @@ pass.
 2. **Why is redo safe to run twice?**
    After the first pass the page LSN is at least the record LSN, so the image is skipped.
 3. **Why is there no undo phase?**
-   A record is logged only for a whole operation, so there is no half-finished transaction to
-   roll back.
+   A record is logged only for a whole operation, and open cuts a trailing group that was never
+   closed before redo runs, so there is still no half-finished transaction to roll back.
 4. **What if the crash hits between replay and the log reset?**
    The old log is still there. The next open replays it again and skips what is already applied.
 5. **Why scan every page after recovery?**

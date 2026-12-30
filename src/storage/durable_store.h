@@ -47,6 +47,12 @@ enum class CrashPoint {
     ReplaceAfterIndexRemove,
     IndexBuildAfterTempSync,
     IndexBuildAfterRename,
+    // applyBatch: the first record of a group synced, the closing record
+    // written but not synced, and the closing record synced before any pool
+    // frame took the group's images.
+    TxnAfterFirstRecordSync,
+    TxnAfterLastRecordWrite,
+    TxnAfterCommitSync,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
@@ -60,6 +66,38 @@ enum class LookupPath {
     Index,
     Scan,
 };
+
+// One change of a transaction for DurableStore::applyBatch: AddUser stores
+// row (its id the next id, no friends), AddFriendship and RemoveFriendship
+// the pair a, b.
+struct BatchOp {
+    enum Kind { AddUser, AddFriendship, RemoveFriendship };
+    Kind kind = Kind::AddUser;
+    UserRow row;
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+};
+
+// The existence rule of addFriendship, removeFriendship and applyBatch for
+// the pair a, b, given whether a lists b (abStored) and b lists a (baStored).
+// post: "friendship a-b already exists" for an add when both directions are
+//       stored, "friendship a-b does not exist" for a remove when neither is,
+//       and an empty string when the change passes this rule
+std::string friendshipRefusal(BatchOp::Kind kind, std::uint64_t a, std::uint64_t b,
+                              bool abStored, bool baStored);
+
+// What the last committed applyBatch wrote: its log records and the data and
+// index pages they hold.
+struct BatchStats {
+    std::uint64_t records = 0;
+    std::size_t dataPages = 0;
+    std::size_t indexPages = 0;
+};
+
+// Pool frames a transaction leaves unpinned: its build pins every page it
+// touches while each read pins one more frame at a time, so two spare frames
+// keep a read inside the build from finding the pool full. A design default.
+inline constexpr std::size_t kTxnFrameReserve = 2;
 
 // Design defaults, not measured optima.
 struct DurableOptions {
@@ -81,10 +119,14 @@ struct DurableOptions {
     std::uint64_t checkpointRecords = 4096;
     CrashPoint crashPoint = CrashPoint::None;
     // true lets open create a store on a path with no data file, which only
-    // a load wants; every program that serves an existing store passes false
-    // so a store removed between its own check and the open is reported
-    // missing instead of being recreated empty.
+    // a load wants; the graphstore CLI (except load) and graphstore_server
+    // pass false so a store removed between their own check and the open is
+    // reported missing instead of being recreated empty.
     bool createIfMissing = true;
+    // Test seam: when set, open calls it after it opens <path>.lock and before
+    // it takes the flock, once per attempt, so a test can change the files in
+    // that window.
+    std::function<void()> afterLockFileOpen;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
@@ -114,9 +156,10 @@ struct DurableOptions {
 // friendship -> location map, which only the write path uses.
 //
 // Threads: findUser, friendsOf, isFriend, readAll, verifyIndex, userCount,
-// friendRecordCount, logRecordCount, poolStats and indexPageCount hold the
-// store latch shared and run in parallel with each other. addUser,
-// addFriendship, removeFriendship, replaceAll, checkpoint and close hold it
+// friendRecordCount, logRecordCount, poolStats, indexPageCount and lastBatch
+// hold the store latch shared and run in parallel with each other. addUser,
+// addFriendship, removeFriendship, applyBatch, replaceAll, checkpoint and
+// close hold it
 // alone, so a reader sees the store before or after a whole mutation, never
 // half of one, and a mutation never meets a reader's pin. A waiting writer
 // blocks new readers. path() and lastRecovery() are fixed once open returns
@@ -198,6 +241,27 @@ public:
     //       The last friendship record moves into the freed slot, so the
     //       friend order of one user may change.
     Status removeFriendship(std::uint64_t a, std::uint64_t b);
+
+    // post: every op durable in one log group, or none of them: each op is
+    //       checked against the state the ops before it leave, and the group
+    //       is written in records of at most kWalMaxImages images, each synced
+    //       before the next, with no pool frame changed until the closing
+    //       record is synced. An empty ops writes nothing and returns Ok.
+    //       Errors before anything is written leave the store usable:
+    //       InvalidArgument "<path>: change <i>: <reason>" for an op the
+    //       single-change call would refuse, InvalidArgument "a transaction
+    //       touches more than <n> data pages" or "... index pages" when the
+    //       group touches more pages than its pool's frames minus
+    //       kTxnFrameReserve (exactly that many commits). An I/O error while
+    //       the pool frames of new pages are claimed, or after the first
+    //       record is written and before the closing one is synced, poisons
+    //       the store, as for a single change; nothing fails once the closing
+    //       record is synced.
+    Status applyBatch(std::span<const BatchOp> ops);
+
+    // post: what the last applyBatch that returned Ok wrote; all zero before
+    //       the first
+    BatchStats lastBatch() const;
 
     // post: the store holds exactly rows, written as a fresh snapshot after a
     //       checkpoint and swapped in by rename; InvalidArgument when the ids
@@ -283,8 +347,8 @@ private:
     //       no log record is there, Corruption when the data file is gone but
     //       the log holds records, Ok when the data file exists
     Status refuseMissingStore() const;
-    // pre: lock_ holds the flock; lockCreated says this open created
-    //      <path>.lock
+    // pre: lock_ holds the flock on the file <path>.lock named when it was
+    //      taken; lockCreated says this open created that file
     Status prepareFiles(bool lockCreated);
     Status openIndexFile();
     Status recoverIfNeeded();
@@ -322,6 +386,12 @@ private:
     //       there; an empty first friend page is just dropped from the list
     Status relocateFirstFriendPage(PendingOp& op, ConstPageSpan first);
     Status appendFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
+    // post: the directions of (a, b) not yet stored appended, then the meta
+    //       counts written: the build of addFriendship
+    Status addMissingDirections(PendingOp& op, std::uint64_t a, std::uint64_t b);
+    // post: the stored directions of (a, b) removed, then the meta counts
+    //       written: the build of removeFriendship
+    Status removePresentDirections(PendingOp& op, std::uint64_t a, std::uint64_t b);
     Status removeFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status eraseFriendFromIndex(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status writeMetaCounts(PendingOp& op);
@@ -330,6 +400,18 @@ private:
     Status writeIndexMeta(PendingOp& op);
     std::optional<std::size_t> tailFriendPage() const;
     Status commit(PendingOp& op);
+
+    // The in-memory index state a failed batch restores.
+    struct IndexState;
+    IndexState saveIndexState() const;
+    void restoreIndexState(IndexState state);
+    // post: InvalidArgument "<path>: change <i>: <reason>" for the first op
+    //       the single-change call would refuse, checked against the state
+    //       the earlier ops leave; nothing is touched
+    Status validateBatch(std::span<const BatchOp> ops) const;
+    Status buildBatchOp(PendingOp& op, const BatchOp& change);
+    // post: what commit does, for a group of one or more records
+    Result<BatchStats> commitGroup(PendingOp& op);
 
     Status runCheckpoint();
     Status resetLog();
@@ -380,6 +462,7 @@ private:
 
     bool closed_ = false;
     std::optional<std::string> firstError_;
+    BatchStats lastBatch_;
 
     // Taken by every public method except path and lastRecovery; no public
     // method calls another one, because the latch is not reentrant.

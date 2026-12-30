@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "db/transaction.h"
 #include "graph/network.h"
 #include "storage/durable_store.h"
 #include "storage/recovery.h"
@@ -35,6 +36,12 @@ namespace graphstore {
 // The queries are wrappers, not a Network& handed out under a shared latch,
 // because a caller could mutate that Network while other readers run.
 // Lock order: this latch, then the store's.
+//
+// begin starts a Transaction that buffers changes and holds no latch until
+// its commit; commit holds this latch alone. Every committed change bumps a
+// write version, and a commit whose begin saw an older version is refused
+// with Conflict, so committed transactions are serializable: each acts as if
+// it ran alone at its commit (first committer wins).
 //
 // Not copyable or movable; held by std::unique_ptr.
 class DurableNetwork {
@@ -97,6 +104,10 @@ public:
     // post: what the replay at open did
     const storage::RecoveryReport& recovery() const;
 
+    // post: an open transaction over this network that has seen the current
+    //       write version; it must not outlive this object
+    Transaction begin();
+
     // post: what DurableStore::findUser, friendsOf, isFriend and verifyIndex
     //       return for the same store
     storage::Result<std::optional<storage::UserRow>> findUser(
@@ -108,8 +119,20 @@ public:
     storage::Status verifyIndex();
 
 private:
+    friend class Transaction;
+
+    // pre: latch_ held alone; ops already passed the store's validation
+    // post: each op applied to the Network in order
+    void applyToNetwork(const std::vector<storage::BatchOp>& ops);
+    // post: whether user a of the committed Network lists b; takes latch_
+    //       shared
+    bool committedFriends(std::size_t a, std::size_t b);
+
     std::unique_ptr<storage::DurableStore> store_;
     Network network_;
+    // Bumped under latch_ held alone by every change that commits: addUser,
+    // addFriendship, removeFriendship, replaceWith and a Transaction commit.
+    std::uint64_t version_ = 0;
     mutable storage::SharedLatch latch_;
 };
 
