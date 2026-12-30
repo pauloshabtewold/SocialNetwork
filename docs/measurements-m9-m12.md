@@ -50,3 +50,27 @@ line of the raw file, copied whole:
 ```text
 SUMMARY rounds=100 partial=0 lost=0 max_group_records=2
 ```
+
+## Replication (milestone 11)
+
+Raw files: `docs/measurements/m11-kill9-leader.txt` and `docs/measurements/m11-kill9-follower.txt`,
+written by
+
+```sh
+sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-leader --kill leader --rounds 20 --seed 20261229 --writers 4 --users 2000 --friendships 10000 > docs/measurements/m11-kill9-leader.txt
+sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-follower --kill follower --rounds 20 --seed 20261229 --writers 4 --users 2000 --friendships 10000 > docs/measurements/m11-kill9-follower.txt
+```
+
+In each round a leader and a follower start, a writer writes through the leader, the named server
+is killed with `kill -9` after a seeded delay and started again, and once the follower has caught
+up the leader store is checked against every acknowledged write (`missing`) and the follower store
+against the leader store, every `user` and `friends` answer (`diverged`). `snapshots` counts the
+snapshots the follower installed. The `SUMMARY` lines of the raw files, copied whole:
+
+```text
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=40
+```
+
+```text
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=20
+```

@@ -130,6 +130,10 @@ holds exits with 4 and names the store.
   words when it holds whitespace: a name in `add-user` still matches the CLI, but an argument
   with a tab or carriage return, which the CLI refuses, or a number argument holding a space does
   not. Without a command it reads commands from stdin like `graphstore shell`.
+- `graphstore_server <store> --leader` also serves its log to followers, and
+  `graphstore_server <store> --follow-host H --follow-port P` runs a read-only follower of that
+  leader on a store first made with `graphstore load`; both are described in
+  [tools/server/README.md](tools/server/README.md).
 - `graphstore_loadgen` drives the server from several connections: timed read and mixed runs, and
   a writer for the `kill -9` loop.
 
@@ -192,6 +196,7 @@ tests/                GoogleTest suites, test data, sanitizer canaries, include 
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tests/server_tools/   server protocol and server tests, program smokes and milestone 8 docs checks
 tests/m9_hardening/   no-create open and server idle timeout tests and program smokes
+tests/m11_repl/       log shipping, follower apply and leader-follower server tests and smokes
 tests/m10_txn/        log group, transaction, shell and server transaction tests and smokes
 tests/docs_m9_m12/    README checks and the trace of docs/measurements-m9-m12.md to its raw files
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
@@ -505,6 +510,12 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
     `kill -9` whole or not at all, checked by a `kill -9` loop in
     [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md) and explained in
     [part 8 of the study guide](docs/study-guide/08-transactions.md).
+11. Leader-follower replication (done): `graphstore_server --leader` ships its closed log groups
+    over its own protocol to read-only followers started with `--follow-host` and
+    `--follow-port`, which catch up after a restart and fall back to a snapshot of the data file;
+    `kill -9` loops of the leader and of the follower are in
+    [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md), explained in
+    [part 9 of the study guide](docs/study-guide/09-replication.md).
 
 ## Limits
 
@@ -520,7 +531,10 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
   send in progress is never interrupted; an operator who cannot wait sends SIGKILL, which loses
   no acknowledged change
 - no query language: the shell takes fixed commands with arguments, and the library takes C++ calls
-- no replication
+- no replication beyond one leader with read-only followers: no replication between leaders and
+  no failover
+- a follower rebuilds its in-memory graph and its index after every applied batch, and a snapshot
+  holds the whole data file in the leader's memory while it is sent
 - no multi-step transactions commit side by side: each commit runs alone and fails with
   `Conflict` when another change committed after its `begin`
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
@@ -585,6 +599,7 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - [Study guide, part 6: command-line tool and benchmarks](docs/study-guide/06-cli-benchmarks.md)
 - [Study guide, part 7: TCP server and wire protocol](docs/study-guide/07-server.md)
 - [Study guide, part 8: transactions](docs/study-guide/08-transactions.md)
+- [Study guide, part 9: replication](docs/study-guide/09-replication.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)

@@ -43,5 +43,9 @@ The `graphstore` program: one-shot commands and a shell over `DurableNetwork`.
   `Conflict` message and exit 4, writing nothing. The end of input rolls an open transaction back
   and prints its `rolled back` line on stderr. The state lives in `txn_shell.h`, not in `Session`,
   so the server gives each connection its own.
+- A store with `<store>.replica` beside it is a read-only follower store, written by its leader
+  through `graphstore_server --follow-host`. `add-user`, `add-friend`, `remove-friend`, `load` and
+  the shell's `begin` on it exit 2 with `<command>: refused: <store>.replica marks a read-only
+  follower store; write through the leader`; reads and `checkpoint` run.
 - Every user id is checked against `numUsers` before a query, because the `Network` queries
   answer an unknown id with an empty result and the tool would print `none` for a typo.

@@ -45,6 +45,43 @@ answers code 4 with the `Conflict` message. A transaction still open when its co
 the client, the idle timeout or a stop, is rolled back. `begin` and queued changes hold the gate
 shared, since they only read; `commit` and `rollback` hold it alone.
 
+## Replication
+
+- `--leader` serves `repl-follow <epoch|-> <next-lsn>`. The connection that sends it becomes a
+  stream of code 0 response frames whose stdout is one binary message each (`replication.h`):
+  `Records` (whole closed log groups, raw), `SnapshotBegin`, `SnapshotChunk`, `SnapshotEnd` and
+  `Heartbeat`. A server without `--leader` answers `repl-follow` with code 2
+  `repl-follow: this server is not a leader`.
+- `--follow-host H --follow-port P` (both or neither, not with `--leader`) makes a read-only
+  follower: `add-user`, `add-friend`, `remove-friend`, `begin`, `commit` and `rollback` get code 2
+  `refused: this server is a read-only follower of <H>:<P>`; reads and `checkpoint` run. A thread
+  subscribes to the leader, applies each batch and installs each snapshot under the gate held
+  alone, and reconnects after a failure or after `kReplReadTimeoutMs` of silence.
+- `role` answers `role=standalone`, `role=leader epoch=<hex> next_lsn=<n>` or
+  `role=follower leader=<H>:<P> applied_lsn=<n> connected=<yes|no> snapshots=<n>`.
+- A leader sends a snapshot of its data file, read through its buffer pool, when the follower
+  names no epoch, another epoch or an LSN its log no longer holds. The epoch is drawn at random
+  when the leader starts, so every leader restart costs each follower one snapshot. After a
+  snapshot the follower writes `<store>.replica` with that epoch; the CLI refuses writes on a
+  store that has it.
+- A new follower store is made with `graphstore load <store> <users-file>`, with any valid users
+  file: the follower opens its store without create like every server, so a missing store exits 4
+  with the no-store line, and a store with no marker gets a snapshot on its first subscribe that
+  replaces what the load wrote.
+- Each follower stream holds one connection slot of `--max-connections` on the leader and is not
+  covered by the idle timeout, which applies only to waits for requests.
+- Design defaults: snapshot chunks of 1 MiB (`kReplChunkBytes`), record batches of up to 4 MiB
+  (`kReplBatchBytes`), a log check every 50 ms when idle (`kReplPollMs`), a heartbeat every 1000 ms
+  (`kReplHeartbeatMs`), a reconnect after 5000 ms of silence (`kReplReadTimeoutMs`, at least four
+  heartbeats by a `static_assert`), 1000 ms between connection attempts (`kReplReconnectMs`), and a
+  follower that takes no bytes for 30000 ms (`kReplSendTimeoutMs`, `ServerOptions::replSendTimeoutMs`)
+  is dropped, which frees its slot.
+- With any of these flags the server prints one more line after the listening line:
+  `settings idle_timeout_s=<S> role=<standalone|leader|follower> auth=off tls=off`.
+- Until milestone 12 a leader serves its whole store, and every other command, to anyone who can
+  reach its address, with no authentication; it listens on the loopback address unless `--host`
+  says otherwise. Milestone 12 adds `--token-file`.
+
 `load` is refused with code 2 and
 `load: not served over the network; load the store with graphstore load before starting the server`.
 
@@ -143,6 +180,13 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   client and prints `idle timeout_s=2 closed_after_ms=<measured>` and `slot_reused=<yes|no>`. It
   writes the raw lines of `docs/measurements/m9-hardening.txt` and exits 1 on any unexpected
   result.
+- `sh tools/server/repl_kill9_loop.sh <build-dir> <workdir> --kill leader|follower --rounds R
+  --seed S --writers W --users U --friendships F` runs a leader and a follower, writes through the
+  leader with `graphstore_loadgen writer`, kills the chosen server with `kill -9` at a seeded moment
+  in each round and restarts it, stops the leader gracefully to end the writer, waits until the
+  follower's `applied_lsn` is the leader's `next_lsn` minus 1, and compares every acknowledged
+  write with the leader store and every `user` and `friends` answer of the follower store with the
+  leader store. It prints one `round` line per round and a `SUMMARY` line.
 - `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
   writer ack logs through one `graphstore shell` session and prints
   `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is
