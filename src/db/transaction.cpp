@@ -1,6 +1,7 @@
 #include "db/transaction.h"
 
 #include <mutex>
+#include <string>
 #include <utility>
 
 #include "db/durable_network.h"
@@ -101,10 +102,12 @@ storage::Status Transaction::addFriendship(std::size_t a, std::size_t b) {
         status = storage::Status(storage::StatusCode::InvalidArgument,
                                  path + ": user " + std::to_string(a) + " cannot befriend itself");
     }
-    if (status.ok() && friends(a, b)) {
-        status = storage::Status(storage::StatusCode::InvalidArgument,
-                                 path + ": friendship " + std::to_string(a) + "-" +
-                                     std::to_string(b) + " already exists");
+    if (status.ok()) {
+        const std::string refusal = storage::friendshipRefusal(
+            storage::BatchOp::Kind::AddFriendship, a, b, friends(a, b), friends(b, a));
+        if (!refusal.empty()) {
+            status = storage::Status(storage::StatusCode::InvalidArgument, path + ": " + refusal);
+        }
     }
     if (!status.ok()) {
         return status;
@@ -123,10 +126,13 @@ storage::Status Transaction::removeFriendship(std::size_t a, std::size_t b) {
     if (status.ok()) {
         status = checkUser(b);
     }
-    if (status.ok() && !friends(a, b)) {
-        status = storage::Status(storage::StatusCode::InvalidArgument,
-                                 network_->store_->path() + ": friendship " + std::to_string(a) +
-                                     "-" + std::to_string(b) + " does not exist");
+    if (status.ok()) {
+        const std::string refusal = storage::friendshipRefusal(
+            storage::BatchOp::Kind::RemoveFriendship, a, b, friends(a, b), friends(b, a));
+        if (!refusal.empty()) {
+            status = storage::Status(storage::StatusCode::InvalidArgument,
+                                     network_->store_->path() + ": " + refusal);
+        }
     }
     if (!status.ok()) {
         return status;

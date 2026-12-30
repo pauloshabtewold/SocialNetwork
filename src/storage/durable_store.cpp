@@ -106,6 +106,18 @@ Status checkTreeHeight(const std::string& indexPath, std::uint16_t maxHeight, Tr
 
 }  // namespace
 
+std::string friendshipRefusal(BatchOp::Kind kind, std::uint64_t a, std::uint64_t b,
+                              bool abStored, bool baStored) {
+    const std::string pair = std::to_string(a) + "-" + std::to_string(b);
+    if (kind == BatchOp::Kind::AddFriendship && abStored && baStored) {
+        return "friendship " + pair + " already exists";
+    }
+    if (kind == BatchOp::Kind::RemoveFriendship && !abStored && !baStored) {
+        return "friendship " + pair + " does not exist";
+    }
+    return {};
+}
+
 std::string_view crashPointName(CrashPoint point) {
     switch (point) {
         case CrashPoint::None: return "None";
@@ -155,9 +167,10 @@ struct PendingLimits {
 //
 // A transaction's op defers its new pages: touchNew hands out a scratch page
 // with the id the file's next allocation will give, and materialize takes the
-// pool frames only after the closing log record is synced. A transaction
-// refused before it writes then leaves both files and both pools as they
-// were, so the store needs no poison and no reopen.
+// pool frames once every change is built, before the first log record is
+// written. A transaction refused before it writes then leaves both files and
+// both pools as they were, so the store needs no poison and no reopen, and
+// nothing that can fail runs after the closing record is synced.
 class DurableStore::PendingOp : public NodeAccess {
 public:
     struct Touched {
@@ -217,7 +230,7 @@ public:
         return keep(std::move(created).value(), indexPage);
     }
 
-    // pre: the op's records are durable
+    // pre: every change of the op is built and none of its records is written
     // post: every deferred page has its pool frame, taken in creation order so
     //       each gets the id touchNew predicted; Corruption when one does not
     Status materialize() {
@@ -881,10 +894,12 @@ Status DurableStore::addFriendship(std::uint64_t a, std::uint64_t b) {
         status = Status(StatusCode::InvalidArgument,
                         path_ + ": user " + std::to_string(a) + " cannot befriend itself");
     }
-    if (status.ok() && hasFriendship(a, b) && hasFriendship(b, a)) {
-        status = Status(StatusCode::InvalidArgument, path_ + ": friendship " + std::to_string(a) +
-                                                         "-" + std::to_string(b) +
-                                                         " already exists");
+    if (status.ok()) {
+        const std::string refusal = friendshipRefusal(BatchOp::Kind::AddFriendship, a, b,
+                                                      hasFriendship(a, b), hasFriendship(b, a));
+        if (!refusal.empty()) {
+            status = Status(StatusCode::InvalidArgument, path_ + ": " + refusal);
+        }
     }
     if (status.ok()) {
         const auto missing = static_cast<std::uint16_t>((hasFriendship(a, b) ? 0 : 1) +
@@ -921,10 +936,12 @@ Status DurableStore::removeFriendship(std::uint64_t a, std::uint64_t b) {
     if (status.ok()) {
         status = checkUser(b);
     }
-    if (status.ok() && !hasFriendship(a, b) && !hasFriendship(b, a)) {
-        status = Status(StatusCode::InvalidArgument, path_ + ": friendship " + std::to_string(a) +
-                                                         "-" + std::to_string(b) +
-                                                         " does not exist");
+    if (status.ok()) {
+        const std::string refusal = friendshipRefusal(BatchOp::Kind::RemoveFriendship, a, b,
+                                                      hasFriendship(a, b), hasFriendship(b, a));
+        if (!refusal.empty()) {
+            status = Status(StatusCode::InvalidArgument, path_ + ": " + refusal);
+        }
     }
     if (status.ok()) {
         status = checkpointIfDue();
@@ -1330,15 +1347,12 @@ Status DurableStore::validateBatch(std::span<const BatchOp> ops) const {
             const std::uint64_t a = change.a;
             const std::uint64_t b = change.b;
             const bool adding = change.kind == BatchOp::Kind::AddFriendship;
-            const std::string pair = std::to_string(a) + "-" + std::to_string(b);
             if (a >= users || b >= users) {
                 reason = "unknown user " + std::to_string(a >= users ? a : b);
             } else if (adding && a == b) {
                 reason = "user " + std::to_string(a) + " cannot befriend itself";
-            } else if (adding && friends(a, b) && friends(b, a)) {
-                reason = "friendship " + pair + " already exists";
-            } else if (!adding && !friends(a, b) && !friends(b, a)) {
-                reason = "friendship " + pair + " does not exist";
+            } else {
+                reason = friendshipRefusal(change.kind, a, b, friends(a, b), friends(b, a));
             }
             if (reason.empty()) {
                 for (const FriendKey key : {FriendKey{a, b}, FriendKey{b, a}}) {
@@ -1434,7 +1448,14 @@ Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
 // the group is ever unsynced and the torn-tail rule of the log holds as for
 // single changes; the pool frames take the images only after the closing
 // record is synced, so the data file never holds a page of an open group.
+// The frames of new pages are claimed before the first record is written, so
+// once the closing record is synced only copies into pinned frames remain and
+// a durable group is never reported as failed.
 Result<BatchStats> DurableStore::commitGroup(PendingOp& op) {
+    const Status claimed = op.materialize();
+    if (!claimed.ok()) {
+        return claimed;
+    }
     std::vector<PendingOp::Touched*> pages;
     pages.reserve(op.pages().size());
     for (PendingOp::Touched& page : op.pages()) {
@@ -1472,10 +1493,7 @@ Result<BatchStats> DurableStore::commitGroup(PendingOp& op) {
             return status;
         }
     }
-    Status status = crashAt(CrashPoint::TxnAfterCommitSync);
-    if (status.ok()) {
-        status = op.materialize();
-    }
+    const Status status = crashAt(CrashPoint::TxnAfterCommitSync);
     if (!status.ok()) {
         return status;
     }

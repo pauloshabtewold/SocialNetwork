@@ -4,7 +4,9 @@
 # graphstore_txn_crash verify that every acknowledged transaction is wholly in
 # the store and the one in flight is wholly there or wholly absent. A
 # transaction is acknowledged by its 'committed txn=' line, which the program
-# prints only after the transaction's closing log record is synced.
+# prints only after the transaction's closing log record is synced. A round
+# that prints no such line acknowledges every transaction before the number on
+# its 'start txn=' line, which the program prints once the store is open.
 #
 # Usage: sh tools/txn_crash/txn_kill9_loop.sh <build-dir> <workdir>
 #          --rounds R --seed S --users U0 --friendships F0
@@ -113,8 +115,11 @@ while [ "$r" -le "$rounds" ]; do
   # A line cut by the kill has no line end and is not counted.
   last=$(sed -n 's/^committed txn=\([0-9][0-9]*\) records=\([0-9][0-9]*\)$/\1 \2/p' \
     "$workdir/run-$r.out" | tail -n 1)
+  start=$(sed -n 's/^start txn=\([0-9][0-9]*\)$/\1/p' "$workdir/run-$r.out")
   if [ -n "$last" ]; then
     acked=${last% *}
+  elif [ -n "$start" ]; then
+    acked=$((start - 1))
   fi
   most=$(sed -n 's/^committed txn=[0-9][0-9]* records=\([0-9][0-9]*\)$/\1/p' \
     "$workdir/run-$r.out" | sort -n | tail -n 1)

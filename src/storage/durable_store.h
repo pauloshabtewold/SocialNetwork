@@ -78,6 +78,14 @@ struct BatchOp {
     std::uint64_t b = 0;
 };
 
+// The existence rule of addFriendship, removeFriendship and applyBatch for
+// the pair a, b, given whether a lists b (abStored) and b lists a (baStored).
+// post: "friendship a-b already exists" for an add when both directions are
+//       stored, "friendship a-b does not exist" for a remove when neither is,
+//       and an empty string when the change passes this rule
+std::string friendshipRefusal(BatchOp::Kind kind, std::uint64_t a, std::uint64_t b,
+                              bool abStored, bool baStored);
+
 // What the last committed applyBatch wrote: its log records and the data and
 // index pages they hold.
 struct BatchStats {
@@ -244,9 +252,11 @@ public:
     //       single-change call would refuse, InvalidArgument "a transaction
     //       touches more than <n> data pages" or "... index pages" when the
     //       group touches more pages than its pool's frames minus
-    //       kTxnFrameReserve (exactly that many commits). An I/O error after
-    //       the first record is written poisons the store, as for a single
-    //       change.
+    //       kTxnFrameReserve (exactly that many commits). An I/O error while
+    //       the pool frames of new pages are claimed, or after the first
+    //       record is written and before the closing one is synced, poisons
+    //       the store, as for a single change; nothing fails once the closing
+    //       record is synced.
     Status applyBatch(std::span<const BatchOp> ops);
 
     // post: what the last applyBatch that returned Ok wrote; all zero before

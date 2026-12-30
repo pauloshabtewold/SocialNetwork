@@ -76,8 +76,8 @@ private:
     // post: InvalidArgument "<path>: unknown user <id>" for an id that is not
     //       a committed or a queued user
     storage::Status checkUser(std::size_t id) const;
-    // post: whether the friendship a-b is stored or queued and not queued for
-    //       removal
+    // post: whether a lists b, as stored or as the queued changes leave it; a
+    //       queued change sets both directions
     bool friends(std::size_t a, std::size_t b) const;
 
     DurableNetwork* network_;

@@ -8,9 +8,11 @@
 // run opens an existing store and commits the transactions of txn_model.h
 // one after another until it is killed, each with DurableStore::applyBatch.
 // It starts at the number after the highest one whose users the store holds,
-// so a later run carries on where a killed one stopped. After each commit it
-// prints and flushes 'committed txn=<n> records=<k>', k being the log records
-// that commit wrote, so a printed line means the transaction is durable.
+// so a later run carries on where a killed one stopped. Once the store is
+// open it prints and flushes 'start txn=<n>' with that first number, so
+// transactions 1..n-1 are durable. After each commit it prints and flushes
+// 'committed txn=<n> records=<k>', k being the log records that commit wrote,
+// so a printed line means the transaction is durable.
 //
 // verify checks a store against transactions 1..A, which must all be there in
 // full, A + 1, which must be there in full or not at all, and every later one,
@@ -90,6 +92,7 @@ int run(const std::string& path, const TxnPlan& plan) {
             next = std::max(next, *n + 1);
         }
     }
+    std::cout << "start txn=" << next << std::endl;
     // Runs until the kill -9 loop kills it; every pass commits one whole
     // transaction or reports why it could not.
     while (true) {

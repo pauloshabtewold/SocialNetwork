@@ -124,8 +124,8 @@ private:
     // pre: latch_ held alone; ops already passed the store's validation
     // post: each op applied to the Network in order
     void applyToNetwork(const std::vector<storage::BatchOp>& ops);
-    // post: whether the committed Network holds the friendship a-b; takes
-    //       latch_ shared
+    // post: whether user a of the committed Network lists b; takes latch_
+    //       shared
     bool committedFriends(std::size_t a, std::size_t b);
 
     std::unique_ptr<storage::DurableStore> store_;
