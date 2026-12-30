@@ -70,6 +70,7 @@ struct Probe {
 
 Probe probe(const std::filesystem::path& dir, std::uint64_t count) {
     const std::filesystem::path sub = dir / ("k" + std::to_string(count));
+    std::filesystem::remove_all(sub);
     std::filesystem::create_directories(sub);
     auto store = mustOpen((sub / "store.gsdb").string());
     Probe result;
