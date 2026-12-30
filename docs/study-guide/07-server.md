@@ -98,7 +98,9 @@ its choosing.
 listening socket and a wake pipe. Each accepted connection gets its own `std::thread` while fewer
 than `--max-connections` are open; above the cap the acceptor sends one busy frame and closes the
 socket. A connection thread reads the magic, sends the greeting, then reads one request frame at
-a time and answers it.
+a time and answers it. A connection that sends no request for the idle timeout (`--idle-timeout`,
+default in `tools/server/README.md`) gets one code 6 idle frame and is closed, which frees its
+slot.
 
 Each request runs `cli::runCommand`, the same function the CLI and the shell run, with two
 `std::ostringstream`s for stdout and stderr. Around that call the server takes its gate, a
@@ -163,8 +165,8 @@ and macOS: a readable pipe wakes every `poll` that watches it.
    **Files:** `tools/server/server.cpp` and a test file of your own, suite `ServerCore`.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R ServerCore --output-on-failure`
    Done when every `ServerCore` test passes.
-2. **Goal:** add an idle timeout of your own design that closes a connection that sent nothing for
-   a while, and a test that a closed idle slot is reused.
+2. **Goal:** add a separate, shorter limit for the wait before a connection's first request, and a
+   test that a connection which never sends is closed by it while one that keeps sending is not.
    **Files:** `tools/server/protocol.cpp`, `tools/server/server.cpp` and a test file of your own.
    **Check:** `cmake --build build -j2 && ctest --test-dir build -R 'ServerCore|M8_2' --output-on-failure`
    Done when the server tests and smokes pass.

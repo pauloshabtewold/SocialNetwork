@@ -1,0 +1,6 @@
+args build-release build-release/m9check
+graphstore_shell exit=4 files=none
+graphstore_friends exit=4 files=none
+graphstore_server exit=4 files=none
+idle timeout_s=2 closed_after_ms=2200
+slot_reused=yes

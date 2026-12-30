@@ -110,16 +110,23 @@ void removeUnusedLock(const std::string& store) {
 
 // One process opens exactly one DurableNetwork and closes it on every path,
 // an exception from a command included, so the flock on <store>.lock is
-// released before the process exits. Opening a path where no store exists
-// creates an empty store there, so only load reaches it on such a path. With
-// input, the store gets the users load read before the open.
+// released before the process exits. Only load passes create, so only load
+// makes a store on a path where none exists; every other open reports such a
+// path with the no-store line, a store removed after checkStoreForOpen
+// included. With input, the store gets the users load read before the open.
 int runOnStore(const std::string& store, const std::vector<std::string>& words, bool shell,
-               LoadInput* input) {
+               LoadInput* input, bool create) {
+    graphstore::storage::DurableOptions options;
+    options.createIfMissing = create;
     const auto started = std::chrono::steady_clock::now();
-    auto opened = DurableNetwork::open(store);
+    auto opened = DurableNetwork::open(store, options);
     const std::uint64_t openUs = graphstore::benchdata::microsSince(started);
     if (!opened.ok()) {
-        std::cerr << opened.status().message() << "\n";
+        if (opened.status().code() == graphstore::storage::StatusCode::NotFound) {
+            std::cerr << graphstore::cli::noStoreLine(store);
+        } else {
+            std::cerr << opened.status().message() << "\n";
+        }
         return kExitStore;
     }
     DurableNetwork& net = *opened.value();
@@ -164,7 +171,7 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
     const bool lockWasAbsent = !graphstore::cli::pathPresent(store + ".lock");
     int code = kExitOk;
     if (exists) {
-        code = runOnStore(store, words, false, nullptr);
+        code = runOnStore(store, words, false, nullptr, true);
     } else {
         LoadInput input;
         try {
@@ -176,7 +183,7 @@ int runLoad(const std::string& store, const std::vector<std::string>& words) {
         if (code != kExitOk) {
             return code;
         }
-        code = runOnStore(store, words, false, &input);
+        code = runOnStore(store, words, false, &input, true);
     }
     if (code != kExitOk && lockWasAbsent) {
         removeUnusedLock(store);
@@ -192,7 +199,7 @@ int runOnExisting(const std::string& store, const std::vector<std::string>& word
     if (checked != kExitOk) {
         return checked;
     }
-    return runOnStore(store, words, shell, nullptr);
+    return runOnStore(store, words, shell, nullptr, false);
 }
 
 }  // namespace

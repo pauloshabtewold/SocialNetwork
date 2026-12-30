@@ -53,7 +53,7 @@ constexpr int kMaxDrainReads = 64;
 
 // post: Ok when fd has data, end of stream or an error to report through
 //       recv; Woken when wakeFd (if not -1) is readable, checked first so a
-//       stop is seen even while the peer keeps sending; Closed when
+//       stop is seen even while the peer keeps sending; TimedOut when
 //       timeoutMs (-1 waits without limit) passed with nothing to read; Error
 //       with errno set when poll failed
 IoResult waitReadable(int fd, int wakeFd, int timeoutMs) {
@@ -72,7 +72,7 @@ IoResult waitReadable(int fd, int wakeFd, int timeoutMs) {
             return IoResult::Error;
         }
         if (ready == 0) {
-            return IoResult::Closed;
+            return IoResult::TimedOut;
         }
         if (count == 2 && (fds[1].revents & POLLIN) != 0) {
             return IoResult::Woken;
@@ -133,11 +133,11 @@ IoResult sendAll(int fd, const std::string& bytes) {
     return IoResult::Ok;
 }
 
-IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out) {
+IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int timeoutMs) {
     out.assign(n, '\0');
     std::size_t got = 0;
     while (got < n) {
-        const IoResult ready = waitReadable(fd, wakeFd, -1);
+        const IoResult ready = waitReadable(fd, wakeFd, timeoutMs);
         if (ready != IoResult::Ok) {
             return ready;
         }
@@ -154,9 +154,9 @@ IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out) {
 }
 
 IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payload,
-                   std::uint32_t& length) {
+                   std::uint32_t& length, int timeoutMs) {
     std::string prefix;
-    const IoResult read = readExact(fd, 4, wakeFd, prefix);
+    const IoResult read = readExact(fd, 4, wakeFd, prefix, timeoutMs);
     if (read != IoResult::Ok) {
         return read;
     }
@@ -164,14 +164,15 @@ IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payl
     if (length > maxBytes) {
         return IoResult::TooLarge;
     }
-    return readExact(fd, length, wakeFd, payload);
+    return readExact(fd, length, wakeFd, payload, timeoutMs);
 }
 
-IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload) {
+IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload,
+                   int timeoutMs) {
     const auto cap = static_cast<std::uint32_t>(std::min<std::uint64_t>(
         maxBytes, std::numeric_limits<std::uint32_t>::max()));
     std::uint32_t length = 0;
-    return readFrame(fd, cap, wakeFd, payload, length);
+    return readFrame(fd, cap, wakeFd, payload, length, timeoutMs);
 }
 
 bool setCloseOnExec(int fd) {

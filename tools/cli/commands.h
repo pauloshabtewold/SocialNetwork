@@ -92,15 +92,20 @@ bool pathPresent(const std::string& path);
 //       reports why
 bool storeExists(const std::string& store);
 
-// DurableNetwork::open reports a missing data file only when the log holds
-// records and otherwise writes a new empty one, so every program that serves
-// an existing store calls this before it opens anything there.
+// Every program that serves an existing store calls this before it opens
+// anything there, for the message, and then opens with createIfMissing false,
+// so a store removed between this check and the open is reported by the open
+// as NotFound and never recreated.
 // post: kExitOk when the data file is present; kExitStore after
 //       '<store>: no store at this path; only load creates a store' on err
 //       when storeExists is false, or after '<store>: the data file is
 //       missing but <store>.wal or <store>.idx remains' when the log or index
 //       is there without the data file
 int checkStoreForOpen(const std::string& store, std::ostream& err);
+
+// post: '<store>: no store at this path; only load creates a store' with its
+//       line end, the one text checkStoreForOpen and a NotFound open print
+std::string noStoreLine(const std::string& store);
 
 // post: the usage text, one line per argv form and shell command
 std::string usageText();

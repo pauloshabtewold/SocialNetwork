@@ -3,9 +3,12 @@
 //
 //   graphstore_server info
 //   graphstore_server <store> [--host H] [--port P] [--max-connections N]
+//                     [--idle-timeout S]
 //
 // H is an IPv4 literal (default the loopback address), P a port from 0 to
-// 65535 (default 0, a port the kernel chooses), N at least 1 (default 64).
+// 65535 (default 0, a port the kernel chooses), N at least 1 (default 64), S
+// whole seconds from 0 to 86400 a connection may wait between requests
+// (default 300, 0 for no limit).
 // Once it accepts connections the server prints one line
 // 'listening host=<H> port=<p> max_connections=<N>' with the bound port.
 // SIGINT or SIGTERM stops it: it finishes the requests in flight, prints
@@ -46,6 +49,7 @@ using graphstore::cli::kExitStore;
 using graphstore::cli::kExitUsage;
 using graphstore::cli::Session;
 using graphstore::server::kExitProtocol;
+using graphstore::server::kMaxIdleTimeoutSeconds;
 using graphstore::server::kMaxPort;
 using graphstore::server::Server;
 using graphstore::server::ServerOptions;
@@ -58,7 +62,7 @@ struct Args {
 // post: the usage line on stderr and kExitUsage
 int usage() {
     std::cerr << "usage: graphstore_server <store> [--host H] [--port P] [--max-connections N]"
-                 " | info\n";
+                 " [--idle-timeout S] | info\n";
     return kExitUsage;
 }
 
@@ -73,6 +77,7 @@ std::optional<Args> parseArgs(int argc, char** argv) {
     bool seenHost = false;
     bool seenPort = false;
     bool seenMax = false;
+    bool seenIdle = false;
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string flag = argv[i];
         const std::string value = argv[i + 1];
@@ -86,6 +91,12 @@ std::optional<Args> parseArgs(int argc, char** argv) {
         } else if (flag == "--max-connections" && !seenMax && number && *number >= 1) {
             args.server.maxConnections = static_cast<std::size_t>(*number);
             seenMax = true;
+        } else if (flag == "--idle-timeout" && !seenIdle && number &&
+                   *number <= kMaxIdleTimeoutSeconds) {
+            // Bounded here, before any port is bound, so S * 1000 always
+            // fits the int poll timeout.
+            args.server.idleTimeoutSeconds = static_cast<std::uint32_t>(*number);
+            seenIdle = true;
         } else {
             return std::nullopt;
         }
@@ -165,17 +176,24 @@ int main(int argc, char** argv) {
         return kExitProtocol;
     }
 
-    // DurableNetwork::open would create a missing store or hide a lost data
-    // file, so the CLI's checks run first, with its messages.
+    // The CLI's checks run first, with its messages; the open then refuses
+    // to create, so a store removed after the check is reported, never
+    // recreated empty.
     const int checked = graphstore::cli::checkStoreForOpen(args->store, std::cerr);
     if (checked != kExitOk) {
         return checked;
     }
+    graphstore::storage::DurableOptions storeOptions;
+    storeOptions.createIfMissing = false;
     const auto started = std::chrono::steady_clock::now();
-    auto opened = DurableNetwork::open(args->store);
+    auto opened = DurableNetwork::open(args->store, storeOptions);
     const std::uint64_t openUs = graphstore::benchdata::microsSince(started);
     if (!opened.ok()) {
-        std::cerr << opened.status().message() << "\n";
+        if (opened.status().code() == graphstore::storage::StatusCode::NotFound) {
+            std::cerr << graphstore::cli::noStoreLine(args->store);
+        } else {
+            std::cerr << opened.status().message() << "\n";
+        }
         return kExitStore;
     }
     DurableNetwork& net = *opened.value();

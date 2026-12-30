@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
@@ -280,8 +281,9 @@ bool Server::acceptOne() {
 
 // post: fd served and closed, *done set and the connection's slot freed
 void Server::serveConnection(int fd, std::atomic<bool>* done) {
-    if (converse(fd)) {
-        closeAfterReply(fd, wakeRead_, kErrorLingerMs);
+    const std::optional<int> lingerMs = converse(fd);
+    if (lingerMs) {
+        closeAfterReply(fd, wakeRead_, *lingerMs);
     } else {
         ::close(fd);
     }
@@ -290,40 +292,63 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
     --liveConnections_;
 }
 
-// post: the connection served until its peer leaves, stop() or a protocol
-//       error; true when an error frame was sent, so the caller lets the peer
-//       read it before the socket closes
-bool Server::converse(int fd) {
+// post: the connection served until its peer leaves, stop(), the idle
+//       timeout or a protocol error; the linger in milliseconds when an error
+//       frame was sent, so the caller lets the peer read it before the socket
+//       closes, nothing when the socket can close at once
+std::optional<int> Server::converse(int fd) {
+    const int idleMs = options_.idleTimeoutSeconds == 0
+                           ? -1
+                           : static_cast<int>(std::min(options_.idleTimeoutSeconds,
+                                                       kMaxIdleTimeoutSeconds)) *
+                                 1000;
+    // The client is told why its next call fails instead of seeing a bare
+    // reset, and the close lingers 0 ms so the slot is free at once.
+    const auto idleClose = [&]() -> std::optional<int> {
+        sendAll(fd, encodeResponse({kExitProtocol, "",
+                                    "idle: no request for " +
+                                        std::to_string(options_.idleTimeoutSeconds) +
+                                        " seconds; connection closed\n"}));
+        return 0;
+    };
     std::string magic;
-    if (readExact(fd, kMagic.size(), wakeRead_, magic) != IoResult::Ok) {
-        return false;
+    const IoResult opened = readExact(fd, kMagic.size(), wakeRead_, magic, idleMs);
+    if (opened == IoResult::TimedOut) {
+        return idleClose();
+    }
+    if (opened != IoResult::Ok) {
+        return std::nullopt;
     }
     if (magic != std::string(kMagic.begin(), kMagic.end())) {
         sendAll(fd, encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
-        return true;
+        return kErrorLingerMs;
     }
     if (sendAll(fd, encodeResponse({cli::kExitOk, "graphstore_server protocol=1\n", ""})) !=
         IoResult::Ok) {
-        return false;
+        return std::nullopt;
     }
     std::string payload;
     std::uint32_t length = 0;
     while (true) {
-        const IoResult read = readFrame(fd, kMaxRequestBytes, wakeRead_, payload, length);
+        const IoResult read =
+            readFrame(fd, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
+        if (read == IoResult::TimedOut) {
+            return idleClose();
+        }
         if (read == IoResult::TooLarge) {
             sendAll(fd, encodeResponse({kExitProtocol, "",
                                         "protocol: request of " + std::to_string(length) +
                                             " bytes is above the cap of " +
                                             std::to_string(kMaxRequestBytes) + "\n"}));
-            return true;
+            return kErrorLingerMs;
         }
         if (read != IoResult::Ok) {
-            return false;
+            return std::nullopt;
         }
         // The response is built in full before it is sent and the send is
         // not interrupted by stop(), so no peer ever reads half a frame.
         if (sendAll(fd, encodeResponse(answer(payload))) != IoResult::Ok) {
-            return false;
+            return std::nullopt;
         }
         ++requestsServed_;
     }

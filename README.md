@@ -191,6 +191,8 @@ src/db/               library graphstore_db: saves and loads a Network through t
 tests/                GoogleTest suites, test data, sanitizer canaries, include and docs checks
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tests/server_tools/   server protocol and server tests, program smokes and milestone 8 docs checks
+tests/m9_hardening/   no-create open and server idle timeout tests and program smokes
+tests/docs_m9_m12/    README checks and the trace of docs/measurements-m9-m12.md to its raw files
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list; tsan_suite.sh, which runs the tests under
                       ThreadSanitizer
@@ -488,6 +490,10 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    one thread per client under a cap, with `graphstore_client` and a load generator; load runs
    and a `kill -9` loop over the network are in [docs/measurements.md](docs/measurements.md),
    explained in [part 7 of the study guide](docs/study-guide/07-server.md).
+9. Hardening (done): every open except `load` refuses to create a store, so a store removed after
+   its existence check is reported missing and never recreated empty, and the server closes a
+   connection that stays idle past its idle timeout and frees the slot; the checks on the real
+   programs are in [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md).
 
 ## Limits
 
@@ -495,8 +501,9 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
   shell
 - no networking beyond `graphstore_server`: one TCP listener with its own protocol, no TLS, no
   authentication and no remote load
-- the server has no idle timeout: an idle client keeps its connection slot until it disconnects
-  or the server stops
+- the server closes a connection that sends no request for its idle timeout (`--idle-timeout`,
+  default in `tools/server/README.md`), so a client that waits longer between requests must
+  reconnect
 - the server and its clients take IPv4 addresses written as numbers only; names are not resolved
 - stopping the server waits for a client that has stopped reading a large response, because a
   send in progress is never interrupted; an operator who cannot wait sends SIGKILL, which loses
@@ -515,9 +522,9 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
   or index remains
 - a store error during `load` on a new path after the store files were created (a failed write)
   leaves that empty store
-- the store existence check runs before `DurableNetwork::open`, which still creates a missing
-  store, so a store removed between the two is recreated empty; closing that window needs a
-  no-create open in the engine
+- the store existence check runs before `DurableNetwork::open`, and only `load` opens with
+  create, so a store removed between the two is reported missing with the same no-store line and
+  never recreated
 - until milestone 3 a save that failed or was interrupted could lose the previous store file;
   the atomic save fixed that
 - power loss is not tested; durability against it rests on the documented behavior of
