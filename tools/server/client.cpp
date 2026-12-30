@@ -105,10 +105,39 @@ std::variant<Response, ClientError> Connection::call(const std::string& line) {
     return std::move(*response);
 }
 
-std::optional<Response> Connection::receive(ClientError& error) {
+std::optional<ClientError> Connection::send(const std::string& line) {
+    if (sendAll(fd_, encodeRequest(line)) != IoResult::Ok) {
+        return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
+    }
+    return std::nullopt;
+}
+
+std::variant<Response, ClientError> Connection::receive(int timeoutMs, int wakeFd,
+                                                        IoResult& result) {
+    ClientError error;
+    std::optional<Response> response = receive(error, timeoutMs, wakeFd, &result);
+    if (!response) {
+        return error;
+    }
+    return std::move(*response);
+}
+
+std::optional<Response> Connection::receive(ClientError& error, int timeoutMs, int wakeFd,
+                                            IoResult* io) {
     std::string payload;
     std::uint32_t length = 0;
-    const IoResult read = readFrame(fd_, kMaxResponseBytes, -1, payload, length);
+    const IoResult read = readFrame(fd_, kMaxResponseBytes, wakeFd, payload, length, timeoutMs);
+    if (io != nullptr) {
+        *io = read;
+    }
+    if (read == IoResult::TimedOut) {
+        error = {kExitProtocol, where_ + ": no frame for " + std::to_string(timeoutMs) + " ms"};
+        return std::nullopt;
+    }
+    if (read == IoResult::Woken) {
+        error = {kExitProtocol, where_ + ": stopped while waiting for a frame"};
+        return std::nullopt;
+    }
     if (read == IoResult::TooLarge) {
         error = {kExitProtocol, where_ + ": response of " + std::to_string(length) +
                                     " bytes is above the cap of " +

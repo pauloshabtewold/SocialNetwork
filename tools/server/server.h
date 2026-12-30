@@ -30,6 +30,13 @@
 // and prefers writers, so taking the gate under a lower latch can deadlock
 // against a writer waiting on the gate.
 //
+// Replication (replication.h): with leader set, a 'repl-follow' request hands
+// its connection to streamToFollower, which keeps the connection's slot and
+// is outside the request idle timeout. With followHost set the server is a
+// read-only follower: the changes and transaction lines are refused, and a
+// Follower thread applies the leader's stream. gate(), session() and
+// attachFollower exist for that thread only.
+//
 // Not copyable or movable: connection threads point at it.
 
 #include <atomic>
@@ -73,11 +80,13 @@ struct ServerOptions {
     // while still reclaiming abandoned slots; 0 waits without limit. The
     // programs cap it at kMaxIdleTimeoutSeconds.
     std::uint32_t idleTimeoutSeconds = 300;
-    // Replication roles: a leader streams its log to followers; a server
-    // with followHost set is a read-only follower of followHost:followPort.
+    // Serve repl-follow to followers.
     bool leader = false;
+    // When set, a read-only follower of this leader address.
     std::string followHost;
     std::uint16_t followPort = 0;
+    // How long a send to a follower may make no progress before the stream
+    // is dropped; no program flag sets it, tests lower it.
     int replSendTimeoutMs = kReplSendTimeoutMs;
 };
 
@@ -118,17 +127,22 @@ public:
     //       or goes away
     void stop();
 
+    // The request gate, for the Follower thread: it holds the gate alone
+    // around each apply and never takes it under a DurableNetwork or store
+    // latch, which keeps the lock order above.
+    storage::SharedLatch& gate() noexcept { return gate_; }
+    // The session the Follower applies to.
+    cli::Session& session() noexcept { return session_; }
+    // The leader epoch drawn at start; 0 when not a leader.
+    std::uint64_t epoch() const noexcept { return epoch_; }
+    // pre: called before run()
+    // post: the role line reports follower's status; nullptr reports the
+    //       standalone or leader role
+    void attachFollower(const Follower* follower) { follower_ = follower; }
+
     std::uint64_t connectionsServed() const { return connectionsServed_.load(); }
     std::uint64_t requestsServed() const { return requestsServed_.load(); }
     std::uint64_t busyRefused() const { return busyRefused_.load(); }
-
-    // For the Follower thread only.
-    storage::SharedLatch& gate() noexcept { return gate_; }
-    cli::Session& session() noexcept { return session_; }
-    // post: the leader epoch drawn at start, 0 when not a leader
-    std::uint64_t epoch() const noexcept { return 0; }
-    // pre: called before run()
-    void attachFollower(const Follower* follower) { follower_ = follower; }
 
 private:
     struct Worker {
@@ -143,6 +157,7 @@ private:
     void serveConnection(int fd, std::atomic<bool>* done);
     std::optional<int> converse(int fd);
     Response answer(const std::string& line, cli::TxnState& txn);
+    std::string roleLine() const;
     int runGuarded(const std::vector<std::string>& words, cli::TxnState& txn, std::ostream& out,
                    std::ostream& err);
     void joinWorkers(bool all);
@@ -153,6 +168,8 @@ private:
     const int wakeRead_;
     const int wakeWrite_;
     const std::uint16_t port_;
+    const std::uint64_t epoch_;
+    const Follower* follower_ = nullptr;
 
     // storage::SharedLatch, not std::shared_mutex: glibc's rwlock prefers
     // readers, so writers could starve on the Linux CI while macOS behaves
@@ -171,8 +188,6 @@ private:
     std::atomic<std::uint64_t> connectionsServed_{0};
     std::atomic<std::uint64_t> requestsServed_{0};
     std::atomic<std::uint64_t> busyRefused_{0};
-
-    const Follower* follower_ = nullptr;
 };
 
 }  // namespace graphstore::server

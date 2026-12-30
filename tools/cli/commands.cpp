@@ -236,6 +236,9 @@ bool isControl(char c) {
 // a name that is empty once its words are joined by single spaces, is refused
 // before any write.
 int cmdAddUser(const Call& call) {
+    if (refuseOnReplica(call.session.storePath, call.command.name, call.err) != kExitOk) {
+        return kExitUsage;
+    }
     const std::optional<NewUser> user = parseAddUserArgs(call.args);
     if (!user) {
         return call.usage();
@@ -254,6 +257,9 @@ int cmdAddUser(const Call& call) {
 // missing one with a precise InvalidArgument message before it writes
 // anything, so those cases are not checked here a second time.
 int changeFriendship(const Call& call, bool add) {
+    if (refuseOnReplica(call.session.storePath, call.command.name, call.err) != kExitOk) {
+        return kExitUsage;
+    }
     if (call.args.size() != 2) {
         return call.usage();
     }
@@ -654,7 +660,15 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
         int code = kExitStore;
         try {
             bool handled = false;
-            code = runTxnLine(txn, session, words, out, lineErr, handled);
+            // A transaction on a follower store could only end in writes, so
+            // it is refused at begin, like the writes themselves.
+            if (words[0] == "begin" && !txn.txn) {
+                code = refuseOnReplica(session.storePath, "begin", lineErr);
+                handled = code != kExitOk;
+            }
+            if (!handled) {
+                code = runTxnLine(txn, session, words, out, lineErr, handled);
+            }
             if (!handled) {
                 code = runCommand(session, words, out, lineErr);
             }
@@ -725,6 +739,19 @@ int generateUsersFile(const std::string& file, std::uint64_t users, std::uint64_
     out << "generated file=" << file << " users=" << users << " friendships=" << friendships
         << " friend_records=" << 2 * friendships << " seed=" << seed << "\n";
     return kExitOk;
+}
+
+std::string replicaPathFor(const std::string& store) {
+    return store + ".replica";
+}
+
+int refuseOnReplica(const std::string& store, const std::string& command, std::ostream& err) {
+    if (!pathPresent(replicaPathFor(store))) {
+        return kExitOk;
+    }
+    err << command << ": refused: " << replicaPathFor(store)
+        << " marks a read-only follower store; write through the leader\n";
+    return kExitUsage;
 }
 
 std::string usageText() {

@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
@@ -42,6 +43,20 @@ namespace {
 // so the end of a transaction is ordered like its commit would be.
 constexpr std::array<std::string_view, 6> kExclusiveCommands = {
     "add-user", "add-friend", "remove-friend", "checkpoint", "commit", "rollback"};
+
+// A read-only follower takes changes from its leader only.
+constexpr std::array<std::string_view, 6> kFollowerRefused = {
+    "add-user", "add-friend", "remove-friend", "begin", "commit", "rollback"};
+
+// post: a random epoch, never 0, which means 'not a leader'
+std::uint64_t drawEpoch() {
+    std::random_device device;
+    std::uint64_t epoch = 0;
+    while (epoch == 0) {
+        epoch = (static_cast<std::uint64_t>(device()) << 32) ^ device();
+    }
+    return epoch;
+}
 
 // Inside an open transaction these only queue a change and read the
 // committed state, so they share the gate like any read.
@@ -171,7 +186,8 @@ Server::Server(cli::Session& session, const ServerOptions& options, int listenFd
       listenFd_(listenFd),
       wakeRead_(wakeRead),
       wakeWrite_(wakeWrite),
-      port_(port) {}
+      port_(port),
+      epoch_(options.leader ? drawEpoch() : 0) {}
 
 Server::~Server() {
     stop();
@@ -361,6 +377,15 @@ std::optional<int> Server::converse(int fd) {
         if (read != IoResult::Ok) {
             return std::nullopt;
         }
+        // From here the connection carries the replication stream, which the
+        // request idle timeout does not cover and which ends with a plain
+        // close.
+        if (options_.leader && payload.rfind("repl-follow", 0) == 0 &&
+            (payload.size() == 11 || payload[11] == ' ' || payload[11] == '\t')) {
+            streamToFollower(fd, session_, epoch_, payload, wakeRead_, options_.replSendTimeoutMs);
+            ++requestsServed_;
+            return std::nullopt;
+        }
         // The response is built in full before it is sent and the send is
         // not interrupted by stop(), so no peer ever reads half a frame.
         if (sendAll(fd, encodeResponse(answer(payload, txn))) != IoResult::Ok) {
@@ -377,6 +402,19 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     if (!words.empty() && words[0] == "load") {
         return {cli::kExitUsage, "", kLoadRefusal};
     }
+    if (!words.empty() && words[0] == "repl-follow") {
+        return {cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
+    }
+    if (words.size() == 1 && words[0] == "role") {
+        return {cli::kExitOk, roleLine() + "\n", ""};
+    }
+    if (!options_.followHost.empty() && !words.empty() &&
+        std::find(kFollowerRefused.begin(), kFollowerRefused.end(), words[0]) !=
+            kFollowerRefused.end()) {
+        return {cli::kExitUsage, "",
+                "refused: this server is a read-only follower of " + options_.followHost + ":" +
+                    std::to_string(options_.followPort) + "\n"};
+    }
     std::ostringstream out;
     std::ostringstream err;
     Response response;
@@ -392,6 +430,21 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     response.out = out.str();
     response.err = err.str();
     return response;
+}
+
+std::string Server::roleLine() const {
+    if (follower_ != nullptr) {
+        const FollowerStatus status = follower_->status();
+        return "role=follower leader=" + status.leader +
+               " applied_lsn=" + std::to_string(status.appliedLsn) +
+               " connected=" + (status.connected ? "yes" : "no") +
+               " snapshots=" + std::to_string(status.snapshots);
+    }
+    if (options_.leader) {
+        return "role=leader epoch=" + epochText(epoch_) +
+               " next_lsn=" + std::to_string(session_.net.nextLsn());
+    }
+    return "role=standalone";
 }
 
 // A command that throws is a failed command, as in the graphstore shell: its

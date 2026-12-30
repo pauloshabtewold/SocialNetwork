@@ -53,9 +53,10 @@ enum class CrashPoint {
     TxnAfterFirstRecordSync,
     TxnAfterLastRecordWrite,
     TxnAfterCommitSync,
-    // applyShipped: the shipped records synced to the follower log, and the
-    // replay of them done. installSnapshot: <path>.wal unlinked, and the
-    // snapshot renamed over the data file.
+    // applyShipped: the shipped records synced to the follower's log, and
+    // replayed into its data file before the log reset. installSnapshot: the
+    // old log unlinked, and the snapshot renamed over the data file before
+    // the fresh log exists.
     ReplAfterLogSync,
     ReplAfterReplay,
     SnapshotAfterWalUnlink,
@@ -99,13 +100,6 @@ struct BatchStats {
     std::uint64_t records = 0;
     std::size_t dataPages = 0;
     std::size_t indexPages = 0;
-};
-
-// What snapshotData returns: every data page in file order and the LSN the
-// next record of the store would get.
-struct StoreSnapshot {
-    std::string bytes;
-    Lsn nextLsn = 0;
 };
 
 // Pool frames a transaction leaves unpinned: its build pins every page it
@@ -273,26 +267,58 @@ public:
     //       record is synced.
     Status applyBatch(std::span<const BatchOp> ops);
 
-    // Replication. shipRecords and snapshotData hold the latch shared;
-    // applyShipped and installSnapshot hold it alone.
-    // post: what WriteAheadLog::readShippable returns for this store's log
-    Result<Shippable> shipRecords(Lsn from, std::size_t maxBytes);
-    // post: the bytes of every data page read through the pool, and nextLsn()
-    Result<StoreSnapshot> snapshotData();
-    // post: the shipped records, which must end with a closing record,
-    //       appended to the log, synced and applied; rowsOut, when set,
-    //       receives the rows after the apply
-    Status applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut);
-    // post: the data file replaced by the snapshot at snapshotPath and the log
-    //       recreated at nextLsn; rowsOut, when set, receives the rows
-    Status installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
-                           std::vector<UserRow>* rowsOut);
-    // post: the LSN the next log record gets
-    Lsn nextLsn() const;
-
     // post: what the last applyBatch that returned Ok wrote; all zero before
     //       the first
     BatchStats lastBatch() const;
+
+    // Replication. A leader ships its closed log groups and, when a follower
+    // is too far behind, a copy of its data file; a follower applies them
+    // through the recovery path every open already runs.
+
+    // post: WriteAheadLog::readShippable of this store's log
+    Result<Shippable> shipRecords(Lsn from, std::size_t maxBytes);
+
+    struct DataSnapshot {
+        // Every data page, page 0 first, as the pool holds it now.
+        std::string bytes;
+        // The log's next LSN when the pages were read: the snapshot holds
+        // every change below it.
+        Lsn nextLsn = 0;
+    };
+    // post: the committed state of the data file, read page by page through
+    //       the data pool under the shared latch, so dirty pages a checkpoint
+    //       has not written yet are included; the index is not shipped,
+    //       because a follower rebuilds it from the records
+    Result<DataSnapshot> snapshotData();
+
+    // post: the records of bytes, whole closed groups from shipRecords
+    //       starting at nextLsn(), are in this store's log, synced, replayed
+    //       into the data file and the log reset, the pools and the
+    //       in-memory index reopened as open does and rowsOut, when set,
+    //       holding every row; <path>.idx is removed first and rebuilt at the
+    //       reopen, so the leader's index images are never replayed over this
+    //       store's own index. InvalidArgument with nothing written when the
+    //       last record still carries kWalRecordMore; the record errors of
+    //       WriteAheadLog::appendRaw. Any error after the first record is
+    //       written poisons the store
+    Status applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut = nullptr);
+
+    // pre: snapshotPath names a file in the store's directory holding a data
+    //      file that snapshotData produced
+    // post: the store is the snapshot with a fresh log at nextLsn and a
+    //       rebuilt index, rowsOut, when set, holding every row; the
+    //       snapshot is synced and checked before anything is replaced, and
+    //       every crash point leaves either the old or the new data file with
+    //       a log that starts after its largest page LSN
+    Status installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
+                           std::vector<UserRow>* rowsOut = nullptr);
+
+    // post: the LSN the next log record gets; 0 while closed
+    Lsn nextLsn() const;
+
+    // post: Ok while the store takes writes; otherwise the refusal a write
+    //       gets, as after close or a failure that poisoned the store
+    Status writeRefusal() const;
 
     // post: the store holds exactly rows, written as a fresh snapshot after a
     //       checkpoint and swapped in by rename; InvalidArgument when the ids
@@ -443,6 +469,15 @@ private:
     Status buildBatchOp(PendingOp& op, const BatchOp& change);
     // post: what commit does, for a group of one or more records
     Result<BatchStats> commitGroup(PendingOp& op);
+
+    // pre: latch_ held alone; the log is reset and its records are applied
+    // post: the pools and the in-memory index reopened on the files as open
+    //       opens them, with <path>.idx loaded or rebuilt
+    Status reopenAfterApply(std::vector<UserRow>* rowsOut);
+    Status applyShippedUnlocked(std::string_view bytes, const std::vector<ShippedRecord>& records,
+                                std::vector<UserRow>* rowsOut);
+    Status installSnapshotUnlocked(const std::string& snapshotPath, Lsn nextLsn,
+                                   std::vector<UserRow>* rowsOut);
 
     Status runCheckpoint();
     Status resetLog();

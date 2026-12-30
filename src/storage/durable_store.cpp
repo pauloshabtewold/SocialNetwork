@@ -1513,6 +1513,229 @@ BatchStats DurableStore::lastBatch() const {
     return lastBatch_;
 }
 
+Result<Shippable> DurableStore::shipRecords(Lsn from, std::size_t maxBytes) {
+    const std::shared_lock<SharedLatch> lock(latch_);
+    const Status refused = refuseWrite();
+    if (!refused.ok()) {
+        return refused;
+    }
+    return log_->readShippable(from, maxBytes);
+}
+
+Result<DurableStore::DataSnapshot> DurableStore::snapshotData() {
+    const std::shared_lock<SharedLatch> lock(latch_);
+    const Status refused = refuseWrite();
+    if (!refused.ok()) {
+        return refused;
+    }
+    // Read through the pool, not the file: committed pages stay dirty in the
+    // pool until a checkpoint, and the shared latch keeps every writer out
+    // while the pages are copied, so they are the state at nextLsn - 1.
+    DataSnapshot snapshot;
+    snapshot.nextLsn = log_->nextLsn();
+    const PageId pages = disk_->pageCount();
+    snapshot.bytes.resize(static_cast<std::size_t>(pages) * kPageSize);
+    for (PageId id = 0; id < pages; ++id) {
+        Result<PageGuard> page = pool_->fetchPage(id);
+        if (!page.ok()) {
+            return page.status();
+        }
+        const ConstPageSpan bytes = page.value().constData();
+        std::ranges::copy(std::as_bytes(bytes),
+                          reinterpret_cast<std::byte*>(snapshot.bytes.data()) +
+                              static_cast<std::size_t>(id) * kPageSize);
+    }
+    return snapshot;
+}
+
+Lsn DurableStore::nextLsn() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
+    return log_ ? log_->nextLsn() : 0;
+}
+
+Status DurableStore::writeRefusal() const {
+    const std::shared_lock<SharedLatch> lock(latch_);
+    return refuseWrite();
+}
+
+Status DurableStore::reopenAfterApply(std::vector<UserRow>* rowsOut) {
+    Status status = openIndexFile();
+    if (!status.ok()) {
+        return status;
+    }
+    // lastRecovery_ stays what open reported: it is read without the latch,
+    // so only open may set it.
+    return openPoolAndIndex(true, rowsOut).status();
+}
+
+Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut) {
+    const std::unique_lock<SharedLatch> lock(latch_);
+    const Status refused = refuseWrite();
+    if (!refused.ok()) {
+        return refused;
+    }
+    // A batch that does not end with a closing record would leave a group
+    // open in this log, so it is refused before anything is written.
+    Result<std::vector<ShippedRecord>> records = splitShipped(bytes);
+    if (!records.ok()) {
+        return Status(StatusCode::InvalidArgument, path_ + ": " + records.status().message());
+    }
+    if (records.value().empty() || records.value().back().more) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": a shipped batch must end with the closing record of a group");
+    }
+    const Status applied = applyShippedUnlocked(bytes, records.value(), rowsOut);
+    return applied.ok() ? applied : poison(applied);
+}
+
+// The recover-and-reopen path of open, so a follower applies shipped records
+// exactly as it would replay them after a crash, and is crash-safe at every
+// step: a crash leaves either no shipped record or synced closed groups that
+// the next open replays.
+Status DurableStore::applyShippedUnlocked(std::string_view bytes,
+                                          const std::vector<ShippedRecord>& records,
+                                          std::vector<UserRow>* rowsOut) {
+    // The checkpoint leaves no dirty page, so the pools can be dropped below.
+    Status status = runCheckpoint();
+    if (!status.ok()) {
+        return status;
+    }
+    // The leader's index images describe the leader's index file, not this
+    // one, so this store's index is removed before any of them reaches the
+    // log and is rebuilt from the records at the reopen; a crash from here on
+    // reopens with no index file, so redo skips those images.
+    indexPool_.reset();
+    indexDisk_.reset();
+    status = removeFileIfExists(indexPath_);
+    if (status.ok()) {
+        status = syncParentDirectory(indexPath_);
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    Lsn last = 0;
+    for (const ShippedRecord& record : records) {
+        Result<Lsn> appended = log_->appendRaw(bytes.substr(record.offset, record.length));
+        if (!appended.ok()) {
+            return appended.status();
+        }
+        last = appended.value();
+    }
+    status = log_->flushTo(last);
+    if (status.ok()) {
+        status = crashAt(CrashPoint::ReplAfterLogSync);
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    pool_.reset();
+    disk_.reset();
+    Result<DiskManager> disk = DiskManager::openForRecovery(path_);
+    if (!disk.ok()) {
+        return disk.status();
+    }
+    disk_.emplace(std::move(disk).value());
+    Result<RecoveryReport> report = recoverStore(*disk_, nullptr, *log_);
+    if (!report.ok()) {
+        return report.status();
+    }
+    status = crashAt(CrashPoint::ReplAfterReplay);
+    if (status.ok()) {
+        status = resetLog();
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    return reopenAfterApply(rowsOut);
+}
+
+Status DurableStore::installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
+                                     std::vector<UserRow>* rowsOut) {
+    const std::unique_lock<SharedLatch> lock(latch_);
+    const Status refused = refuseWrite();
+    if (!refused.ok()) {
+        return refused;
+    }
+    // The snapshot is synced and read back whole before anything of the
+    // store is touched, so a damaged transfer is refused with the store
+    // unchanged and usable.
+    {
+        Result<UniqueFd> file = openRegularFile(snapshotPath, O_RDONLY);
+        if (!file.ok()) {
+            return file.status();
+        }
+        const Status synced = syncFile(file.value().get(), snapshotPath);
+        if (!synced.ok()) {
+            return synced;
+        }
+        Result<DiskManager> disk = DiskManager::openReadOnly(snapshotPath);
+        if (!disk.ok()) {
+            return disk.status();
+        }
+        BufferPool pool(disk.value(), options_.cacheBytes);
+        Result<StoreContents> contents =
+            readStoreContents(pool, disk.value().pageCount(), snapshotPath);
+        if (!contents.ok()) {
+            return contents.status();
+        }
+        if (contents.value().maxPageLsn >= nextLsn) {
+            return Status(StatusCode::Corruption,
+                          snapshotPath + ": page LSN " +
+                              std::to_string(contents.value().maxPageLsn) +
+                              " is not below the snapshot LSN " + std::to_string(nextLsn));
+        }
+    }
+    const Status installed = installSnapshotUnlocked(snapshotPath, nextLsn, rowsOut);
+    return installed.ok() ? installed : poison(installed);
+}
+
+// Every step leaves a store that opens: until the rename the old data file
+// is checkpointed and needs no log, after it the snapshot's pages all carry
+// LSNs below nextLsn, and a missing log is recreated at open after the
+// largest page LSN either way.
+Status DurableStore::installSnapshotUnlocked(const std::string& snapshotPath, Lsn nextLsn,
+                                             std::vector<UserRow>* rowsOut) {
+    Status status = runCheckpoint();
+    if (!status.ok()) {
+        return status;
+    }
+    releaseFiles();
+    log_.reset();
+    status = removeFileIfExists(indexPath_);
+    if (status.ok()) {
+        status = removeFileIfExists(walPath_);
+    }
+    if (status.ok()) {
+        status = syncParentDirectory(walPath_);
+    }
+    if (status.ok()) {
+        status = crashAt(CrashPoint::SnapshotAfterWalUnlink);
+    }
+    if (status.ok()) {
+        status = replaceFileAtomically(snapshotPath, path_);
+    }
+    if (status.ok()) {
+        status = crashAt(CrashPoint::SnapshotAfterRename);
+    }
+    if (status.ok()) {
+        status = WriteAheadLog::createAtomically(walPath_, nextLsn);
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    Result<WriteAheadLog> log = WriteAheadLog::open(walPath_);
+    if (!log.ok()) {
+        return log.status();
+    }
+    log_.emplace(std::move(log).value());
+    Result<DiskManager> disk = DiskManager::openForRecovery(path_);
+    if (!disk.ok()) {
+        return disk.status();
+    }
+    disk_.emplace(std::move(disk).value());
+    return reopenAfterApply(rowsOut);
+}
+
 Status DurableStore::checkpoint() {
     const std::unique_lock<SharedLatch> lock(latch_);
     return checkpointUnlocked();
@@ -1739,34 +1962,6 @@ Status DurableStore::poison(Status cause) {
         firstError_ = cause.message();
     }
     return cause;
-}
-
-Result<Shippable> DurableStore::shipRecords(Lsn from, std::size_t maxBytes) {
-    (void)from;
-    (void)maxBytes;
-    return Status(StatusCode::InvalidArgument, path_ + ": shipRecords is not implemented");
-}
-
-Result<StoreSnapshot> DurableStore::snapshotData() {
-    return Status(StatusCode::InvalidArgument, path_ + ": snapshotData is not implemented");
-}
-
-Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut) {
-    (void)bytes;
-    (void)rowsOut;
-    return Status(StatusCode::InvalidArgument, path_ + ": applyShipped is not implemented");
-}
-
-Status DurableStore::installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
-                                     std::vector<UserRow>* rowsOut) {
-    (void)snapshotPath;
-    (void)nextLsn;
-    (void)rowsOut;
-    return Status(StatusCode::InvalidArgument, path_ + ": installSnapshot is not implemented");
-}
-
-Lsn DurableStore::nextLsn() const {
-    return 0;
 }
 
 }  // namespace graphstore::storage

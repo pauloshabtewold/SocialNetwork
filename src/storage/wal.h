@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "storage/file_util.h"
 #include "storage/page.h"
@@ -85,15 +86,32 @@ struct PageImage {
     std::array<std::byte, kPageSize> bytes{};
 };
 
-// What readShippable returns: needSnapshot when the asked LSN is below the
-// log start, else the raw bytes of whole closed groups from LSN from, the
-// LSN after the last record returned (next) and that record's LSN (last).
+// Closed groups of raw log records read for a follower (readShippable).
 struct Shippable {
+    // The records from the requested LSN are no longer in this log: a log
+    // reset dropped them, so the reader needs a snapshot.
     bool needSnapshot = false;
+    // Whole records, exactly as written, CRC32 included.
     std::string bytes;
+    // The LSN after the last record in bytes; the requested LSN when bytes is
+    // empty.
     Lsn next = 0;
+    // The LSN of the last record in bytes; next - 1.
     Lsn last = 0;
 };
+
+// Where one record of a shipped batch lies and whether more of its group
+// follows.
+struct ShippedRecord {
+    std::size_t offset = 0;
+    std::size_t length = 0;
+    bool more = false;
+};
+
+// post: the records of bytes in order, read from their length and flags
+//       fields only (appendRaw checks the rest); InvalidArgument naming the
+//       byte offset when bytes do not split into whole records
+Result<std::vector<ShippedRecord>> splitShipped(std::string_view bytes);
 
 // An open write-ahead log of page images. Redo only: a transaction buffers
 // its changes until commit and no page of an unclosed group reaches the data
@@ -161,6 +179,20 @@ public:
     //       flushTo covers it
     Result<Lsn> append(std::span<const PageImage> images, bool more = false);
 
+    // post: the whole closed groups from LSN from on, as written, up to the
+    //       last record that is both durable and closes a group; reading
+    //       stops at the first group end at or past maxBytes, and at least
+    //       one group is returned when one is ready. needSnapshot when from is
+    //       below startLsn(); InvalidArgument when from is above nextLsn()
+    Result<Shippable> readShippable(Lsn from, std::size_t maxBytes) const;
+
+    // post: record, the bytes of one whole log record as readShippable gives
+    //       them, written after the last record once its length, image count,
+    //       CRC32, flags, image checksums and page ids are valid and its LSN
+    //       is nextLsn(); Corruption or InvalidArgument naming the reason
+    //       otherwise, with nothing written. Not durable until flushTo
+    Result<Lsn> appendRaw(std::string_view record);
+
     // post: Ok once every record up to lsn is on stable storage; a no-op when
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
     Status flushTo(Lsn lsn);
@@ -172,12 +204,6 @@ public:
     //       when none is
     Lsn durableLsn() const;
     std::uint64_t recordCount() const;
-
-    // post: whole closed groups starting at from up to
-    //       min(durableLsn(), lastClosedLsn()), stopping at a group end once
-    //       maxBytes is reached (always at least one group); needSnapshot when
-    //       from < startLsn(); InvalidArgument when from > nextLsn()
-    Result<Shippable> readShippable(Lsn from, std::size_t maxBytes) const;
     // post: the end of the last valid record when the log was opened, where a
     //       torn tail was cut
     std::uint64_t cutOffset() const;
@@ -206,6 +232,9 @@ private:
     WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn);
     Status scanRecords();
     Status cutOpenGroup();
+    // pre: mutex_ held; bytes form one valid record
+    // post: bytes written at the end and the counters moved past it
+    Status writeRecordLocked(std::span<const std::byte> bytes, bool more);
 
     UniqueFd fd_;
     std::string path_;
@@ -220,6 +249,9 @@ private:
     std::uint64_t closedEndOffset_ = kWalHeaderSize;
     std::uint64_t groupRecordsCut_ = 0;
     std::uint32_t formatVersion_ = kWalFormatVersion;
+    // The file offset of every record, by LSN - startLsn_, so readShippable
+    // finds a record without a scan.
+    std::vector<std::uint64_t> offsets_;
     // Guards every field above except path_, which is fixed after open.
     mutable std::mutex mutex_;
     std::function<void()> beforeSyncHook_;

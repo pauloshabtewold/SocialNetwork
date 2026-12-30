@@ -43,11 +43,24 @@ public:
     //       kMaxResponseBytes or does not decode
     std::variant<Response, ClientError> call(const std::string& line);
 
+    // A stream of responses after one request, as a replication follower
+    // reads them, uses send once and then receive per frame.
+    // post: the request frame of line sent; the error when the send fails
+    std::optional<ClientError> send(const std::string& line);
+
+    // post: the next response frame, decoded, with result Ok; otherwise the
+    //       error and in result what the read returned: TimedOut after
+    //       timeoutMs milliseconds with no byte (-1 waits without limit),
+    //       Woken as soon as wakeFd (-1 for none) is readable, Closed,
+    //       Error or TooLarge
+    std::variant<Response, ClientError> receive(int timeoutMs, int wakeFd, IoResult& result);
+
 private:
     Connection(int fd, std::string where);
     // post: the next response frame on fd_, decoded; nothing with error set
-    //       otherwise
-    std::optional<Response> receive(ClientError& error);
+    //       otherwise, and in io what the frame read returned
+    std::optional<Response> receive(ClientError& error, int timeoutMs = -1, int wakeFd = -1,
+                                    IoResult* io = nullptr);
 
     int fd_ = -1;
     // '<host>:<port>', the name every error message gives the server.

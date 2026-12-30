@@ -163,6 +163,10 @@ storage::Result<std::size_t> Transaction::commit() {
     const std::vector<storage::BatchOp> ops = std::move(ops_);
     ops_.clear();
     const std::unique_lock<storage::SharedLatch> lock(network_->latch_);
+    const storage::Status refused = network_->refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
     if (network_->version_ != version_) {
         return storage::Status(storage::StatusCode::Conflict,
                                network_->store_->path() +

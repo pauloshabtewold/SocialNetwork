@@ -26,8 +26,18 @@ storage::Result<std::unique_ptr<DurableNetwork>> DurableNetwork::open(
         return opened.status();
     }
     std::unique_ptr<storage::DurableStore> store = std::move(opened.value().store);
+    storage::Result<Network> network = networkOf(path, opened.value().rows);
+    if (!network.ok()) {
+        return network.status();
+    }
+    return std::make_unique<DurableNetwork>(OpenKey{}, std::move(store),
+                                            std::move(network).value());
+}
+
+storage::Result<Network> DurableNetwork::networkOf(const std::string& path,
+                                                   std::vector<storage::UserRow>& rows) {
     Network network;
-    for (storage::UserRow& row : opened.value().rows) {
+    for (storage::UserRow& row : rows) {
         const std::size_t position = network.numUsers();
         if (network.addUser(detail::toUser(row)) != 0) {
             return storage::Status(storage::StatusCode::Corruption,
@@ -35,7 +45,80 @@ storage::Result<std::unique_ptr<DurableNetwork>> DurableNetwork::open(
                                        " does not hold id " + std::to_string(position));
         }
     }
-    return std::make_unique<DurableNetwork>(OpenKey{}, std::move(store), std::move(network));
+    return network;
+}
+
+storage::Result<storage::Shippable> DurableNetwork::shipRecords(storage::Lsn from,
+                                                                std::size_t maxBytes) {
+    return store_->shipRecords(from, maxBytes);
+}
+
+storage::Result<storage::DurableStore::DataSnapshot> DurableNetwork::snapshotData() {
+    return store_->snapshotData();
+}
+
+storage::Lsn DurableNetwork::nextLsn() const {
+    return store_->nextLsn();
+}
+
+storage::Status DurableNetwork::refuseBroken() const {
+    if (!broken_) {
+        return storage::Status::okStatus();
+    }
+    return storage::Status(storage::StatusCode::Corruption, *broken_);
+}
+
+storage::Status DurableNetwork::markBroken(const storage::Status& cause) {
+    // The store may hold rows the old graph does not, so the old graph would
+    // answer for a state the store no longer has.
+    network_ = Network();
+    ++version_;
+    broken_ = store_->path() + ": the graph no longer matches the store after a " +
+              "replication apply failed (" + cause.message() + "); reopen the store";
+    return refuseBroken();
+}
+
+storage::Status DurableNetwork::publishRows(const storage::Status& stored,
+                                            std::vector<storage::UserRow>& rows) {
+    if (!stored.ok()) {
+        // A failure before the store changed anything leaves it taking
+        // writes, and the graph still matches it.
+        return store_->writeRefusal().ok() ? stored : markBroken(stored);
+    }
+    storage::Result<Network> network = networkOf(store_->path(), rows);
+    if (!network.ok()) {
+        return markBroken(network.status());
+    }
+    network_ = std::move(network).value();
+    ++version_;
+    return stored;
+}
+
+storage::Status DurableNetwork::applyShipped(std::string_view bytes) {
+    // Held across the store apply and the graph rebuild, so no query runs
+    // between them; on Ok the graph matches the store.
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
+    std::vector<storage::UserRow> rows;
+    const storage::Status applied = store_->applyShipped(bytes, &rows);
+    return publishRows(applied, rows);
+}
+
+storage::Status DurableNetwork::installSnapshot(const std::string& snapshotPath,
+                                                storage::Lsn nextLsn) {
+    // Held across the store install and the graph rebuild, so no query runs
+    // between them; on Ok the graph matches the store.
+    const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
+    std::vector<storage::UserRow> rows;
+    const storage::Status installed = store_->installSnapshot(snapshotPath, nextLsn, &rows);
+    return publishRows(installed, rows);
 }
 
 DurableNetwork::DurableNetwork(OpenKey, std::unique_ptr<storage::DurableStore> store,
@@ -49,6 +132,10 @@ Network& DurableNetwork::network() {
 storage::Result<std::size_t> DurableNetwork::addUser(std::string name, std::size_t birthYear,
                                                      std::size_t zip) {
     const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
     const std::size_t id = network_.numUsers();
     const storage::Status added = store_->addUser({id, name, birthYear, zip, {}});
     if (!added.ok()) {
@@ -62,6 +149,10 @@ storage::Result<std::size_t> DurableNetwork::addUser(std::string name, std::size
 
 storage::Status DurableNetwork::addFriendship(std::size_t a, std::size_t b) {
     const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
     const storage::Status added = store_->addFriendship(a, b);
     if (added.ok()) {
         network_.getUser(a)->addFriend(b);
@@ -73,6 +164,10 @@ storage::Status DurableNetwork::addFriendship(std::size_t a, std::size_t b) {
 
 storage::Status DurableNetwork::removeFriendship(std::size_t a, std::size_t b) {
     const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
     const storage::Status removed = store_->removeFriendship(a, b);
     if (removed.ok()) {
         network_.getUser(a)->deleteFriend(b);
@@ -84,6 +179,10 @@ storage::Status DurableNetwork::removeFriendship(std::size_t a, std::size_t b) {
 
 storage::Status DurableNetwork::replaceWith(Network source) {
     const std::unique_lock<storage::SharedLatch> lock(latch_);
+    const storage::Status refused = refuseBroken();
+    if (!refused.ok()) {
+        return refused;
+    }
     std::vector<storage::UserRow> rows;
     rows.reserve(source.numUsers());
     for (std::size_t id = 0; id < source.numUsers(); ++id) {
