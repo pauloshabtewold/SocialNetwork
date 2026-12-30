@@ -35,12 +35,23 @@ constexpr int kLockAttempts = 100;
 //       the file; O_EXCL makes created exact even when another open creates
 //       the file at the same moment
 Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created) {
-    Result<UniqueFd> made = openRegularFile(lockPath, O_CREAT | O_EXCL | O_RDWR);
-    created = made.ok();
-    if (created) {
-        return made;
+    // Another open can unlink an unused lock file between the O_EXCL attempt
+    // and the reopen, so a reopen that finds no file starts over; a few
+    // attempts bound the loop against a path that keeps changing.
+    constexpr int kLockFileOpenAttempts = 3;
+    for (int attempt = 1;; ++attempt) {
+        Result<UniqueFd> made = openRegularFile(lockPath, O_CREAT | O_EXCL | O_RDWR);
+        created = made.ok();
+        if (created) {
+            return made;
+        }
+        Result<UniqueFd> reopened = openRegularFile(lockPath, O_RDWR);
+        struct stat info {};
+        if (reopened.ok() || attempt == kLockFileOpenAttempts ||
+            ::lstat(lockPath.c_str(), &info) == 0 || errno != ENOENT) {
+            return reopened;
+        }
     }
-    return openRegularFile(lockPath, O_RDWR);
 }
 
 // post: true when fd and the entry named path are the same file (st_dev and
