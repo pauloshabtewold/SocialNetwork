@@ -24,8 +24,11 @@ sh tools/server/m9_check.sh build-release build-release/m9check > docs/measureme
 
 The `graphstore_shell`, `graphstore_friends` and `graphstore_server` lines are the three programs
 run on a path with no store: each exits 4 and `files=none` shows that nothing, not even a lock
-file, was created there. The `idle` line is a `graphstore_server --idle-timeout 2
---max-connections 1` whose only slot an idle client holds: `closed_after_ms` is the time from the
+file, was created there. Those three lines come from the CLI's existence check
+(`checkStoreForOpen` in `tools/cli/commands.cpp`, which `graphstore_server` calls too), which
+refuses the path before any file is opened; the store's own check under the lock, for a store
+removed after that check, is covered by the `M9F_` tests in `tests/m9_followup/`. The `idle`
+line is a `graphstore_server --idle-timeout 2 --max-connections 1` whose only slot an idle client holds: `closed_after_ms` is the time from the
 start of that client until a second client was served, measured with `time -p` in hundredths of a second,
 so it is the idle wait plus the client start and at most one retry of the second client.
 `slot_reused=yes` says the freed slot served the next connection.

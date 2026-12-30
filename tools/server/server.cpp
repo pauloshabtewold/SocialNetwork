@@ -297,17 +297,15 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
 //       frame was sent, so the caller lets the peer read it before the socket
 //       closes, nothing when the socket can close at once
 std::optional<int> Server::converse(int fd) {
-    const int idleMs = options_.idleTimeoutSeconds == 0
-                           ? -1
-                           : static_cast<int>(std::min(options_.idleTimeoutSeconds,
-                                                       kMaxIdleTimeoutSeconds)) *
-                                 1000;
+    const std::uint32_t idleSeconds =
+        std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
+    const int idleMs = idleSeconds == 0 ? -1 : static_cast<int>(idleSeconds) * 1000;
     // The client is told why its next call fails instead of seeing a bare
     // reset, and the close lingers 0 ms so the slot is free at once.
     const auto idleClose = [&]() -> std::optional<int> {
         sendAll(fd, encodeResponse({kExitProtocol, "",
                                     "idle: no request for " +
-                                        std::to_string(options_.idleTimeoutSeconds) +
+                                        std::to_string(idleSeconds) +
                                         " seconds; connection closed\n"}));
         return 0;
     };

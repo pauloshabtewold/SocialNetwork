@@ -26,7 +26,8 @@ GSP1, every integer unsigned and big-endian:
 - Idle timeout: a connection that sends no bytes for `--idle-timeout S` seconds (default 300, 0
   for no limit, at most 86400) while the server waits for its magic or its next request gets one
   code 6 frame `idle: no request for <S> seconds; connection closed` and is closed, which frees its
-  slot at once. A request that arrives in time resets the wait.
+  slot at once. A request that arrives in time resets the wait. The wait restarts on every byte
+  received, inside a frame too, so a client that keeps sending a byte now and then keeps its slot.
 - Codes: 0 to 4 are the exit codes of the `graphstore` CLI (0 done, 2 usage, 3 users file, 4 store
   error); a stdin session of `graphstore_client` exits 1 when a command failed. 5 means busy: the
   server is at its connection cap, sends one code 5 frame naming the cap, with no greeting, and

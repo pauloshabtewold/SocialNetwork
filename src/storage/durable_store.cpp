@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 
 #include "storage/index_verify.h"
 #include "storage/slotted_page.h"
@@ -24,6 +25,42 @@ namespace {
 
 FriendRecordLocation decodeFriendRecord(std::span<const std::byte> record, RecordLocation at) {
     return {getU64(record, 0), getU64(record, 8), at};
+}
+
+// Opens that find <path>.lock replaced between their open and their flock
+// before one gives up; each retry needs another process to replace the file.
+constexpr int kLockAttempts = 100;
+
+// post: an open descriptor for lockPath and created set when this call made
+//       the file; O_EXCL makes created exact even when another open creates
+//       the file at the same moment
+Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created) {
+    Result<UniqueFd> made = openRegularFile(lockPath, O_CREAT | O_EXCL | O_RDWR);
+    created = made.ok();
+    if (created) {
+        return made;
+    }
+    return openRegularFile(lockPath, O_RDWR);
+}
+
+// post: true when fd and the entry named path are the same file (st_dev and
+//       st_ino), false when path names another file or nothing; IoError
+//       naming path when either status cannot be read
+Result<bool> isFileAtPath(int fd, const std::string& path) {
+    struct stat held {};
+    if (::fstat(fd, &held) != 0) {
+        const int err = errno;
+        return Status(StatusCode::IoError, path + ": cannot read file status: " + errnoText(err));
+    }
+    struct stat named {};
+    if (::lstat(path.c_str(), &named) != 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            return false;
+        }
+        return Status(StatusCode::IoError, path + ": cannot read file status: " + errnoText(err));
+    }
+    return held.st_dev == named.st_dev && held.st_ino == named.st_ino;
 }
 
 bool isIndexPageType(PageType type) {
@@ -272,34 +309,50 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     // closes every descriptor, so a kill -9 never leaves a stale lock. The
     // lock file is never renamed, unlike the data file and the log.
     const std::string lockPath = path_ + ".lock";
-    bool lockCreated = false;
     if (!options_.createIfMissing) {
         // Checked before the lock file is created, so the common miss leaves
-        // no file at all; the check under the flock below is the one that
-        // decides, because the store can vanish between the two.
+        // no file at all; the check under the flock in prepareFiles is the
+        // one that decides, because the store can vanish between the two.
         const Status present = refuseMissingStore();
         if (!present.ok()) {
             return present;
         }
-        const Result<bool> lockExists = pathExists(lockPath);
-        if (!lockExists.ok()) {
-            return lockExists.status();
-        }
-        lockCreated = !lockExists.value();
     }
-    Result<UniqueFd> lock = openRegularFile(lockPath, O_CREAT | O_RDWR);
-    if (!lock.ok()) {
-        return lock.status();
-    }
-    if (::flock(lock.value().get(), LOCK_EX | LOCK_NB) != 0) {
-        const int err = errno;
-        if (err == EWOULDBLOCK) {
+    // A flock guards the file it was taken on, not the path. The lock file
+    // can be unlinked while this open waits between its open and its flock
+    // (prepareFiles and graphstore load remove an unused one), and a later
+    // open then locks a new file at the path. So a flock counts only once the
+    // path still names the locked file; otherwise the open starts over.
+    bool lockCreated = false;
+    for (int attempt = 0; lock_.get() < 0; ++attempt) {
+        if (attempt == kLockAttempts) {
             return Status(StatusCode::IoError,
-                          path_ + ": the store is open in another handle or process");
+                          lockPath + ": the lock file was replaced during every one of " +
+                              std::to_string(kLockAttempts) + " attempts to lock it");
         }
-        return Status(StatusCode::IoError, lockPath + ": cannot lock: " + errnoText(err));
+        Result<UniqueFd> lock = openLockFile(lockPath, lockCreated);
+        if (!lock.ok()) {
+            return lock.status();
+        }
+        if (options_.afterLockFileOpen) {
+            options_.afterLockFileOpen();
+        }
+        if (::flock(lock.value().get(), LOCK_EX | LOCK_NB) != 0) {
+            const int err = errno;
+            if (err == EWOULDBLOCK) {
+                return Status(StatusCode::IoError,
+                              path_ + ": the store is open in another handle or process");
+            }
+            return Status(StatusCode::IoError, lockPath + ": cannot lock: " + errnoText(err));
+        }
+        const Result<bool> current = isFileAtPath(lock.value().get(), lockPath);
+        if (!current.ok()) {
+            return current.status();
+        }
+        if (current.value()) {
+            lock_ = std::move(lock).value();
+        }
     }
-    lock_ = std::move(lock).value();
 
     Status status = prepareFiles(lockCreated);
     if (!status.ok()) {
@@ -373,23 +426,23 @@ Status DurableStore::prepareFiles(bool lockCreated) {
     if (!regular.ok()) {
         return regular;
     }
-    const Result<bool> dataExists = pathExists(path_);
-    if (!dataExists.ok()) {
-        return dataExists.status();
-    }
-    if (!dataExists.value()) {
-        const Status missing = refuseMissingStore();
-        if (missing.code() != StatusCode::NotFound) {
-            return missing;
-        }
+    const Status missing = refuseMissingStore();
+    if (missing.code() == StatusCode::NotFound) {
         if (!options_.createIfMissing) {
-            // Under the flock no other handle can create the store, so this
-            // miss is final. Only a lock file this call created is removed:
-            // one that was there before may guard another process's store.
-            // It is unlinked while the flock is still held, so no other
-            // open can be using it.
+            // The open reports the store as this check found it; a store
+            // that appears later is seen by the next open. Only a lock file
+            // this call created is removed: one that was there before may
+            // guard another process's store. It is unlinked while the flock
+            // is held and only while the path still names the locked file,
+            // so an open that has the same file open finds the path changed
+            // after its flock and starts over on a new lock file.
             if (lockCreated) {
-                const Status removed = removeFileIfExists(path_ + ".lock");
+                const std::string lockPath = path_ + ".lock";
+                const Result<bool> current = isFileAtPath(lock_.get(), lockPath);
+                Status removed = current.status();
+                if (current.ok() && current.value()) {
+                    removed = removeFileIfExists(lockPath);
+                }
                 lock_.reset();
                 if (!removed.ok()) {
                     return removed;
@@ -402,6 +455,9 @@ Status DurableStore::prepareFiles(bool lockCreated) {
             return created;
         }
         return WriteAheadLog::createAtomically(walPath_, 1);
+    }
+    if (!missing.ok()) {
+        return missing;
     }
     const Result<bool> walExists = pathExists(walPath_);
     if (!walExists.ok() || walExists.value()) {

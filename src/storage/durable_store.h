@@ -104,10 +104,14 @@ struct DurableOptions {
     std::uint64_t checkpointRecords = 4096;
     CrashPoint crashPoint = CrashPoint::None;
     // true lets open create a store on a path with no data file, which only
-    // a load wants; every program that serves an existing store passes false
-    // so a store removed between its own check and the open is reported
-    // missing instead of being recreated empty.
+    // a load wants; the graphstore CLI (except load) and graphstore_server
+    // pass false so a store removed between their own check and the open is
+    // reported missing instead of being recreated empty.
     bool createIfMissing = true;
+    // Test seam: when set, open calls it after it opens <path>.lock and before
+    // it takes the flock, once per attempt, so a test can change the files in
+    // that window.
+    std::function<void()> afterLockFileOpen;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
@@ -315,8 +319,8 @@ private:
     //       no log record is there, Corruption when the data file is gone but
     //       the log holds records, Ok when the data file exists
     Status refuseMissingStore() const;
-    // pre: lock_ holds the flock; lockCreated says this open created
-    //      <path>.lock
+    // pre: lock_ holds the flock on the file <path>.lock named when it was
+    //      taken; lockCreated says this open created that file
     Status prepareFiles(bool lockCreated);
     Status openIndexFile();
     Status recoverIfNeeded();
