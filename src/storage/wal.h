@@ -85,6 +85,16 @@ struct PageImage {
     std::array<std::byte, kPageSize> bytes{};
 };
 
+// What readShippable returns: needSnapshot when the asked LSN is below the
+// log start, else the raw bytes of whole closed groups from LSN from, the
+// LSN after the last record returned (next) and that record's LSN (last).
+struct Shippable {
+    bool needSnapshot = false;
+    std::string bytes;
+    Lsn next = 0;
+    Lsn last = 0;
+};
+
 // An open write-ahead log of page images. Redo only: a transaction buffers
 // its changes until commit and no page of an unclosed group reaches the data
 // file, so no undo information is kept. Move-only; all state is per instance.
@@ -162,6 +172,12 @@ public:
     //       when none is
     Lsn durableLsn() const;
     std::uint64_t recordCount() const;
+
+    // post: whole closed groups starting at from up to
+    //       min(durableLsn(), lastClosedLsn()), stopping at a group end once
+    //       maxBytes is reached (always at least one group); needSnapshot when
+    //       from < startLsn(); InvalidArgument when from > nextLsn()
+    Result<Shippable> readShippable(Lsn from, std::size_t maxBytes) const;
     // post: the end of the last valid record when the log was opened, where a
     //       torn tail was cut
     std::uint64_t cutOffset() const;

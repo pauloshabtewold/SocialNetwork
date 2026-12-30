@@ -573,4 +573,10 @@ const std::string& WriteAheadLog::path() const {
     return path_;
 }
 
+Result<Shippable> WriteAheadLog::readShippable(Lsn from, std::size_t maxBytes) const {
+    (void)from;
+    (void)maxBytes;
+    return Status(StatusCode::InvalidArgument, path_ + ": readShippable is not implemented");
+}
+
 }  // namespace graphstore::storage

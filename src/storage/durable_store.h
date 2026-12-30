@@ -53,6 +53,13 @@ enum class CrashPoint {
     TxnAfterFirstRecordSync,
     TxnAfterLastRecordWrite,
     TxnAfterCommitSync,
+    // applyShipped: the shipped records synced to the follower log, and the
+    // replay of them done. installSnapshot: <path>.wal unlinked, and the
+    // snapshot renamed over the data file.
+    ReplAfterLogSync,
+    ReplAfterReplay,
+    SnapshotAfterWalUnlink,
+    SnapshotAfterRename,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
@@ -92,6 +99,13 @@ struct BatchStats {
     std::uint64_t records = 0;
     std::size_t dataPages = 0;
     std::size_t indexPages = 0;
+};
+
+// What snapshotData returns: every data page in file order and the LSN the
+// next record of the store would get.
+struct StoreSnapshot {
+    std::string bytes;
+    Lsn nextLsn = 0;
 };
 
 // Pool frames a transaction leaves unpinned: its build pins every page it
@@ -258,6 +272,23 @@ public:
     //       the store, as for a single change; nothing fails once the closing
     //       record is synced.
     Status applyBatch(std::span<const BatchOp> ops);
+
+    // Replication. shipRecords and snapshotData hold the latch shared;
+    // applyShipped and installSnapshot hold it alone.
+    // post: what WriteAheadLog::readShippable returns for this store's log
+    Result<Shippable> shipRecords(Lsn from, std::size_t maxBytes);
+    // post: the bytes of every data page read through the pool, and nextLsn()
+    Result<StoreSnapshot> snapshotData();
+    // post: the shipped records, which must end with a closing record,
+    //       appended to the log, synced and applied; rowsOut, when set,
+    //       receives the rows after the apply
+    Status applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut);
+    // post: the data file replaced by the snapshot at snapshotPath and the log
+    //       recreated at nextLsn; rowsOut, when set, receives the rows
+    Status installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
+                           std::vector<UserRow>* rowsOut);
+    // post: the LSN the next log record gets
+    Lsn nextLsn() const;
 
     // post: what the last applyBatch that returned Ok wrote; all zero before
     //       the first

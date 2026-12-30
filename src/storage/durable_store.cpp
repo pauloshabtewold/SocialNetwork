@@ -138,6 +138,10 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::TxnAfterFirstRecordSync: return "TxnAfterFirstRecordSync";
         case CrashPoint::TxnAfterLastRecordWrite: return "TxnAfterLastRecordWrite";
         case CrashPoint::TxnAfterCommitSync: return "TxnAfterCommitSync";
+        case CrashPoint::ReplAfterLogSync: return "ReplAfterLogSync";
+        case CrashPoint::ReplAfterReplay: return "ReplAfterReplay";
+        case CrashPoint::SnapshotAfterWalUnlink: return "SnapshotAfterWalUnlink";
+        case CrashPoint::SnapshotAfterRename: return "SnapshotAfterRename";
     }
     return "Unknown";
 }
@@ -1735,6 +1739,34 @@ Status DurableStore::poison(Status cause) {
         firstError_ = cause.message();
     }
     return cause;
+}
+
+Result<Shippable> DurableStore::shipRecords(Lsn from, std::size_t maxBytes) {
+    (void)from;
+    (void)maxBytes;
+    return Status(StatusCode::InvalidArgument, path_ + ": shipRecords is not implemented");
+}
+
+Result<StoreSnapshot> DurableStore::snapshotData() {
+    return Status(StatusCode::InvalidArgument, path_ + ": snapshotData is not implemented");
+}
+
+Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut) {
+    (void)bytes;
+    (void)rowsOut;
+    return Status(StatusCode::InvalidArgument, path_ + ": applyShipped is not implemented");
+}
+
+Status DurableStore::installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
+                                     std::vector<UserRow>* rowsOut) {
+    (void)snapshotPath;
+    (void)nextLsn;
+    (void)rowsOut;
+    return Status(StatusCode::InvalidArgument, path_ + ": installSnapshot is not implemented");
+}
+
+Lsn DurableStore::nextLsn() const {
+    return 0;
 }
 
 }  // namespace graphstore::storage

@@ -47,6 +47,7 @@
 
 #include "commands.h"
 #include "protocol.h"
+#include "replication.h"
 #include "txn_shell.h"
 #include "storage/shared_latch.h"
 
@@ -72,6 +73,12 @@ struct ServerOptions {
     // while still reclaiming abandoned slots; 0 waits without limit. The
     // programs cap it at kMaxIdleTimeoutSeconds.
     std::uint32_t idleTimeoutSeconds = 300;
+    // Replication roles: a leader streams its log to followers; a server
+    // with followHost set is a read-only follower of followHost:followPort.
+    bool leader = false;
+    std::string followHost;
+    std::uint16_t followPort = 0;
+    int replSendTimeoutMs = kReplSendTimeoutMs;
 };
 
 // One day: idleTimeoutSeconds * 1000 must fit the int poll timeout, which a
@@ -115,6 +122,14 @@ public:
     std::uint64_t requestsServed() const { return requestsServed_.load(); }
     std::uint64_t busyRefused() const { return busyRefused_.load(); }
 
+    // For the Follower thread only.
+    storage::SharedLatch& gate() noexcept { return gate_; }
+    cli::Session& session() noexcept { return session_; }
+    // post: the leader epoch drawn at start, 0 when not a leader
+    std::uint64_t epoch() const noexcept { return 0; }
+    // pre: called before run()
+    void attachFollower(const Follower* follower) { follower_ = follower; }
+
 private:
     struct Worker {
         std::thread thread;
@@ -156,6 +171,8 @@ private:
     std::atomic<std::uint64_t> connectionsServed_{0};
     std::atomic<std::uint64_t> requestsServed_{0};
     std::atomic<std::uint64_t> busyRefused_{0};
+
+    const Follower* follower_ = nullptr;
 };
 
 }  // namespace graphstore::server
