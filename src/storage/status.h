@@ -24,6 +24,8 @@ enum class StatusCode {
     // Opened with createIfMissing false on a path that holds no data file,
     // so nothing was created there.
     NotFound,
+    // A transaction's commit found another change committed after its begin.
+    Conflict,
 };
 
 // post: returns the enumerator spelling of code, such as "Corruption"

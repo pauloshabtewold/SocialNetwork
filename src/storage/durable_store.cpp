@@ -86,6 +86,9 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::ReplaceAfterIndexRemove: return "ReplaceAfterIndexRemove";
         case CrashPoint::IndexBuildAfterTempSync: return "IndexBuildAfterTempSync";
         case CrashPoint::IndexBuildAfterRename: return "IndexBuildAfterRename";
+        case CrashPoint::TxnAfterFirstRecordSync: return "TxnAfterFirstRecordSync";
+        case CrashPoint::TxnAfterLastRecordWrite: return "TxnAfterLastRecordWrite";
+        case CrashPoint::TxnAfterCommitSync: return "TxnAfterCommitSync";
     }
     return "Unknown";
 }
@@ -1339,6 +1342,15 @@ std::uint64_t DurableStore::friendRecordCount() const {
 std::uint64_t DurableStore::logRecordCount() const {
     const std::shared_lock<SharedLatch> lock(latch_);
     return log_ ? log_->recordCount() : 0;
+}
+
+Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
+    (void)ops;
+    return Status(StatusCode::InvalidArgument, path_ + ": applyBatch is not implemented");
+}
+
+BatchStats DurableStore::lastBatch() const {
+    return {};
 }
 
 const RecoveryReport& DurableStore::lastRecovery() const {

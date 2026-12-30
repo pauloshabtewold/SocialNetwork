@@ -34,6 +34,8 @@ struct RecoveryReport {
     // 1 when DurableStore::open rebuilt <path>.idx from the records, else 0.
     // Set by the store, never by recoverStore.
     std::uint64_t indexRebuilt = 0;
+    // Records of an unclosed transaction group cut from the log tail at open.
+    std::uint64_t groupRecordsCut = 0;
 };
 
 // Redo recovery: every image in the log, in LSN order, is written to its page

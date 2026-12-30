@@ -131,7 +131,9 @@ public:
     //      LSN equal to nextLsn()
     // post: the record is written after the last one and its LSN returned;
     //       it is not durable until flushTo covers it
-    Result<Lsn> append(std::span<const PageImage> images);
+    // post: more sets flag bit 0 of the record: more records of its group
+    //       follow
+    Result<Lsn> append(std::span<const PageImage> images, bool more = false);
 
     // post: Ok once every record up to lsn is on stable storage; a no-op when
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
@@ -152,6 +154,11 @@ public:
     // post: 1 when a torn tail was cut at open, else 0; a cut tail holds no
     //       valid later record, so it is at most the one unconfirmed record
     std::uint64_t recordsCut() const;
+    // post: the LSN of the last record that closes a group, startLsn() - 1
+    //       when none does
+    Lsn lastClosedLsn() const;
+    // post: records of an unclosed group cut from the log tail at open
+    std::uint64_t groupRecordsCut() const;
     const std::string& path() const;
 
     // post: flushTo calls hook after it has read the LSN it will report

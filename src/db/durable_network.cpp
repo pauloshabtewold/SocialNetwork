@@ -41,6 +41,10 @@ DurableNetwork::DurableNetwork(OpenKey, std::unique_ptr<storage::DurableStore> s
                                Network network)
     : store_(std::move(store)), network_(std::move(network)) {}
 
+Transaction DurableNetwork::begin() {
+    return Transaction(*this);
+}
+
 Network& DurableNetwork::network() {
     return network_;
 }

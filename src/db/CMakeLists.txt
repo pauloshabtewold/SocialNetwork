@@ -8,6 +8,8 @@ add_library(graphstore_db STATIC
   network_store.h
   row_convert.cpp
   row_convert.h
+  transaction.cpp
+  transaction.h
 )
 # Headers are included as "db/<file>.h" and "graph/<file>.h".
 target_include_directories(graphstore_db PUBLIC ${PROJECT_SOURCE_DIR}/src)

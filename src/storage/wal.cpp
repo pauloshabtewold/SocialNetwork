@@ -376,7 +376,8 @@ Status WriteAheadLog::replay(
     return Status::okStatus();
 }
 
-Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images) {
+Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images, bool more) {
+    (void)more;
     if (images.empty() || images.size() > kWalMaxImages) {
         return Status(StatusCode::InvalidArgument,
                       path_ + ": a log record holds 1 to " + std::to_string(kWalMaxImages) +
@@ -484,6 +485,14 @@ std::uint64_t WriteAheadLog::tornBytesCut() const {
 std::uint64_t WriteAheadLog::recordsCut() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return recordsCut_;
+}
+
+Lsn WriteAheadLog::lastClosedLsn() const {
+    return 0;
+}
+
+std::uint64_t WriteAheadLog::groupRecordsCut() const {
+    return 0;
 }
 
 const std::string& WriteAheadLog::path() const {

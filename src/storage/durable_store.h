@@ -47,10 +47,33 @@ enum class CrashPoint {
     ReplaceAfterIndexRemove,
     IndexBuildAfterTempSync,
     IndexBuildAfterRename,
+    TxnAfterFirstRecordSync,
+    TxnAfterLastRecordWrite,
+    TxnAfterCommitSync,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
 std::string_view crashPointName(CrashPoint point);
+
+// Frames of each pool a transaction leaves free. Design default.
+inline constexpr std::size_t kTxnFrameReserve = 2;
+
+// One change of a transaction batch: AddUser uses row, AddFriendship and
+// RemoveFriendship use a and b.
+struct BatchOp {
+    enum Kind { AddUser, AddFriendship, RemoveFriendship };
+    Kind kind = AddUser;
+    UserRow row;
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+};
+
+// What the last committed batch wrote.
+struct BatchStats {
+    std::uint64_t records = 0;
+    std::size_t dataPages = 0;
+    std::size_t indexPages = 0;
+};
 
 // How a lookup finds its answer: Index descends the B+ trees of <path>.idx
 // through the index buffer pool; Scan reads the record pages in file order
@@ -206,6 +229,15 @@ public:
     //       rows would be taller than indexMaxHeight, RecordTooLarge for a long
     //       name, all before anything is written
     Status replaceAll(const std::vector<UserRow>& rows);
+
+    // post: every op durable in one log group, or none; InvalidArgument
+    //       "<path>: change <i>: <reason>" for an invalid op and "a
+    //       transaction touches more than <n> data pages" (or index pages)
+    //       over the cap, with nothing written; an empty span writes nothing
+    Status applyBatch(std::span<const BatchOp> ops);
+
+    // post: what the last committed batch wrote
+    BatchStats lastBatch() const;
 
     // post: every dirty page is in the synced data file or the synced index
     //       file and the log is reset by an atomic replace to start at the

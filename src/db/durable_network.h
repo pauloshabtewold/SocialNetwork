@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "db/transaction.h"
 #include "graph/network.h"
 #include "storage/durable_store.h"
 #include "storage/recovery.h"
@@ -107,7 +108,13 @@ public:
                                    storage::LookupPath path = storage::LookupPath::Index);
     storage::Status verifyIndex();
 
+    // post: an open transaction over this network; its reads see committed
+    //       state only
+    Transaction begin();
+
 private:
+    friend class Transaction;
+
     std::unique_ptr<storage::DurableStore> store_;
     Network network_;
     mutable storage::SharedLatch latch_;

@@ -17,6 +17,7 @@ std::string_view codeName(StatusCode code) {
         case StatusCode::UnsupportedFormat: return "UnsupportedFormat";
         case StatusCode::NeedsRecovery: return "NeedsRecovery";
         case StatusCode::NotFound: return "NotFound";
+        case StatusCode::Conflict: return "Conflict";
     }
     return "Unknown";
 }
