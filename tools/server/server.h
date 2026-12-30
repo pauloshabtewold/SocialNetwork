@@ -56,6 +56,7 @@ struct ServerOptions {
     // Tests set a runner that throws, to reach the code 4 path no real
     // command reaches on demand; the programs never set it.
     Runner runner = cli::runCommand;
+    std::uint32_t idleTimeoutSeconds = 300;
 };
 
 class Server {

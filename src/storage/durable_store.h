@@ -80,6 +80,7 @@ struct DurableOptions {
     // and a later step cannot turn that into an error.
     std::uint64_t checkpointRecords = 4096;
     CrashPoint crashPoint = CrashPoint::None;
+    bool createIfMissing = true;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
