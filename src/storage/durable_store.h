@@ -47,6 +47,9 @@ enum class CrashPoint {
     ReplaceAfterIndexRemove,
     IndexBuildAfterTempSync,
     IndexBuildAfterRename,
+    // applyBatch: the first record of a group synced, the closing record
+    // written but not synced, and the closing record synced before any pool
+    // frame took the group's images.
     TxnAfterFirstRecordSync,
     TxnAfterLastRecordWrite,
     TxnAfterCommitSync,
@@ -54,26 +57,6 @@ enum class CrashPoint {
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
 std::string_view crashPointName(CrashPoint point);
-
-// Frames of each pool a transaction leaves free. Design default.
-inline constexpr std::size_t kTxnFrameReserve = 2;
-
-// One change of a transaction batch: AddUser uses row, AddFriendship and
-// RemoveFriendship use a and b.
-struct BatchOp {
-    enum Kind { AddUser, AddFriendship, RemoveFriendship };
-    Kind kind = AddUser;
-    UserRow row;
-    std::uint64_t a = 0;
-    std::uint64_t b = 0;
-};
-
-// What the last committed batch wrote.
-struct BatchStats {
-    std::uint64_t records = 0;
-    std::size_t dataPages = 0;
-    std::size_t indexPages = 0;
-};
 
 // How a lookup finds its answer: Index descends the B+ trees of <path>.idx
 // through the index buffer pool; Scan reads the record pages in file order
@@ -83,6 +66,30 @@ enum class LookupPath {
     Index,
     Scan,
 };
+
+// One change of a transaction for DurableStore::applyBatch: AddUser stores
+// row (its id the next id, no friends), AddFriendship and RemoveFriendship
+// the pair a, b.
+struct BatchOp {
+    enum Kind { AddUser, AddFriendship, RemoveFriendship };
+    Kind kind = Kind::AddUser;
+    UserRow row;
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+};
+
+// What the last committed applyBatch wrote: its log records and the data and
+// index pages they hold.
+struct BatchStats {
+    std::uint64_t records = 0;
+    std::size_t dataPages = 0;
+    std::size_t indexPages = 0;
+};
+
+// Pool frames a transaction leaves unpinned: its build pins every page it
+// touches while each read pins one more frame at a time, so two spare frames
+// keep a read inside the build from finding the pool full. A design default.
+inline constexpr std::size_t kTxnFrameReserve = 2;
 
 // Design defaults, not measured optima.
 struct DurableOptions {
@@ -141,9 +148,10 @@ struct DurableOptions {
 // friendship -> location map, which only the write path uses.
 //
 // Threads: findUser, friendsOf, isFriend, readAll, verifyIndex, userCount,
-// friendRecordCount, logRecordCount, poolStats and indexPageCount hold the
-// store latch shared and run in parallel with each other. addUser,
-// addFriendship, removeFriendship, replaceAll, checkpoint and close hold it
+// friendRecordCount, logRecordCount, poolStats, indexPageCount and lastBatch
+// hold the store latch shared and run in parallel with each other. addUser,
+// addFriendship, removeFriendship, applyBatch, replaceAll, checkpoint and
+// close hold it
 // alone, so a reader sees the store before or after a whole mutation, never
 // half of one, and a mutation never meets a reader's pin. A waiting writer
 // blocks new readers. path() and lastRecovery() are fixed once open returns
@@ -226,6 +234,25 @@ public:
     //       friend order of one user may change.
     Status removeFriendship(std::uint64_t a, std::uint64_t b);
 
+    // post: every op durable in one log group, or none of them: each op is
+    //       checked against the state the ops before it leave, and the group
+    //       is written in records of at most kWalMaxImages images, each synced
+    //       before the next, with no pool frame changed until the closing
+    //       record is synced. An empty ops writes nothing and returns Ok.
+    //       Errors before anything is written leave the store usable:
+    //       InvalidArgument "<path>: change <i>: <reason>" for an op the
+    //       single-change call would refuse, InvalidArgument "a transaction
+    //       touches more than <n> data pages" or "... index pages" when the
+    //       group touches more pages than its pool's frames minus
+    //       kTxnFrameReserve (exactly that many commits). An I/O error after
+    //       the first record is written poisons the store, as for a single
+    //       change.
+    Status applyBatch(std::span<const BatchOp> ops);
+
+    // post: what the last applyBatch that returned Ok wrote; all zero before
+    //       the first
+    BatchStats lastBatch() const;
+
     // post: the store holds exactly rows, written as a fresh snapshot after a
     //       checkpoint and swapped in by rename; InvalidArgument when the ids
     //       are not 0..n-1, a friend id is unknown, a user lists itself or a
@@ -233,15 +260,6 @@ public:
     //       rows would be taller than indexMaxHeight, RecordTooLarge for a long
     //       name, all before anything is written
     Status replaceAll(const std::vector<UserRow>& rows);
-
-    // post: every op durable in one log group, or none; InvalidArgument
-    //       "<path>: change <i>: <reason>" for an invalid op and "a
-    //       transaction touches more than <n> data pages" (or index pages)
-    //       over the cap, with nothing written; an empty span writes nothing
-    Status applyBatch(std::span<const BatchOp> ops);
-
-    // post: what the last committed batch wrote
-    BatchStats lastBatch() const;
 
     // post: every dirty page is in the synced data file or the synced index
     //       file and the log is reset by an atomic replace to start at the
@@ -358,6 +376,12 @@ private:
     //       there; an empty first friend page is just dropped from the list
     Status relocateFirstFriendPage(PendingOp& op, ConstPageSpan first);
     Status appendFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
+    // post: the directions of (a, b) not yet stored appended, then the meta
+    //       counts written: the build of addFriendship
+    Status addMissingDirections(PendingOp& op, std::uint64_t a, std::uint64_t b);
+    // post: the stored directions of (a, b) removed, then the meta counts
+    //       written: the build of removeFriendship
+    Status removePresentDirections(PendingOp& op, std::uint64_t a, std::uint64_t b);
     Status removeFriendRecord(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status eraseFriendFromIndex(PendingOp& op, std::uint64_t userId, std::uint64_t friendId);
     Status writeMetaCounts(PendingOp& op);
@@ -366,6 +390,18 @@ private:
     Status writeIndexMeta(PendingOp& op);
     std::optional<std::size_t> tailFriendPage() const;
     Status commit(PendingOp& op);
+
+    // The in-memory index state a failed batch restores.
+    struct IndexState;
+    IndexState saveIndexState() const;
+    void restoreIndexState(IndexState state);
+    // post: InvalidArgument "<path>: change <i>: <reason>" for the first op
+    //       the single-change call would refuse, checked against the state
+    //       the earlier ops leave; nothing is touched
+    Status validateBatch(std::span<const BatchOp> ops) const;
+    Status buildBatchOp(PendingOp& op, const BatchOp& change);
+    // post: what commit does, for a group of one or more records
+    Result<BatchStats> commitGroup(PendingOp& op);
 
     Status runCheckpoint();
     Status resetLog();
@@ -416,6 +452,7 @@ private:
 
     bool closed_ = false;
     std::optional<std::string> firstError_;
+    BatchStats lastBatch_;
 
     // Taken by every public method except path and lastRecovery; no public
     // method calls another one, because the latch is not reentrant.

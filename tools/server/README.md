@@ -37,6 +37,14 @@ GSP1, every integer unsigned and big-endian:
   cannot bind or listen on its address or cannot block its stop signals, and 4 when `poll` on its
   listening socket fails, as for a store error.
 
+`begin`, `commit` and `rollback` work on each connection as in `graphstore shell`: a connection
+has at most one transaction, its queued `add-user`, `add-friend` and `remove-friend` lines answer
+`queued ...` and are invisible to every other connection until `commit` answers
+`committed changes=<n>`. A commit refused because another change committed after its `begin`
+answers code 4 with the `Conflict` message. A transaction still open when its connection ends, by
+the client, the idle timeout or a stop, is rolled back. `begin` and queued changes hold the gate
+shared, since they only read; `commit` and `rollback` hold it alone.
+
 `load` is refused with code 2 and
 `load: not served over the network; load the store with graphstore load before starting the server`.
 
@@ -49,8 +57,9 @@ GSP1, every integer unsigned and big-endian:
   taken once per request around the whole command and never inside a `DurableNetwork` call.
   `SharedLatch` is not recursive and prefers writers, so taking the gate under a lower latch can
   deadlock against a writer waiting on the gate.
-- `add-user`, `add-friend`, `remove-friend` and `checkpoint` hold the gate alone; every other
-  command holds it shared. `user` and `stats` read `DurableNetwork::network()` without a latch,
+- `add-user`, `add-friend`, `remove-friend`, `checkpoint`, `commit` and `rollback` hold the gate
+  alone, except that `add-user`, `add-friend` and `remove-friend` inside an open transaction only
+  queue and hold it shared; every other command holds it shared. `user` and `stats` read `DurableNetwork::network()` without a latch,
   so no change may run beside them. A new command that changes the store joins that list in
   `server.cpp`.
 - Each socket is closed only by the thread that owns it: the acceptor for a busy connection, the

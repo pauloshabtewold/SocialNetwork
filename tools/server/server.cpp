@@ -38,8 +38,15 @@ namespace {
 // alone and no change runs while they read. A new mutating command joins
 // this list. DurableNetwork already runs one writer at a time, so holding the
 // gate alone for writes costs no write concurrency, and reads still share it.
-constexpr std::array<std::string_view, 4> kExclusiveCommands = {"add-user", "add-friend",
-                                                                "remove-friend", "checkpoint"};
+// commit writes a whole transaction; rollback changes no store but is listed
+// so the end of a transaction is ordered like its commit would be.
+constexpr std::array<std::string_view, 6> kExclusiveCommands = {
+    "add-user", "add-friend", "remove-friend", "checkpoint", "commit", "rollback"};
+
+// Inside an open transaction these only queue a change and read the
+// committed state, so they share the gate like any read.
+constexpr std::array<std::string_view, 3> kQueuedCommands = {"add-user", "add-friend",
+                                                             "remove-friend"};
 
 // load reads any path on the server's machine and echoes that file's
 // diagnostics, and its holds-users check and replace are two steps that a
@@ -69,10 +76,18 @@ bool setNonBlocking(int fd, bool nonBlocking) {
 constexpr int kErrorLingerMs = 1000;
 
 // post: whether words names a command that changes the store; those hold the
-//       gate alone because user and stats read network() without a latch
-bool needsExclusive(const std::vector<std::string>& words) {
-    return !words.empty() && std::find(kExclusiveCommands.begin(), kExclusiveCommands.end(),
-                                       words[0]) != kExclusiveCommands.end();
+//       gate alone because user and stats read network() without a latch. A
+//       change queued in an open transaction changes nothing yet
+bool needsExclusive(const std::vector<std::string>& words, bool txnOpen) {
+    if (words.empty()) {
+        return false;
+    }
+    if (txnOpen && std::find(kQueuedCommands.begin(), kQueuedCommands.end(), words[0]) !=
+                       kQueuedCommands.end()) {
+        return false;
+    }
+    return std::find(kExclusiveCommands.begin(), kExclusiveCommands.end(), words[0]) !=
+           kExclusiveCommands.end();
 }
 
 // post: '<where>: <call>: <the text of errno>'
@@ -325,6 +340,9 @@ std::optional<int> Server::converse(int fd) {
         IoResult::Ok) {
         return std::nullopt;
     }
+    // Destroyed with this frame, so a transaction the peer left open is
+    // rolled back however the connection ends.
+    cli::TxnState txn;
     std::string payload;
     std::uint32_t length = 0;
     while (true) {
@@ -345,7 +363,7 @@ std::optional<int> Server::converse(int fd) {
         }
         // The response is built in full before it is sent and the send is
         // not interrupted by stop(), so no peer ever reads half a frame.
-        if (sendAll(fd, encodeResponse(answer(payload))) != IoResult::Ok) {
+        if (sendAll(fd, encodeResponse(answer(payload, txn))) != IoResult::Ok) {
             return std::nullopt;
         }
         ++requestsServed_;
@@ -354,7 +372,7 @@ std::optional<int> Server::converse(int fd) {
 
 // post: the response to one request line: the load refusal, or the runner's
 //       code, stdout and stderr, run under the gate
-Response Server::answer(const std::string& line) {
+Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
     if (!words.empty() && words[0] == "load") {
         return {cli::kExitUsage, "", kLoadRefusal};
@@ -364,12 +382,12 @@ Response Server::answer(const std::string& line) {
     Response response;
     // The gate is released before the send, so a slow reader never holds
     // other requests back.
-    if (needsExclusive(words)) {
+    if (needsExclusive(words, txn.txn.has_value())) {
         const std::unique_lock<storage::SharedLatch> hold(gate_);
-        response.code = runGuarded(words, out, err);
+        response.code = runGuarded(words, txn, out, err);
     } else {
         const std::shared_lock<storage::SharedLatch> hold(gate_);
-        response.code = runGuarded(words, out, err);
+        response.code = runGuarded(words, txn, out, err);
     }
     response.out = out.str();
     response.err = err.str();
@@ -378,9 +396,14 @@ Response Server::answer(const std::string& line) {
 
 // A command that throws is a failed command, as in the graphstore shell: its
 // stdout so far is kept, and the connection answers the next request.
-int Server::runGuarded(const std::vector<std::string>& words, std::ostream& out,
-                       std::ostream& err) {
+int Server::runGuarded(const std::vector<std::string>& words, cli::TxnState& txn,
+                       std::ostream& out, std::ostream& err) {
     try {
+        bool handled = false;
+        const int code = cli::runTxnLine(txn, session_, words, out, err, handled);
+        if (handled) {
+            return code;
+        }
         return options_.runner(session_, words, out, err);
     } catch (const std::exception& e) {
         err << e.what() << "\n";

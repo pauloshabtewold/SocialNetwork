@@ -23,6 +23,7 @@
 
 #include "bench_data.h"
 #include "seed_network.h"
+#include "txn_shell.h"
 #include "graph/network.h"
 #include "graph/user.h"
 #include "storage/page.h"
@@ -235,33 +236,11 @@ bool isControl(char c) {
 // a name that is empty once its words are joined by single spaces, is refused
 // before any write.
 int cmdAddUser(const Call& call) {
-    if (call.args.size() < 3) {
+    const std::optional<NewUser> user = parseAddUserArgs(call.args);
+    if (!user) {
         return call.usage();
     }
-    const std::size_t n = call.args.size();
-    const std::optional<std::uint64_t> year = benchdata::parseWhole(call.args[n - 2]);
-    const std::optional<std::uint64_t> zip = benchdata::parseWhole(call.args[n - 1]);
-    if (!year || !zip) {
-        return call.usage();
-    }
-    std::string name;
-    for (std::size_t i = 0; i + 2 < n; ++i) {
-        const std::string& arg = call.args[i];
-        if (std::any_of(arg.begin(), arg.end(), isControl)) {
-            return call.usage();
-        }
-        for (const std::string& word : splitWords(arg)) {
-            if (!name.empty()) {
-                name += " ";
-            }
-            name += word;
-        }
-    }
-    if (name.empty()) {
-        return call.usage();
-    }
-    auto added = call.session.net.addUser(name, static_cast<std::size_t>(*year),
-                                          static_cast<std::size_t>(*zip));
+    auto added = call.session.net.addUser(user->name, user->birthYear, user->zip);
     if (!added.ok()) {
         return call.storeError(added.status());
     }
@@ -522,6 +501,44 @@ const Command* findCommand(const std::string& name) {
 
 }  // namespace
 
+std::optional<NewUser> parseAddUserArgs(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        return std::nullopt;
+    }
+    const std::size_t n = args.size();
+    const std::optional<std::uint64_t> year = benchdata::parseWhole(args[n - 2]);
+    const std::optional<std::uint64_t> zip = benchdata::parseWhole(args[n - 1]);
+    if (!year || !zip) {
+        return std::nullopt;
+    }
+    std::string name;
+    for (std::size_t i = 0; i + 2 < n; ++i) {
+        const std::string& arg = args[i];
+        if (std::any_of(arg.begin(), arg.end(), isControl)) {
+            return std::nullopt;
+        }
+        for (const std::string& word : splitWords(arg)) {
+            if (!name.empty()) {
+                name += " ";
+            }
+            name += word;
+        }
+    }
+    if (name.empty()) {
+        return std::nullopt;
+    }
+    return NewUser{name, static_cast<std::size_t>(*year), static_cast<std::size_t>(*zip)};
+}
+
+std::string usageLine(const std::string& name) {
+    const Command* command = findCommand(name);
+    if (command == nullptr) {
+        return "usage: " + name + "\n";
+    }
+    return std::string("usage: ") + command->name + (command->args[0] != '\0' ? " " : "") +
+           command->args + "\n";
+}
+
 std::vector<std::string> splitWords(const std::string& line) {
     std::vector<std::string> words;
     std::string word;
@@ -617,6 +634,7 @@ int runCommand(Session& session, const std::vector<std::string>& words, std::ost
 int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream& err,
              bool prompt) {
     bool failed = false;
+    TxnState txn;
     std::string line;
     while (true) {
         if (prompt) {
@@ -635,7 +653,11 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
         std::ostringstream lineErr;
         int code = kExitStore;
         try {
-            code = runCommand(session, words, out, lineErr);
+            bool handled = false;
+            code = runTxnLine(txn, session, words, out, lineErr, handled);
+            if (!handled) {
+                code = runCommand(session, words, out, lineErr);
+            }
         } catch (const std::exception& e) {
             lineErr << e.what() << "\n";
         }
@@ -647,6 +669,17 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
         if (code != kExitOk) {
             failed = true;
         }
+    }
+    // Changes never committed are not kept, and the session says how many it
+    // dropped so the end of input never hides lost work.
+    if (txn.txn) {
+        const std::size_t dropped = txn.txn->changeCount();
+        const storage::Status rolled = txn.txn->rollback();
+        err << "rolled back changes=" << dropped << "\n";
+        if (!rolled.ok()) {
+            err << rolled.message() << "\n";
+        }
+        err.flush();
     }
     return failed ? kExitShellFailed : kExitOk;
 }
@@ -711,7 +744,9 @@ std::string usageText() {
         text += "\n";
     }
     text += "shell: one command per line without the store; blank lines and lines starting with #"
-            " are skipped; quit or exit ends it\n";
+            " are skipped; quit or exit ends it; begin, then add-user, add-friend and"
+            " remove-friend lines, then commit makes those changes one transaction, and rollback"
+            " drops them\n";
     return text;
 }
 

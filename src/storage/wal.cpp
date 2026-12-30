@@ -29,6 +29,7 @@ constexpr std::size_t kRecordChecksumBytes = 4;
 constexpr std::size_t kRecordLengthOffset = 4;
 constexpr std::size_t kRecordLsnOffset = 8;
 constexpr std::size_t kRecordCountOffset = 16;
+constexpr std::size_t kRecordFlagsOffset = 20;
 
 using HeaderBytes = std::array<std::byte, kWalHeaderSize>;
 
@@ -51,8 +52,14 @@ HeaderBytes encodeHeader(Lsn startLsn) {
     return header;
 }
 
-// post: the start LSN of a valid header, or the error open reports for it
-Result<Lsn> decodeHeader(const std::string& path, std::span<const std::byte> header) {
+struct HeaderFields {
+    Lsn startLsn = 1;
+    std::uint32_t version = kWalFormatVersion;
+};
+
+// post: the start LSN and version of a valid header, or the error open
+//       reports for it
+Result<HeaderFields> decodeHeader(const std::string& path, std::span<const std::byte> header) {
     const bool magicMatches =
         header.size() == kWalHeaderSize &&
         std::ranges::equal(std::as_bytes(std::span(kWalMagic)), header.first(kWalMagic.size()));
@@ -64,7 +71,7 @@ Result<Lsn> decodeHeader(const std::string& path, std::span<const std::byte> hea
         return Status(StatusCode::Corruption, path + ": header checksum mismatch");
     }
     const std::uint32_t version = getU32(header, kHeaderVersionOffset);
-    if (version != kWalFormatVersion) {
+    if (version < kWalOldestReadableVersion || version > kWalFormatVersion) {
         return Status(StatusCode::UnsupportedFormat,
                       path + ": unsupported log format version " + std::to_string(version));
     }
@@ -73,12 +80,17 @@ Result<Lsn> decodeHeader(const std::string& path, std::span<const std::byte> hea
         return Status(StatusCode::UnsupportedFormat,
                       path + ": unsupported page size " + std::to_string(pageSize));
     }
-    return getU64(header, kHeaderStartLsnOffset);
+    return HeaderFields{getU64(header, kHeaderStartLsnOffset), version};
 }
 
 // The bytes of one valid record, or nothing when the record at that offset
 // ends the log (short, bad length or count, bad CRC32 or an unexpected LSN).
 using RecordBytes = std::optional<std::vector<std::byte>>;
+
+// post: the record's flags, zero in a version 1 log
+std::uint32_t recordFlags(std::span<const std::byte> record, std::uint32_t version) {
+    return version >= 2 ? getU32(record, kRecordFlagsOffset) : 0;
+}
 
 // Whether readRecordAt checks each image's page id and checksum after the
 // record CRC32. Skip is safe only for a record the WriteAheadLog::open scan
@@ -95,7 +107,7 @@ enum class ImageCheck { Verify, Skip };
 //       image is inconsistent, which only a writer bug or tampering can
 //       produce
 Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t offset,
-                                 Lsn expected, ImageCheck check) {
+                                 Lsn expected, ImageCheck check, std::uint32_t version) {
     std::array<std::byte, kWalRecordHeaderSize> header{};
     const std::int64_t gotHeader =
         readFully(fd, header.data(), header.size(), static_cast<off_t>(offset));
@@ -124,6 +136,14 @@ Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t 
     if (getU32(bytes, 0) != crc32(bytes.subspan(kRecordChecksumBytes)) ||
         getU64(bytes, kRecordLsnOffset) != expected) {
         return RecordBytes{};
+    }
+    // A flag no writer sets in a record whose CRC32 matches is not a torn
+    // write; cutting it as one could drop confirmed records after it.
+    if ((recordFlags(bytes, version) & ~kWalRecordMore) != 0) {
+        return Status(StatusCode::Corruption,
+                      path + ": log record " + std::to_string(expected) + " at offset " +
+                          std::to_string(offset) + " has unknown flags " +
+                          std::to_string(recordFlags(bytes, version)));
     }
     if (check == ImageCheck::Skip) {
         return RecordBytes(std::move(record));
@@ -207,7 +227,8 @@ WriteAheadLog::WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn)
       path_(std::move(path)),
       startLsn_(startLsn),
       nextLsn_(startLsn),
-      durableLsn_(startLsn - 1) {}
+      durableLsn_(startLsn - 1),
+      lastClosedLsn_(startLsn - 1) {}
 
 WriteAheadLog::WriteAheadLog(WriteAheadLog&& other) noexcept
     : fd_(std::move(other.fd_)),
@@ -219,6 +240,10 @@ WriteAheadLog::WriteAheadLog(WriteAheadLog&& other) noexcept
       cutOffset_(other.cutOffset_),
       tornBytesCut_(other.tornBytesCut_),
       recordsCut_(other.recordsCut_),
+      lastClosedLsn_(other.lastClosedLsn_),
+      closedEndOffset_(other.closedEndOffset_),
+      groupRecordsCut_(other.groupRecordsCut_),
+      formatVersion_(other.formatVersion_),
       beforeSyncHook_(std::move(other.beforeSyncHook_)) {}
 
 WriteAheadLog& WriteAheadLog::operator=(WriteAheadLog&& other) noexcept {
@@ -232,6 +257,10 @@ WriteAheadLog& WriteAheadLog::operator=(WriteAheadLog&& other) noexcept {
         cutOffset_ = other.cutOffset_;
         tornBytesCut_ = other.tornBytesCut_;
         recordsCut_ = other.recordsCut_;
+        lastClosedLsn_ = other.lastClosedLsn_;
+        closedEndOffset_ = other.closedEndOffset_;
+        groupRecordsCut_ = other.groupRecordsCut_;
+        formatVersion_ = other.formatVersion_;
         beforeSyncHook_ = std::move(other.beforeSyncHook_);
     }
     return *this;
@@ -278,13 +307,17 @@ Result<WriteAheadLog> WriteAheadLog::open(const std::string& path) {
         const int err = errno;
         return Status(StatusCode::IoError, path + ": cannot read log header: " + errnoText(err));
     }
-    Result<Lsn> start = decodeHeader(
+    Result<HeaderFields> fields = decodeHeader(
         path, std::span<const std::byte>(header).first(static_cast<std::size_t>(got)));
-    if (!start.ok()) {
-        return start.status();
+    if (!fields.ok()) {
+        return fields.status();
     }
-    WriteAheadLog log(std::move(opened).value(), path, start.value());
-    const Status scanned = log.scanRecords();
+    WriteAheadLog log(std::move(opened).value(), path, fields.value().startLsn);
+    log.formatVersion_ = fields.value().version;
+    Status scanned = log.scanRecords();
+    if (scanned.ok()) {
+        scanned = log.cutOpenGroup();
+    }
     if (!scanned.ok()) {
         return scanned;
     }
@@ -293,8 +326,8 @@ Result<WriteAheadLog> WriteAheadLog::open(const std::string& path) {
 
 Status WriteAheadLog::scanRecords() {
     while (true) {
-        Result<RecordBytes> record =
-            readRecordAt(fd_.get(), path_, endOffset_, nextLsn_, ImageCheck::Verify);
+        Result<RecordBytes> record = readRecordAt(fd_.get(), path_, endOffset_, nextLsn_,
+                                                  ImageCheck::Verify, formatVersion_);
         if (!record.ok()) {
             return record.status();
         }
@@ -302,6 +335,10 @@ Status WriteAheadLog::scanRecords() {
             break;
         }
         endOffset_ += record.value()->size();
+        if ((recordFlags(*record.value(), formatVersion_) & kWalRecordMore) == 0) {
+            lastClosedLsn_ = nextLsn_;
+            closedEndOffset_ = endOffset_;
+        }
         ++nextLsn_;
     }
     durableLsn_ = nextLsn_ - 1;
@@ -352,12 +389,33 @@ Status WriteAheadLog::scanRecords() {
     return syncFile(fd_.get(), path_);
 }
 
+// Runs after the torn-tail rule, which is unchanged: the records of an open
+// group are whole and synced, so they are cut here, after the scan has proved
+// nothing damaged follows them. Cutting them makes replay, recordCount and
+// nextLsn see closed groups only, so recovery needs no group logic and the
+// cut LSNs are reused.
+Status WriteAheadLog::cutOpenGroup() {
+    if (closedEndOffset_ == endOffset_) {
+        return Status::okStatus();
+    }
+    if (::ftruncate(fd_.get(), static_cast<off_t>(closedEndOffset_)) != 0) {
+        const int err = errno;
+        return Status(StatusCode::IoError,
+                      path_ + ": cannot cut the open transaction group: " + errnoText(err));
+    }
+    groupRecordsCut_ = nextLsn_ - (lastClosedLsn_ + 1);
+    nextLsn_ = lastClosedLsn_ + 1;
+    durableLsn_ = lastClosedLsn_;
+    endOffset_ = closedEndOffset_;
+    return syncFile(fd_.get(), path_);
+}
+
 Status WriteAheadLog::replay(
     const std::function<Status(Lsn, std::span<const PageImage>)>& apply) const {
     std::uint64_t offset = kWalHeaderSize;
     for (Lsn lsn = startLsn_; lsn < nextLsn_; ++lsn) {
         Result<RecordBytes> record =
-            readRecordAt(fd_.get(), path_, offset, lsn, ImageCheck::Skip);
+            readRecordAt(fd_.get(), path_, offset, lsn, ImageCheck::Skip, formatVersion_);
         if (!record.ok()) {
             return record.status();
         }
@@ -377,7 +435,11 @@ Status WriteAheadLog::replay(
 }
 
 Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images, bool more) {
-    (void)more;
+    if (more && formatVersion_ < 2) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": a version " + std::to_string(formatVersion_) +
+                          " log cannot hold a record group");
+    }
     if (images.empty() || images.size() > kWalMaxImages) {
         return Status(StatusCode::InvalidArgument,
                       path_ + ": a log record holds 1 to " + std::to_string(kWalMaxImages) +
@@ -400,6 +462,7 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images, bool more) 
     putU32(bytes, kRecordLengthOffset, static_cast<std::uint32_t>(record.size()));
     putU64(bytes, kRecordLsnOffset, lsn);
     putU32(bytes, kRecordCountOffset, static_cast<std::uint32_t>(images.size()));
+    putU32(bytes, kRecordFlagsOffset, more ? kWalRecordMore : 0);
     for (std::size_t i = 0; i < images.size(); ++i) {
         putU64(bytes, imageOffset(i), images[i].id);
         std::ranges::copy(images[i].bytes, record.begin() +
@@ -412,6 +475,10 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images, bool more) 
                                                std::to_string(lsn) + ": " + errnoText(err));
     }
     endOffset_ += record.size();
+    if (!more) {
+        lastClosedLsn_ = lsn;
+        closedEndOffset_ = endOffset_;
+    }
     ++nextLsn_;
     return lsn;
 }
@@ -488,11 +555,18 @@ std::uint64_t WriteAheadLog::recordsCut() const {
 }
 
 Lsn WriteAheadLog::lastClosedLsn() const {
-    return 0;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return lastClosedLsn_;
 }
 
 std::uint64_t WriteAheadLog::groupRecordsCut() const {
-    return 0;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return groupRecordsCut_;
+}
+
+std::uint32_t WriteAheadLog::formatVersion() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return formatVersion_;
 }
 
 const std::string& WriteAheadLog::path() const {

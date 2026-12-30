@@ -1,7 +1,7 @@
 # graphstore: the command-line tool and interactive shell over DurableNetwork.
 # The commands live in graphstore_cli_core so tests/cli_tools can run them in
 # process; main.cpp only parses argv and opens the store.
-add_library(graphstore_cli_core STATIC commands.cpp commands.h)
+add_library(graphstore_cli_core STATIC commands.cpp commands.h txn_shell.cpp txn_shell.h)
 target_include_directories(graphstore_cli_core
   PUBLIC ${PROJECT_SOURCE_DIR}/tools/cli
   PRIVATE ${PROJECT_SOURCE_DIR}/tools/lookup ${PROJECT_SOURCE_DIR}/tools/bench

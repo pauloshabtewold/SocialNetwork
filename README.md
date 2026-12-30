@@ -192,6 +192,7 @@ tests/                GoogleTest suites, test data, sanitizer canaries, include 
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tests/server_tools/   server protocol and server tests, program smokes and milestone 8 docs checks
 tests/m9_hardening/   no-create open and server idle timeout tests and program smokes
+tests/m10_txn/        log group, transaction, shell and server transaction tests and smokes
 tests/docs_m9_m12/    README checks and the trace of docs/measurements-m9-m12.md to its raw files
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list; tsan_suite.sh, which runs the tests under
@@ -202,6 +203,7 @@ tools/server/         graphstore_server, graphstore_client and graphstore_loadge
 tools/bench/          graphstore_graph_bench, which times graph queries, and the benchmark
                       scripts, with bench_suite.sh running the whole suite
 tools/crash/          graphstore_crash, the kill -9 harness, and the scripts that drive it
+tools/txn_crash/      graphstore_txn_crash and the transaction kill -9 loop that drives it
 tools/lookup/         graphstore_lookup, which times lookups with and without the index, and
                       graphstore_read_threads, which times them from several threads
 .github/              GitHub Actions workflows: ci.yml with the ASan and UBSan job, gcc
@@ -227,7 +229,8 @@ Only users and friendships are written to disk, by three paths:
   operation at a time through a write-ahead log. `addUser`, `addFriendship` and
   `removeFriendship` return success only after the log record is synced, and opening the store
   replays the log. `replaceWith` swaps the whole store for another `Network` as a fresh
-  snapshot.
+  snapshot. `begin` returns a `Transaction` whose `commit` writes all of its changes as one group
+  of log records, which a crash leaves whole or absent.
 
 The durable path is tested by killing a real writer process: `tools/crash/kill9_loop.sh` stops
 `graphstore_crash` with `kill -9` at seeded random moments and then verifies that every
@@ -497,6 +500,11 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
    show the existence check those programs make before they open a store; the store's own check
    under its lock, for a store removed after that check, is covered by the tests in
    `tests/m9_followup/`.
+10. Multi-step transactions (done): `begin`, `commit` and `rollback` in the library, `graphstore
+    shell` and every server connection; a commit is one group of log records that survives a
+    `kill -9` whole or not at all, checked by a `kill -9` loop in
+    [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md) and explained in
+    [part 8 of the study guide](docs/study-guide/08-transactions.md).
 
 ## Limits
 
@@ -513,7 +521,8 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
   no acknowledged change
 - no query language: the shell takes fixed commands with arguments, and the library takes C++ calls
 - no replication
-- no multi-step transactions
+- no multi-step transactions commit side by side: each commit runs alone and fails with
+  `Conflict` when another change committed after its `begin`
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
   time grows with users times friendships; the measurements time them on a smaller store
 - `load` overwrites the whole store; there is no merge of a users file into a store
@@ -575,6 +584,7 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - [Study guide, part 5: concurrency](docs/study-guide/05-concurrency.md)
 - [Study guide, part 6: command-line tool and benchmarks](docs/study-guide/06-cli-benchmarks.md)
 - [Study guide, part 7: TCP server and wire protocol](docs/study-guide/07-server.md)
+- [Study guide, part 8: transactions](docs/study-guide/08-transactions.md)
 - [Measurements](docs/measurements.md)
 - [Storage engine notes](src/storage/README.md)
 - [Security policy](SECURITY.md)

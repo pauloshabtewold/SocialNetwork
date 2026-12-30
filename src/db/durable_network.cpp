@@ -1,5 +1,6 @@
 #include "db/durable_network.h"
 
+#include <algorithm>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -41,10 +42,6 @@ DurableNetwork::DurableNetwork(OpenKey, std::unique_ptr<storage::DurableStore> s
                                Network network)
     : store_(std::move(store)), network_(std::move(network)) {}
 
-Transaction DurableNetwork::begin() {
-    return Transaction(*this);
-}
-
 Network& DurableNetwork::network() {
     return network_;
 }
@@ -59,6 +56,7 @@ storage::Result<std::size_t> DurableNetwork::addUser(std::string name, std::size
     }
     network_.addUser(std::make_unique<User>(id, std::move(name), birthYear, zip,
                                             std::vector<std::size_t>{}));
+    ++version_;
     return id;
 }
 
@@ -68,6 +66,7 @@ storage::Status DurableNetwork::addFriendship(std::size_t a, std::size_t b) {
     if (added.ok()) {
         network_.getUser(a)->addFriend(b);
         network_.getUser(b)->addFriend(a);
+        ++version_;
     }
     return added;
 }
@@ -78,6 +77,7 @@ storage::Status DurableNetwork::removeFriendship(std::size_t a, std::size_t b) {
     if (removed.ok()) {
         network_.getUser(a)->deleteFriend(b);
         network_.getUser(b)->deleteFriend(a);
+        ++version_;
     }
     return removed;
 }
@@ -92,8 +92,45 @@ storage::Status DurableNetwork::replaceWith(Network source) {
     const storage::Status replaced = store_->replaceAll(rows);
     if (replaced.ok()) {
         network_ = std::move(source);
+        ++version_;
     }
     return replaced;
+}
+
+Transaction DurableNetwork::begin() {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return Transaction(*this, version_, network_.numUsers());
+}
+
+bool DurableNetwork::committedFriends(std::size_t a, std::size_t b) {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    User* user = network_.getUser(a);
+    if (user == nullptr) {
+        return false;
+    }
+    const std::vector<std::size_t> friends = user->getFriends();
+    return std::find(friends.begin(), friends.end(), b) != friends.end();
+}
+
+void DurableNetwork::applyToNetwork(const std::vector<storage::BatchOp>& ops) {
+    for (const storage::BatchOp& op : ops) {
+        switch (op.kind) {
+            case storage::BatchOp::Kind::AddUser: {
+                // toUser moves the name out, so it gets a copy of the op's row.
+                storage::UserRow row = op.row;
+                network_.addUser(detail::toUser(row));
+                break;
+            }
+            case storage::BatchOp::Kind::AddFriendship:
+                network_.getUser(op.a)->addFriend(op.b);
+                network_.getUser(op.b)->addFriend(op.a);
+                break;
+            case storage::BatchOp::Kind::RemoveFriendship:
+                network_.getUser(op.a)->deleteFriend(op.b);
+                network_.getUser(op.b)->deleteFriend(op.a);
+                break;
+        }
+    }
 }
 
 storage::Status DurableNetwork::checkpoint() {

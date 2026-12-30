@@ -76,6 +76,7 @@ Result<RecoveryReport> recoverStore(DiskManager& data, DiskManager* index,
     report.cutOffset = log.cutOffset();
     report.tornBytesCut = log.tornBytesCut();
     report.recordsCut = log.recordsCut();
+    report.groupRecordsCut = log.groupRecordsCut();
     const ImageCounters dataCounters{report.imagesApplied, report.imagesSkipped,
                                      report.pagesRepaired};
     const ImageCounters indexCounters{report.indexImagesApplied, report.indexImagesSkipped,
