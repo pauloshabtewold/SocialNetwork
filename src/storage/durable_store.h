@@ -80,6 +80,11 @@ struct DurableOptions {
     // and a later step cannot turn that into an error.
     std::uint64_t checkpointRecords = 4096;
     CrashPoint crashPoint = CrashPoint::None;
+    // true lets open create a store on a path with no data file, which only
+    // a load wants; every program that serves an existing store passes false
+    // so a store removed between its own check and the open is reported
+    // missing instead of being recreated empty.
+    bool createIfMissing = true;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
@@ -128,9 +133,14 @@ class DurableStore {
     };
 
 public:
-    // post: the open store at path. A missing path is created empty with a
-    //       fresh log; a store written by saveUsers gets a log starting after
-    //       its largest page LSN; log records are replayed and the log reset.
+    // post: the open store at path. With options.createIfMissing a missing
+    //       path is created empty with a fresh log; without it a path with no
+    //       data file is NotFound "<path>: no store at this path" and no file
+    //       this call created is left there (a <path>.lock that existed
+    //       before the call stays). A missing data file with a log that holds
+    //       records is Corruption either way. A store written by saveUsers
+    //       gets a log starting after its largest page LSN; log records are
+    //       replayed and the log reset.
     //       Errors: InvalidArgument for a cache below kMaxDataImages pages,
     //       InvalidArgument for indexCacheBytes below kMaxIndexImages pages,
     //       for indexMaxHeight outside 1 to kMaxIndexHeight, or for a tree in
@@ -269,7 +279,13 @@ private:
     // post: the files locked, recovered and loaded; rowsOut, when set,
     //       receives the rows the load read
     Status openFiles(std::vector<UserRow>* rowsOut);
-    Status prepareFiles();
+    // post: NotFound "<path>: no store at this path" when no data file and
+    //       no log record is there, Corruption when the data file is gone but
+    //       the log holds records, Ok when the data file exists
+    Status refuseMissingStore() const;
+    // pre: lock_ holds the flock; lockCreated says this open created
+    //      <path>.lock
+    Status prepareFiles(bool lockCreated);
     Status openIndexFile();
     Status recoverIfNeeded();
     // post: the data pool and the in-memory map are built; with withIndex the

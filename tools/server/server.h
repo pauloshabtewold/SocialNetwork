@@ -8,7 +8,11 @@
 // Threads: one acceptor (the thread that calls run) and one thread per
 // connection, at most maxConnections at once; a connection over the cap gets
 // one busy frame and is closed. A connection's slot is freed by its own
-// thread as it exits, so a closed slot is reusable at once. stop() writes one
+// thread as it exits, so a closed slot is reusable at once. A connection that
+// sends no bytes for idleTimeoutSeconds while the server waits for its next
+// request gets one code 6 frame 'idle: no request for <S> seconds;
+// connection closed' and is closed, which frees its slot, so abandoned
+// clients cannot hold every slot. stop() writes one
 // byte to a wake pipe that is never drained; the acceptor and every
 // connection thread poll it beside their socket, so one write wakes all of
 // them, while a request already inside the runner finishes and its response
@@ -29,6 +33,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <variant>
@@ -56,7 +61,16 @@ struct ServerOptions {
     // Tests set a runner that throws, to reach the code 4 path no real
     // command reaches on demand; the programs never set it.
     Runner runner = cli::runCommand;
+    // 300 s outlasts every server test and an interactive client session
+    // while still reclaiming abandoned slots; 0 waits without limit. The
+    // programs cap it at kMaxIdleTimeoutSeconds.
+    std::uint32_t idleTimeoutSeconds = 300;
 };
+
+// One day: idleTimeoutSeconds * 1000 must fit the int poll timeout, which a
+// 32-bit int holds up to 2147483 s, and a longer limit frees nothing an
+// operator would wait for.
+inline constexpr std::uint32_t kMaxIdleTimeoutSeconds = 86400;
 
 class Server {
 public:
@@ -105,7 +119,7 @@ private:
 
     bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
-    bool converse(int fd);
+    std::optional<int> converse(int fd);
     Response answer(const std::string& line);
     int runGuarded(const std::vector<std::string>& words, std::ostream& out, std::ostream& err);
     void joinWorkers(bool all);

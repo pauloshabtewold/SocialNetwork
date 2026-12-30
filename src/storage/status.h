@@ -21,6 +21,9 @@ enum class StatusCode {
     // The store has write-ahead log records that only DurableStore::open
     // replays; reading the data file alone would hide confirmed changes.
     NeedsRecovery,
+    // Opened with createIfMissing false on a path that holds no data file,
+    // so nothing was created there.
+    NotFound,
 };
 
 // post: returns the enumerator spelling of code, such as "Corruption"

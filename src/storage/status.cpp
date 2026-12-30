@@ -16,6 +16,7 @@ std::string_view codeName(StatusCode code) {
         case StatusCode::NotAGraphStoreFile: return "NotAGraphStoreFile";
         case StatusCode::UnsupportedFormat: return "UnsupportedFormat";
         case StatusCode::NeedsRecovery: return "NeedsRecovery";
+        case StatusCode::NotFound: return "NotFound";
     }
     return "Unknown";
 }

@@ -554,9 +554,13 @@ bool storeExists(const std::string& store) {
     return pathPresent(store) || pathPresent(store + ".wal") || pathPresent(store + ".idx");
 }
 
+std::string noStoreLine(const std::string& store) {
+    return store + ": no store at this path; only load creates a store\n";
+}
+
 int checkStoreForOpen(const std::string& store, std::ostream& err) {
     if (!storeExists(store)) {
-        err << store << ": no store at this path; only load creates a store\n";
+        err << noStoreLine(store);
         return kExitStore;
     }
     if (!pathPresent(store)) {

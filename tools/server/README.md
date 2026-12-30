@@ -23,6 +23,10 @@ GSP1, every integer unsigned and big-endian:
 - Caps: a request payload of up to 65536 bytes is served; a longer length is answered with code 6
   before its payload is read, and the connection is closed. A client refuses a response payload
   above 268435456 bytes.
+- Idle timeout: a connection that sends no bytes for `--idle-timeout S` seconds (default 300, 0
+  for no limit, at most 86400) while the server waits for its magic or its next request gets one
+  code 6 frame `idle: no request for <S> seconds; connection closed` and is closed, which frees its
+  slot at once. A request that arrives in time resets the wait.
 - Codes: 0 to 4 are the exit codes of the `graphstore` CLI (0 done, 2 usage, 3 users file, 4 store
   error); a stdin session of `graphstore_client` exits 1 when a command failed. 5 means busy: the
   server is at its connection cap, sends one code 5 frame naming the cap, with no greeting, and
@@ -90,13 +94,18 @@ GSP1, every integer unsigned and big-endian:
   Hosts are IPv4 literals parsed with `inet_pton`, so no name resolver is needed.
 - `TCP_NODELAY` on every connection: each request and response is one small write, and with
   Nagle's algorithm and delayed acknowledgements the load test would time TCP timers.
-- No idle timeout: an idle client keeps its slot until it disconnects or the server stops. The
-  cap and the loopback default bound that, and a timeout would add a second clock to every read.
+- An idle timeout of 300 seconds by default: it outlasts every server test and an interactive
+  client session while still reclaiming the slots of abandoned clients. It is measured per wait
+  for request bytes in the same `poll` that watches the stop pipe, so it adds no clock of its own.
+  The cap of 86400 keeps `S * 1000` inside the `int` timeout `poll` takes, and a longer limit frees
+  nothing an operator would wait for. The code 6 frame tells a client why its next call fails
+  instead of leaving it a bare reset.
 - `graphstore_loadgen` and the load scripts live here, not in `tools/bench`, because they need
   this directory's socket client and its socket include allow-list.
 - The store checks of the CLI (`storeExists`, `checkStoreForOpen` in `tools/cli/commands.h`) run
-  before the server opens a store, because `DurableNetwork::open` would create a missing store or
-  hide a lost data file.
+  before the server opens a store, for their messages, and the open passes
+  `DurableOptions::createIfMissing` false, so a store removed between the check and the open exits
+  4 with the no-store line and is never recreated.
 
 ## Scripts
 
@@ -118,6 +127,12 @@ GSP1, every integer unsigned and big-endian:
   round and a `SUMMARY` line, and exits 1 at the first failed round: one that lost an acknowledged
   change or left a bad index, or whose writer saw a refused write, was still running after the kill
   or exited with a status other than 0.
+- `sh tools/server/m9_check.sh <build-dir> <workdir>` runs `graphstore shell`, `graphstore
+  friends` and `graphstore_server` on a missing store and prints each exit code with the files left
+  there, then holds the only slot of a `--idle-timeout 2 --max-connections 1` server with an idle
+  client and prints `idle timeout_s=2 closed_after_ms=<measured>` and `slot_reused=<yes|no>`. It
+  writes the raw lines of `docs/measurements/m9-hardening.txt` and exits 1 on any unexpected
+  result.
 - `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
   writer ack logs through one `graphstore shell` session and prints
   `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is

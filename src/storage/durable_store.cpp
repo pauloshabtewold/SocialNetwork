@@ -269,6 +269,21 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     // closes every descriptor, so a kill -9 never leaves a stale lock. The
     // lock file is never renamed, unlike the data file and the log.
     const std::string lockPath = path_ + ".lock";
+    bool lockCreated = false;
+    if (!options_.createIfMissing) {
+        // Checked before the lock file is created, so the common miss leaves
+        // no file at all; the check under the flock below is the one that
+        // decides, because the store can vanish between the two.
+        const Status present = refuseMissingStore();
+        if (!present.ok()) {
+            return present;
+        }
+        const Result<bool> lockExists = pathExists(lockPath);
+        if (!lockExists.ok()) {
+            return lockExists.status();
+        }
+        lockCreated = !lockExists.value();
+    }
     Result<UniqueFd> lock = openRegularFile(lockPath, O_CREAT | O_RDWR);
     if (!lock.ok()) {
         return lock.status();
@@ -283,7 +298,7 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     }
     lock_ = std::move(lock).value();
 
-    Status status = prepareFiles();
+    Status status = prepareFiles(lockCreated);
     if (!status.ok()) {
         return status;
     }
@@ -331,7 +346,26 @@ Status DurableStore::openIndexFile() {
     return Status::okStatus();
 }
 
-Status DurableStore::prepareFiles() {
+// A data file that is gone while its log holds records is Corruption with or
+// without createIfMissing, so the confirmed changes in the log are reported
+// lost rather than hidden behind a NotFound.
+Status DurableStore::refuseMissingStore() const {
+    const Result<bool> dataExists = pathExists(path_);
+    if (!dataExists.ok() || dataExists.value()) {
+        return dataExists.status();
+    }
+    const Result<bool> logged = logFileHasRecords(walPath_);
+    if (!logged.ok()) {
+        return logged.status();
+    }
+    if (logged.value()) {
+        return Status(StatusCode::Corruption,
+                      path_ + ": the data file is missing but " + walPath_ + " holds log records");
+    }
+    return Status(StatusCode::NotFound, path_ + ": no store at this path");
+}
+
+Status DurableStore::prepareFiles(bool lockCreated) {
     const Status regular = refuseNonRegularPath(path_);
     if (!regular.ok()) {
         return regular;
@@ -341,13 +375,24 @@ Status DurableStore::prepareFiles() {
         return dataExists.status();
     }
     if (!dataExists.value()) {
-        const Result<bool> logged = logFileHasRecords(walPath_);
-        if (!logged.ok()) {
-            return logged.status();
+        const Status missing = refuseMissingStore();
+        if (missing.code() != StatusCode::NotFound) {
+            return missing;
         }
-        if (logged.value()) {
-            return Status(StatusCode::Corruption, path_ + ": the data file is missing but " +
-                                                      walPath_ + " holds log records");
+        if (!options_.createIfMissing) {
+            // Under the flock no other handle can create the store, so this
+            // miss is final. Only a lock file this call created is removed:
+            // one that was there before may guard another process's store.
+            // It is unlinked while the flock is still held, so no other
+            // open can be using it.
+            if (lockCreated) {
+                const Status removed = removeFileIfExists(path_ + ".lock");
+                lock_.reset();
+                if (!removed.ok()) {
+                    return removed;
+                }
+            }
+            return missing;
         }
         const Status created = writeSnapshotAtomically(path_, {}, options_.cacheBytes);
         if (!created.ok()) {

@@ -44,7 +44,9 @@ class DurableNetwork {
 
 public:
     // post: the network rebuilt from the store at path after recovery; every
-    //       DurableStore::open error
+    //       DurableStore::open error. options.createIfMissing passes through
+    //       to DurableStore::open, so with false a path with no store is
+    //       NotFound and nothing is created there
     static storage::Result<std::unique_ptr<DurableNetwork>> open(
         const std::string& path, storage::DurableOptions options = {});
 

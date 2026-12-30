@@ -60,7 +60,9 @@ std::string encodeResponse(const Response& response);
 //       runs past its end
 std::optional<Response> decodeResponse(const std::string& payload);
 
-enum class IoResult { Ok, Closed, Woken, Error, TooLarge };
+// TimedOut is last so every other value keeps the number it had before the
+// idle timeout existed.
+enum class IoResult { Ok, Closed, Woken, Error, TooLarge, TimedOut };
 
 // post: Ok once every byte of bytes is sent, retrying partial sends and
 //       EINTR; Closed with errno set when the peer is gone (EPIPE or
@@ -70,20 +72,25 @@ enum class IoResult { Ok, Closed, Woken, Error, TooLarge };
 //       instead
 IoResult sendAll(int fd, const std::string& bytes);
 
+// The timeout is a trailing default so the four- and five-argument calls
+// written before it keep compiling and keep waiting without limit.
 // post: Ok with exactly n bytes in out; Woken as soon as wakeFd is readable
 //       (wakeFd -1 waits on fd alone); Closed at end of stream, mid-read
-//       included; Error with errno set on a socket error
-IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out);
+//       included; TimedOut when one wait for bytes of fd lasts timeoutMs
+//       milliseconds (-1 waits without limit); Error with errno set on a
+//       socket error
+IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int timeoutMs = -1);
 
 // post: Ok with one frame's payload in payload; TooLarge with the frame's
 //       length in length and its payload left unread when length is above
 //       maxBytes; otherwise what readExact returned
 IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payload,
-                   std::uint32_t& length);
+                   std::uint32_t& length, int timeoutMs = -1);
 
 // post: the five-argument readFrame without the length; a maxBytes above the
 //       largest u32 length sets no cap
-IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload);
+IoResult readFrame(int fd, std::size_t maxBytes, int wakeFd, std::string& payload,
+                   int timeoutMs = -1);
 
 // post: FD_CLOEXEC set on fd, so a program the process starts does not keep
 //       it open; false with errno set when fcntl failed
