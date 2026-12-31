@@ -1,0 +1,250 @@
+#include <gtest/gtest.h>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <variant>
+#include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "m12_support.h"
+#include "protocol.h"
+#include "tls_stream.h"
+
+// TLS follow-ups (built only with -DGRAPHSTORE_TLS=ON): a silent peer holds
+// a TLS server slot for at most one idle timeout, a TLS client at the
+// connection cap exits with the busy code, and a TLS write to a peer that is
+// gone raises no SIGPIPE.
+namespace {
+
+using graphstore::test::m12::Child;
+using graphstore::test::m12::contains;
+using graphstore::test::m12::fileText;
+using graphstore::test::m12::fs::path;
+using graphstore::test::m12::randomToken;
+using graphstore::test::m12::runToEnd;
+using graphstore::test::m12::ScratchDir;
+using graphstore::test::m12::spawnChild;
+using graphstore::test::m12::stopChild;
+using graphstore::test::m12::waitListening;
+using graphstore::test::m12::writeTokenFile;
+
+namespace server = graphstore::server;
+using Clock = std::chrono::steady_clock;
+
+constexpr const char* kServer = GRAPHSTORE_M12_SERVER;
+constexpr const char* kClient = GRAPHSTORE_M12_CLIENT;
+constexpr const char* kCli = GRAPHSTORE_M12_CLI;
+constexpr const char* kCerts = GRAPHSTORE_M12_CERTS;
+
+// post: a loopback TCP socket connected to port that has sent nothing; -1
+//       on failure
+int silentConnect(std::uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// post: the milliseconds until the server closed fd (recv returned 0 or an
+//       error), or nothing when it stayed open for limitMs
+std::optional<long long> msUntilClosed(int fd, int limitMs) {
+    const auto start = Clock::now();
+    std::array<char, 256> sink{};
+    while (true) {
+        const auto spent =
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+        if (spent >= limitMs) {
+            return std::nullopt;
+        }
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, static_cast<int>(limitMs - spent)) <= 0) {
+            continue;
+        }
+        const ssize_t r = ::recv(fd, sink.data(), sink.size(), 0);
+        if (r <= 0) {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start)
+                .count();
+        }
+    }
+}
+
+class TlsFollowup : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const int rc = runToEnd({kCerts, dir_.path().string()}, at("certs.out"), at("certs.err"));
+        ASSERT_EQ(rc, 0) << "graphstore_make_test_certs: " << fileText(at("certs.err"));
+        token_ = randomToken(32);
+        ASSERT_TRUE(writeTokenFile(at("server.token"), token_, 0600));
+        store_ = at("store.gsdb").string();
+        const int loaded = runToEnd(
+            {kCli, "load", store_, std::string(GRAPHSTORE_TEST_DATA_DIR) + "/small_users.txt"},
+            at("load.out"), at("load.err"));
+        ASSERT_EQ(loaded, 0) << fileText(at("load.err"));
+    }
+
+    void TearDown() override {
+        for (Child& child : children_) {
+            stopChild(child);
+        }
+    }
+
+    path at(const std::string& name) const { return dir_.path() / name; }
+
+    // post: a TLS server with the token and extra flags, listening; its port
+    std::optional<std::uint16_t> startTlsServer(const std::vector<std::string>& extra) {
+        std::vector<std::string> argv = {kServer,      store_,
+                                         "--port",     "0",
+                                         "--token-file", at("server.token").string(),
+                                         "--tls-cert", at("server.pem").string(),
+                                         "--tls-key",  at("server.key").string()};
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        children_.push_back(spawnChild(argv, at("server.out"), at("server.err")));
+        Child& child = children_.back();
+        if (child.pid < 0) {
+            ADD_FAILURE() << "spawn graphstore_server failed";
+            return std::nullopt;
+        }
+        int exitCode = -1;
+        std::optional<std::uint16_t> port = waitListening(child, exitCode);
+        if (!port) {
+            ADD_FAILURE() << "no listening line (exit " << exitCode << ")";
+        }
+        return port;
+    }
+
+    ScratchDir dir_;
+    std::string token_;
+    std::string store_;
+    std::vector<Child> children_;
+};
+
+// A peer that connects and sends nothing, and one that sends one byte of a
+// TLS record header and then nothing, are each closed within one idle
+// timeout (2 s here, with 1 s of slack), not after the plaintext check and
+// then the handshake each waited one.
+TEST_F(TlsFollowup, SilentPeerHeldAtMostOneIdleTimeout) {
+    const std::optional<std::uint16_t> port = startTlsServer({"--idle-timeout", "2"});
+    ASSERT_TRUE(port.has_value());
+
+    const int silent = silentConnect(*port);
+    ASSERT_GE(silent, 0);
+    const std::optional<long long> silentMs = msUntilClosed(silent, 10000);
+    ::close(silent);
+    ASSERT_TRUE(silentMs.has_value()) << "a silent peer was still open after 10 s";
+    EXPECT_LT(*silentMs, 3000) << "a silent peer held its slot for " << *silentMs << " ms";
+    EXPECT_GE(*silentMs, 1500) << "closed before the idle timeout: " << *silentMs << " ms";
+
+    const int partial = silentConnect(*port);
+    ASSERT_GE(partial, 0);
+    const char recordStart = 0x16;
+    ASSERT_EQ(::send(partial, &recordStart, 1, 0), 1);
+    const std::optional<long long> partialMs = msUntilClosed(partial, 10000);
+    ::close(partial);
+    ASSERT_TRUE(partialMs.has_value()) << "a stalled handshake was still open after 10 s";
+    EXPECT_LT(*partialMs, 3000) << "a stalled handshake held its slot for " << *partialMs << " ms";
+}
+
+// A TLS client that reaches a server at its connection cap gets the
+// server's plaintext busy frame and exits 5 with the busy line, as a
+// plaintext client does.
+TEST_F(TlsFollowup, TlsClientAtCapExitsBusy) {
+    const std::optional<std::uint16_t> port = startTlsServer({"--max-connections", "1"});
+    ASSERT_TRUE(port.has_value());
+    const int holder = silentConnect(*port);
+    ASSERT_GE(holder, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    const int rc = runToEnd({kClient, "--port", std::to_string(*port), "--tls-ca",
+                             at("ca.pem").string(), "--token-file", at("server.token").string(),
+                             "stats"},
+                            at("busy.out"), at("busy.err"));
+    const std::string err = fileText(at("busy.err"));
+    ::close(holder);
+    EXPECT_EQ(rc, server::kExitBusy) << err;
+    EXPECT_TRUE(contains(err, "busy: the server serves at most 1 connections")) << err;
+    EXPECT_FALSE(contains(err + fileText(at("busy.out")), token_));
+}
+
+// A TLS write to a peer that closed raises no SIGPIPE, even with SIGPIPE at
+// its default action and no socket option set by the caller: the write
+// fails with Closed or Error and the process lives.
+TEST_F(TlsFollowup, TlsWriteToGonePeerRaisesNoSigpipe) {
+    server::TlsConfig serverConfig;
+    serverConfig.certFile = at("server.pem").string();
+    serverConfig.keyFile = at("server.key").string();
+    auto serverMade = server::makeServerTls(serverConfig);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<server::TlsContext>>(serverMade));
+    server::TlsConfig clientConfig;
+    clientConfig.caFile = at("ca.pem").string();
+    auto clientMade = server::makeClientTls(clientConfig);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<server::TlsContext>>(clientMade));
+
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    socklen_t size = sizeof addr;
+    ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &size), 0);
+    const int clientFd = silentConnect(ntohs(addr.sin_port));
+    ASSERT_GE(clientFd, 0);
+    const int serverFd = ::accept(listener, nullptr, nullptr);
+    ::close(listener);
+    ASSERT_GE(serverFd, 0);
+
+    std::variant<std::unique_ptr<server::Stream>, std::string> serverSide = std::string("unset");
+    std::thread handshake([&] {
+        serverSide = server::wrapServer(
+            serverFd, *std::get<std::shared_ptr<server::TlsContext>>(serverMade), -1, 10000);
+    });
+    auto clientSide = server::wrapClient(
+        clientFd, *std::get<std::shared_ptr<server::TlsContext>>(clientMade), "127.0.0.1", -1,
+        10000);
+    handshake.join();
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<server::Stream>>(clientSide))
+        << std::get<std::string>(clientSide);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<server::Stream>>(serverSide))
+        << std::get<std::string>(serverSide);
+
+    std::get<std::unique_ptr<server::Stream>>(serverSide).reset();
+    ::close(serverFd);
+
+    using Handler = void (*)(int);
+    const Handler previous = ::signal(SIGPIPE, SIG_DFL);
+    server::Stream& stream = *std::get<std::unique_ptr<server::Stream>>(clientSide);
+    const std::string chunk(1 << 16, 'x');
+    server::IoResult result = server::IoResult::Ok;
+    for (int i = 0; i < 64 && result == server::IoResult::Ok; ++i) {
+        result = stream.sendAll(chunk, -1, 2000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ::signal(SIGPIPE, previous);
+    EXPECT_TRUE(result == server::IoResult::Closed || result == server::IoResult::Error)
+        << "every write to a closed peer succeeded";
+    std::get<std::unique_ptr<server::Stream>>(clientSide).reset();
+    ::close(clientFd);
+}
+
+}  // namespace

@@ -68,19 +68,31 @@ std::variant<std::string, std::string> loadTokenFile(const std::string& path) {
                              " to " + std::to_string(kMaxTokenBytes) +
                              " printable non-space ASCII bytes";
     if (length < kMinTokenBytes || length > kMaxTokenBytes) {
-        buffer.fill('\0');
+        wipeSecret(buffer.data(), buffer.size());
         return refused(path, rule);
     }
     for (std::size_t i = 0; i < length; ++i) {
         const auto c = static_cast<unsigned char>(buffer[i]);
         if (c < 0x21 || c > 0x7E) {
-            buffer.fill('\0');
+            wipeSecret(buffer.data(), buffer.size());
             return refused(path, rule);
         }
     }
     std::string token(buffer.data(), length);
-    buffer.fill('\0');
+    wipeSecret(buffer.data(), buffer.size());
     return Loaded(std::in_place_index<0>, std::move(token));
+}
+
+void wipeSecret(char* data, std::size_t size) noexcept {
+    volatile char* bytes = data;
+    for (std::size_t i = 0; i < size; ++i) {
+        bytes[i] = '\0';
+    }
+}
+
+void wipeSecret(std::string& text) noexcept {
+    wipeSecret(text.data(), text.size());
+    text.clear();
 }
 
 bool tokensEqual(const std::string& given, const std::string& expected) {

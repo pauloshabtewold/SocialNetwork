@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "auth.h"
 #include "client.h"
 #include "protocol.h"
 #include "server.h"
@@ -412,6 +413,9 @@ void Follower::follow() {
     client.wakeFd = wakeRead_;
     client.handshakeTimeoutMs = kReplReadTimeoutMs;
     std::variant<Connection, ClientError> opened = Connection::open(host_, port_, client);
+    // The connection's copy of the token is not needed past the auth line;
+    // options_.token stays for the next subscribe.
+    wipeSecret(client.token);
     if (std::holds_alternative<ClientError>(opened)) {
         return;
     }

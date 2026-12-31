@@ -35,6 +35,21 @@ std::variant<std::string, std::string> loadTokenFile(const std::string& path);
 //       bytes whatever given holds
 bool tokensEqual(const std::string& given, const std::string& expected);
 
+// Every copy of a token the programs make while loading, sending or
+// checking it (the loader's read buffer, the client's auth line and its
+// encoded frame, the server's auth request payload and its split words, the
+// follower's per-connection copy) goes through wipeSecret once it is used.
+// Not wiped: the one loaded token each program keeps in its options for the
+// whole process lifetime, buffers inside the TLS library and the kernel,
+// and the storage a std::string frees when it grows, which no caller can
+// reach.
+// post: size bytes at data set to 0 through volatile writes, which the
+//       compiler may not drop as dead stores
+void wipeSecret(char* data, std::size_t size) noexcept;
+
+// post: every byte of text overwritten as above, then text emptied
+void wipeSecret(std::string& text) noexcept;
+
 }  // namespace graphstore::server
 
 #endif

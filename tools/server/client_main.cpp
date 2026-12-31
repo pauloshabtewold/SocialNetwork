@@ -23,8 +23,9 @@
 // Exit codes: the command's code (0 to 4) for one command; 0, or 1 when a
 // command failed, for stdin; 2 usage, a refused token file, a token over
 // plaintext without --allow-plaintext-auth or --tls-ca in a build without
-// TLS; 5 the server is at its connection cap;
-// 6 a connection or protocol failure.
+// TLS; 5 the server is at its connection cap, over TLS too, where the
+// server's plaintext busy frame comes before any handshake; 6 a connection,
+// TLS or protocol failure.
 
 #include <cstdint>
 #include <iostream>

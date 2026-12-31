@@ -147,10 +147,13 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - `--tls-cert F --tls-key F` (both or neither) serve TLS 1.3 only. `graphstore_client --tls-ca F`
   and a follower's `--follow-tls-ca F` verify the server's certificate against that CA and the
   IPv4 address they dialed. A plaintext client that reaches a TLS server gets one plaintext code 6
-  frame, `protocol: this server takes TLS connections only`. A certificate or key that the library
+  frame, `protocol: this server takes TLS connections only`. A TLS client that reaches a server at
+  its connection cap reads the plaintext busy frame the server sends before any handshake and exits
+  5 with the busy line, as a plaintext client does. A certificate or key that the library
   refuses exits 6 with a line naming the file.
 - Every TLS handshake, read and write runs on a non-blocking socket in a `poll` loop with the wake
-  pipe and a timeout: the server's handshake gets the idle timeout, a follower's gets its own wake
+  pipe and a timeout: the server's first-byte check and handshake share one idle timeout from the
+  accept, so a peer that never finishes a handshake holds its slot for at most that long, a follower's gets its own wake
   pipe and `kReplReadTimeoutMs`, and `graphstore_client`'s gets `kClientHandshakeTimeoutMs`
   (10000 ms), after which it exits 6 naming the server.
 
@@ -174,9 +177,12 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - Each socket is closed only by the thread that owns it: the acceptor for a busy connection, the
   connection's own thread otherwise. A connection's thread frees its slot as it exits, not when the
   acceptor joins it, so a closed slot is reusable at once.
-- SIGPIPE never kills a process: the sockets send with `MSG_NOSIGNAL` or set `SO_NOSIGPIPE`. The
-  library suppresses it per socket because it also runs inside the gtest process, which must not set
-  process-wide signal state; the three programs ignore SIGPIPE as well.
+- SIGPIPE never kills a process: the sockets send with `MSG_NOSIGNAL` or set `SO_NOSIGPIPE`. In the
+  TLS build the TLS library writes through a socket BIO of `tls/tls_stream.cpp` that sends with
+  `MSG_NOSIGNAL` where the OS has it, and every TLS socket gets `SO_NOSIGPIPE` where the OS has
+  that instead, so the library's own `write()` is never used. The library suppresses it per socket
+  because it also runs inside the gtest process, which must not set process-wide signal state; the
+  three programs ignore SIGPIPE as well.
 - A response is built in full before it is sent, and stopping the server never interrupts a send,
   so a stop leaves no truncated frame. The stop therefore waits for a peer that has stopped
   reading a large response until that peer reads on or goes away, and SIGTERM can then leave the

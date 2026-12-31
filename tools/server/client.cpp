@@ -17,6 +17,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "auth.h"
+
 namespace graphstore::server {
 
 namespace {
@@ -134,7 +136,23 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         auto wrapped = wrapClient(fd, *std::get<std::shared_ptr<TlsContext>>(context), host,
                                   wakeFd, options.handshakeTimeoutMs);
         if (const auto* refused = std::get_if<std::string>(&wrapped)) {
-            return ClientError{kExitProtocol, where + ": " + *refused};
+            if (*refused != kTlsPlaintextReply) {
+                return ClientError{kExitProtocol, where + ": " + *refused};
+            }
+            // The server answered in plaintext GSP1 before any handshake:
+            // a busy frame at its connection cap, or an error frame from a
+            // server without TLS. It is read and reported as a plaintext
+            // client would report it.
+            ClientError error;
+            const std::optional<Response> plain = connection.receive(error, timeoutMs, wakeFd);
+            if (!plain) {
+                return ClientError{kExitProtocol, where + ": " + *refused};
+            }
+            if (plain->code == kExitBusy) {
+                return ClientError{kExitBusy, oneLine(plain->err)};
+            }
+            return ClientError{kExitProtocol,
+                               where + ": " + *refused + ": " + oneLine(plain->err)};
         }
         connection.stream_ = std::move(std::get<std::unique_ptr<Stream>>(wrapped));
     }
@@ -157,10 +175,14 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
                            where + ": bad greeting with code " + std::to_string(greeting->code)};
     }
     if (!options.token.empty()) {
-        // The token goes only into this frame, which no program prints.
+        // The token goes only into this frame, which no program prints. The
+        // auth line and its encoded frame are wiped once sent; options.token
+        // itself is the caller's copy and is not touched.
         std::string line = "auth " + options.token;
-        const IoResult sent = connection.stream_->sendAll(encodeRequest(line));
-        line.assign(line.size(), '\0');
+        std::string frame = encodeRequest(line);
+        wipeSecret(line);
+        const IoResult sent = connection.stream_->sendAll(frame);
+        wipeSecret(frame);
         if (sent != IoResult::Ok) {
             return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
         }

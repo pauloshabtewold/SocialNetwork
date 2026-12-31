@@ -45,6 +45,12 @@ inline constexpr int kClientHandshakeTimeoutMs = 10000;
 // The refusal every TLS call returns in a build without TLS.
 inline constexpr const char* kTlsNotBuilt = "built without TLS (configure with -DGRAPHSTORE_TLS=ON)";
 
+// What wrapClient returns when the server's first bytes are not TLS: a
+// plaintext GSP1 frame, such as the busy frame a server at its connection
+// cap sends before any handshake. The frame is left unread on the socket
+// for the caller to read and report.
+inline constexpr const char* kTlsPlaintextReply = "the server answered without TLS";
+
 // post: whether this build has TLS
 bool tlsBuilt();
 
@@ -66,7 +72,8 @@ std::variant<std::unique_ptr<Stream>, std::string> wrapServer(int fd, TlsContext
 // pre: fd is a connected socket the caller keeps owning
 // post: a TLS stream over fd once the client handshake is done and the
 //       server's certificate chains to the CA and names ipLiteral; otherwise
-//       a line as for wrapServer, a verify failure naming the reason
+//       a line as for wrapServer, a verify failure naming the reason, or
+//       kTlsPlaintextReply with the server's plaintext frame unread on fd
 std::variant<std::unique_ptr<Stream>, std::string> wrapClient(int fd, TlsContext& context,
                                                               const std::string& ipLiteral,
                                                               int wakeFd, int timeoutMs);

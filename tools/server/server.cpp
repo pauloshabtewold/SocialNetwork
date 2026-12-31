@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -351,17 +352,35 @@ bool Server::acceptOne() {
 void Server::serveConnection(int fd, std::atomic<bool>* done) {
     std::unique_ptr<Stream> stream;
     std::optional<int> lingerMs;
-    if (tls_ && plaintextPeer(fd, wakeRead_, idleMs())) {
+    // The plaintext check and the handshake share one deadline set at
+    // accept, so a peer that never completes a handshake holds the slot for
+    // at most one idle timeout.
+    const int idle = idleMs();
+    const auto accepted = std::chrono::steady_clock::now();
+    const auto left = [&]() -> int {
+        if (idle < 0) {
+            return -1;
+        }
+        const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - accepted)
+                               .count();
+        return spent >= idle ? 0 : static_cast<int>(idle - spent);
+    };
+    if (tls_ && plaintextPeer(fd, wakeRead_, idle)) {
         // A plaintext client reads this frame as its greeting and reports it.
         sendAll(fd, encodeResponse({kExitProtocol, "",
                                     "protocol: this server takes TLS connections only\n"}));
         lingerMs = kErrorLingerMs;
     } else if (tls_) {
-        // The handshake is bounded like a wait for a request, so a peer that
-        // never speaks TLS holds the thread no longer than an idle one.
-        auto wrapped = wrapServer(fd, *tls_, wakeRead_, idleMs());
-        if (auto* tlsStream = std::get_if<std::unique_ptr<Stream>>(&wrapped)) {
-            stream = std::move(*tlsStream);
+        // The handshake gets only what is left of the idle timeout, so a
+        // peer that never speaks TLS holds the thread no longer than an idle
+        // one; none left closes the connection at once.
+        const int handshakeMs = left();
+        if (handshakeMs != 0) {
+            auto wrapped = wrapServer(fd, *tls_, wakeRead_, handshakeMs);
+            if (auto* tlsStream = std::get_if<std::unique_ptr<Stream>>(&wrapped)) {
+                stream = std::move(*tlsStream);
+            }
         }
     } else {
         stream = std::make_unique<PlainStream>(fd);
@@ -478,9 +497,9 @@ bool Server::authenticate(Stream& stream, int idleMs) {
         read == IoResult::Ok ? cli::splitWords(payload) : std::vector<std::string>{};
     const bool ok =
         words.size() == 2 && words[0] == "auth" && tokensEqual(words[1], options_.token);
-    payload.assign(payload.size(), '\0');
+    wipeSecret(payload);
     for (std::string& word : words) {
-        word.assign(word.size(), '\0');
+        wipeSecret(word);
     }
     if (read != IoResult::Ok && read != IoResult::TooLarge) {
         return false;

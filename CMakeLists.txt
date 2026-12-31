@@ -68,3 +68,4 @@ add_subdirectory(tests/m11_followup)
 # Holds the TLS library guard in every configure and the TLS tests when
 # GRAPHSTORE_TLS is ON.
 add_subdirectory(tests/m12_auth)
+add_subdirectory(tests/m12_followup)

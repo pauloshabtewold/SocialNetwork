@@ -13,10 +13,13 @@
 #include <variant>
 
 #include <fcntl.h>
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 
 namespace graphstore::server {
 
@@ -31,6 +34,110 @@ struct TlsContext {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+#if defined(MSG_NOSIGNAL)
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
+
+// The library's own socket BIO writes with write(), which raises SIGPIPE on
+// a peer that is gone, so the library code inside a test process or a
+// program that keeps SIGPIPE could die mid-write. This BIO sends with
+// MSG_NOSIGNAL where the OS has it; newSession sets SO_NOSIGPIPE where the
+// OS has that instead.
+struct BioState {
+    int fd = -1;
+    // A client checks the first byte the server sends before the library
+    // reads it.
+    bool checkFirst = false;
+    // Set when that byte opens no TLS record: the server answered in
+    // plaintext GSP1, and the byte is left unread on fd.
+    bool plaintext = false;
+};
+
+BioState& bioState(BIO* bio) {
+    return *static_cast<BioState*>(BIO_get_data(bio));
+}
+
+int bioFd(BIO* bio) {
+    return bioState(bio).fd;
+}
+
+int bioWrite(BIO* bio, const char* data, int size) {
+    BIO_clear_retry_flags(bio);
+    const ssize_t n = ::send(bioFd(bio), data, static_cast<std::size_t>(size), kSendFlags);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        BIO_set_retry_write(bio);
+    }
+    return static_cast<int>(n);
+}
+
+// A server at its connection cap answers with a plaintext GSP1 busy frame
+// before any handshake; its first byte is the high byte of a u32 length,
+// never a TLS record type.
+// post: whether byte opens a TLS record (change cipher spec, alert,
+//       handshake or application data)
+bool tlsRecordType(unsigned char byte) {
+    return byte >= 0x14 && byte <= 0x17;
+}
+
+int bioRead(BIO* bio, char* data, int size) {
+    BIO_clear_retry_flags(bio);
+    BioState& state = bioState(bio);
+    if (state.checkFirst) {
+        unsigned char first = 0;
+        const ssize_t peeked = ::recv(state.fd, &first, 1, MSG_PEEK);
+        if (peeked < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            BIO_set_retry_read(bio);
+            return -1;
+        }
+        state.checkFirst = false;
+        if (peeked == 1 && !tlsRecordType(first)) {
+            // A failed read with no retry ends the handshake, and the
+            // handshake reports kTlsPlaintextReply from this flag.
+            state.plaintext = true;
+            return -1;
+        }
+    }
+    const ssize_t n = ::recv(bioFd(bio), data, static_cast<std::size_t>(size), 0);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        BIO_set_retry_read(bio);
+    }
+    return static_cast<int>(n);
+}
+
+// The library asks only for a flush on this BIO type; every other control
+// is unsupported, which it treats as absent.
+long bioCtrl(BIO*, int cmd, long, void*) {
+    return cmd == BIO_CTRL_FLUSH ? 1 : 0;
+}
+
+int bioDestroy(BIO* bio) {
+    delete static_cast<BioState*>(BIO_get_data(bio));
+    BIO_set_data(bio, nullptr);
+    return 1;
+}
+
+// post: the BIO method over a connected socket, made once per process and
+//       never freed; nullptr when the library cannot make it
+BIO_METHOD* socketMethod() {
+    static BIO_METHOD* const method = [] {
+        const int index = BIO_get_new_index();
+        BIO_METHOD* made =
+            index < 0 ? nullptr : BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, "graphstore socket");
+        if (made != nullptr &&
+            (BIO_meth_set_write(made, bioWrite) != 1 || BIO_meth_set_read(made, bioRead) != 1 ||
+             BIO_meth_set_ctrl(made, bioCtrl) != 1 ||
+             BIO_meth_set_destroy(made, bioDestroy) != 1)) {
+            BIO_meth_free(made);
+            made = nullptr;
+        }
+        return made;
+    }();
+    return method;
+}
+
 
 // post: the reason of the oldest queued library error, the queue cleared
 std::string libraryError() {
@@ -176,10 +283,11 @@ std::variant<std::shared_ptr<TlsContext>, std::string> newContext(const SSL_METH
     return context;
 }
 
-// post: the stream once the handshake on ssl is done; the reason otherwise.
-//       ssl is freed on failure
+// post: the stream once the handshake on ssl is done; the reason otherwise,
+//       kTlsPlaintextReply when client is set and the server's first byte
+//       opens no TLS record. ssl is freed on failure
 std::variant<std::unique_ptr<Stream>, std::string> handshake(SSL* ssl, int fd, int wakeFd,
-                                                             int timeoutMs) {
+                                                             int timeoutMs, bool client) {
     const auto start = Clock::now();
     while (true) {
         const int done = SSL_do_handshake(ssl);
@@ -188,6 +296,11 @@ std::variant<std::unique_ptr<Stream>, std::string> handshake(SSL* ssl, int fd, i
         }
         const int error = SSL_get_error(ssl, done);
         if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
+            if (client && bioState(SSL_get_rbio(ssl)).plaintext) {
+                ERR_clear_error();
+                SSL_free(ssl);
+                return std::string(kTlsPlaintextReply);
+            }
             const long verified = SSL_get_verify_result(ssl);
             std::string reason = verified != X509_V_OK
                                      ? std::string("certificate verify failed: ") +
@@ -211,17 +324,36 @@ std::variant<std::unique_ptr<Stream>, std::string> handshake(SSL* ssl, int fd, i
     }
 }
 
-// post: SSL for fd on a non-blocking socket; the reason otherwise
-std::variant<SSL*, std::string> newSession(int fd, TlsContext& context) {
+// post: SSL for fd on a non-blocking socket, over a BIO that checks the
+//       server's first byte when client is set; the reason otherwise
+std::variant<SSL*, std::string> newSession(int fd, TlsContext& context, bool client) {
     const int flags = ::fcntl(fd, F_GETFL);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
         return std::string("cannot make the socket non-blocking");
     }
+#if defined(SO_NOSIGPIPE)
+    const int on = 1;
+    if (::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) != 0) {
+        return std::string("cannot set SO_NOSIGPIPE on the socket");
+    }
+#endif
+    BIO_METHOD* method = socketMethod();
+    if (method == nullptr) {
+        return "cannot make the socket BIO: " + libraryError();
+    }
     SSL* ssl = SSL_new(context.ctx);
-    if (ssl == nullptr || SSL_set_fd(ssl, fd) != 1) {
+    BIO* bio = ssl == nullptr ? nullptr : BIO_new(method);
+    if (bio == nullptr) {
         SSL_free(ssl);
         return libraryError();
     }
+    auto* state = new BioState;
+    state->fd = fd;
+    state->checkFirst = client;
+    BIO_set_data(bio, state);
+    BIO_set_init(bio, 1);
+    // One BIO for both directions: SSL_set_bio takes its one reference.
+    SSL_set_bio(ssl, bio, bio);
     return ssl;
 }
 
@@ -262,19 +394,19 @@ std::variant<std::shared_ptr<TlsContext>, std::string> makeClientTls(const TlsCo
 
 std::variant<std::unique_ptr<Stream>, std::string> wrapServer(int fd, TlsContext& context,
                                                               int wakeFd, int timeoutMs) {
-    std::variant<SSL*, std::string> session = newSession(fd, context);
+    std::variant<SSL*, std::string> session = newSession(fd, context, false);
     if (auto* error = std::get_if<std::string>(&session)) {
         return *error;
     }
     SSL* ssl = std::get<SSL*>(session);
     SSL_set_accept_state(ssl);
-    return handshake(ssl, fd, wakeFd, timeoutMs);
+    return handshake(ssl, fd, wakeFd, timeoutMs, false);
 }
 
 std::variant<std::unique_ptr<Stream>, std::string> wrapClient(int fd, TlsContext& context,
                                                               const std::string& ipLiteral,
                                                               int wakeFd, int timeoutMs) {
-    std::variant<SSL*, std::string> session = newSession(fd, context);
+    std::variant<SSL*, std::string> session = newSession(fd, context, true);
     if (auto* error = std::get_if<std::string>(&session)) {
         return *error;
     }
@@ -286,7 +418,7 @@ std::variant<std::unique_ptr<Stream>, std::string> wrapClient(int fd, TlsContext
         return ipLiteral + ": not an address a certificate can name";
     }
     SSL_set_connect_state(ssl);
-    return handshake(ssl, fd, wakeFd, timeoutMs);
+    return handshake(ssl, fd, wakeFd, timeoutMs, true);
 }
 
 }  // namespace graphstore::server
