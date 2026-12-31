@@ -178,33 +178,135 @@ std::string epochText(std::uint64_t epoch) {
     return std::string(text.data());
 }
 
+namespace {
+
+// One leader stream: the follower's stream, the store it ships from, and the
+// wake fd and send bound every send obeys.
+class LeaderStream {
+public:
+    enum class Shipped { Sent, Idle, NeedSnapshot, Ended };
+
+    LeaderStream(Stream& stream, DurableNetwork& net, std::uint64_t epoch, int wakeFd,
+                 int sendTimeoutMs)
+        : stream_(stream), net_(net), epoch_(epoch), wakeFd_(wakeFd),
+          sendTimeoutMs_(sendTimeoutMs) {}
+
+    bool send(const std::string& message) {
+        return stream_.sendAll(encodeResponse({cli::kExitOk, message, ""}), wakeFd_,
+                               sendTimeoutMs_) == IoResult::Ok;
+    }
+
+    void refuse(int code, const std::string& line) {
+        stream_.sendAll(encodeResponse({code, "", line + "\n"}), wakeFd_, sendTimeoutMs_);
+    }
+
+    // post: the follower's next LSN from request, wantSnapshot set when the
+    //       epoch it names is not this run's, and the stream non-blocking;
+    //       nothing after the refusal of a bad request
+    std::optional<storage::Lsn> accept(std::string_view request, bool& wantSnapshot) {
+        const std::vector<std::string> words = cli::splitWords(std::string(request));
+        const std::optional<std::uint64_t> from =
+            words.size() == 3 ? parseNumber(words[2], 10) : std::nullopt;
+        if (!from) {
+            refuse(cli::kExitUsage, "usage: repl-follow <epoch|-> <next-lsn>");
+            return std::nullopt;
+        }
+        // The connection's own thread owns fd and closes it after the stream
+        // ends, so the flag needs no restoring.
+        const int fd = stream_.fd();
+        const int flags = ::fcntl(fd, F_GETFL);
+        if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+            refuse(cli::kExitStore, "repl-follow: cannot make the stream non-blocking");
+            return std::nullopt;
+        }
+        wantSnapshot = words[1] != epochText(epoch_);
+        return *from;
+    }
+
+    IoResult idleWait() { return waitBetweenChecks(stream_.fd(), wakeFd_, kReplPollMs); }
+
+    // post: a whole snapshot sent while holding snapshotSlot and next set to
+    //       its next LSN; false when the stream ended first
+    bool sendSnapshot(std::mutex& snapshotSlot, storage::Lsn& next) {
+        // Declared before the snapshot, so the copy is freed before the slot
+        // is released.
+        std::unique_lock<std::mutex> slot(snapshotSlot, std::try_to_lock);
+        while (!slot.owns_lock()) {
+            if (idleWait() != IoResult::TimedOut) {
+                return false;
+            }
+            (void)slot.try_lock();  // owns_lock() above reads the result
+        }
+        storage::Result<storage::DurableStore::DataSnapshot> snapshot = net_.snapshotData();
+        if (!snapshot.ok()) {
+            refuse(cli::kExitStore, snapshot.status().message());
+            return false;
+        }
+        const std::string& bytes = snapshot.value().bytes;
+        if (!send(encodeSnapshotBegin(snapshot.value().nextLsn, bytes.size(), epoch_))) {
+            return false;
+        }
+        for (std::size_t at = 0; at < bytes.size(); at += kReplChunkBytes) {
+            if (!send(encodeSnapshotChunk(std::string_view(bytes).substr(at, kReplChunkBytes)))) {
+                return false;
+            }
+        }
+        const std::uint32_t crc =
+            storage::crc32(std::as_bytes(std::span(bytes.data(), bytes.size())));
+        if (!send(encodeSnapshotEnd(crc))) {
+            return false;
+        }
+        next = snapshot.value().nextLsn;
+        return true;
+    }
+
+    // post: Sent with next moved past the records sent, Idle when the log
+    //       holds nothing from next, NeedSnapshot when next is not in the
+    //       log, Ended when the send or the store failed
+    Shipped shipOnce(storage::Lsn& next) {
+        storage::Result<storage::Shippable> shipped = net_.shipRecords(next, kReplBatchBytes);
+        if (!shipped.ok()) {
+            // A follower ahead of this log, such as one that followed a
+            // different store before, starts over from a snapshot.
+            if (shipped.status().code() == storage::StatusCode::InvalidArgument) {
+                return Shipped::NeedSnapshot;
+            }
+            refuse(cli::kExitStore, shipped.status().message());
+            return Shipped::Ended;
+        }
+        if (shipped.value().needSnapshot) {
+            return Shipped::NeedSnapshot;
+        }
+        if (shipped.value().bytes.empty()) {
+            return Shipped::Idle;
+        }
+        const auto count = static_cast<std::uint32_t>(shipped.value().next - next);
+        if (!send(encodeRecords(count, shipped.value().bytes))) {
+            return Shipped::Ended;
+        }
+        next = shipped.value().next;
+        return Shipped::Sent;
+    }
+
+private:
+    Stream& stream_;
+    DurableNetwork& net_;
+    const std::uint64_t epoch_;
+    const int wakeFd_;
+    const int sendTimeoutMs_;
+};
+
+}  // namespace
+
 void streamToFollower(Stream& stream, cli::Session& session, std::uint64_t epoch,
                       std::string_view request, int wakeFd, int sendTimeoutMs,
                       std::mutex& snapshotSlot) {
-    const int fd = stream.fd();
-    const auto send = [&](const std::string& message) {
-        return stream.sendAll(encodeResponse({cli::kExitOk, message, ""}), wakeFd,
-                              sendTimeoutMs) == IoResult::Ok;
-    };
-    const auto refuse = [&](int code, const std::string& line) {
-        stream.sendAll(encodeResponse({code, "", line + "\n"}), wakeFd, sendTimeoutMs);
-    };
-    const std::vector<std::string> words = cli::splitWords(std::string(request));
-    const std::optional<std::uint64_t> from =
-        words.size() == 3 ? parseNumber(words[2], 10) : std::nullopt;
+    LeaderStream leader(stream, session.net, epoch, wakeFd, sendTimeoutMs);
+    bool wantSnapshot = false;
+    const std::optional<storage::Lsn> from = leader.accept(request, wantSnapshot);
     if (!from) {
-        refuse(cli::kExitUsage, "usage: repl-follow <epoch|-> <next-lsn>");
         return;
     }
-    // The connection's own thread owns fd and closes it after this returns,
-    // so the flag needs no restoring.
-    const int flags = ::fcntl(fd, F_GETFL);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-        refuse(cli::kExitStore, "repl-follow: cannot make the stream non-blocking");
-        return;
-    }
-    DurableNetwork& net = session.net;
-    bool wantSnapshot = words[1] != epochText(epoch);
     storage::Lsn next = *from;
     // A heartbeat is due at once, so a follower that is already level learns
     // that this leader run accepted its subscription without waiting
@@ -215,69 +317,31 @@ void streamToFollower(Stream& stream, cli::Session& session, std::uint64_t epoch
     auto lastSend = heartbeatDue();
     while (true) {
         if (wantSnapshot) {
-            // Declared before the snapshot, so the copy is freed before the
-            // slot is released.
-            std::unique_lock<std::mutex> slot(snapshotSlot, std::try_to_lock);
-            while (!slot.owns_lock()) {
-                if (waitBetweenChecks(fd, wakeFd, kReplPollMs) != IoResult::TimedOut) {
-                    return;
-                }
-                (void)slot.try_lock();  // owns_lock() above reads the result
-            }
-            storage::Result<storage::DurableStore::DataSnapshot> snapshot = net.snapshotData();
-            if (!snapshot.ok()) {
-                refuse(cli::kExitStore, snapshot.status().message());
+            if (!leader.sendSnapshot(snapshotSlot, next)) {
                 return;
             }
-            const std::string& bytes = snapshot.value().bytes;
-            if (!send(encodeSnapshotBegin(snapshot.value().nextLsn, bytes.size(), epoch))) {
-                return;
-            }
-            for (std::size_t at = 0; at < bytes.size(); at += kReplChunkBytes) {
-                if (!send(encodeSnapshotChunk(std::string_view(bytes).substr(at, kReplChunkBytes)))) {
-                    return;
-                }
-            }
-            const std::uint32_t crc =
-                storage::crc32(std::as_bytes(std::span(bytes.data(), bytes.size())));
-            if (!send(encodeSnapshotEnd(crc))) {
-                return;
-            }
-            next = snapshot.value().nextLsn;
             wantSnapshot = false;
             lastSend = heartbeatDue();
         }
-        storage::Result<storage::Shippable> shipped = net.shipRecords(next, kReplBatchBytes);
-        if (!shipped.ok()) {
-            // A follower ahead of this log, such as one that followed a
-            // different store before, starts over from a snapshot.
-            if (shipped.status().code() == storage::StatusCode::InvalidArgument) {
-                wantSnapshot = true;
-                continue;
-            }
-            refuse(cli::kExitStore, shipped.status().message());
+        const LeaderStream::Shipped shipped = leader.shipOnce(next);
+        if (shipped == LeaderStream::Shipped::Ended) {
             return;
         }
-        if (shipped.value().needSnapshot) {
+        if (shipped == LeaderStream::Shipped::NeedSnapshot) {
             wantSnapshot = true;
             continue;
         }
-        if (!shipped.value().bytes.empty()) {
-            const auto count = static_cast<std::uint32_t>(shipped.value().next - next);
-            if (!send(encodeRecords(count, shipped.value().bytes))) {
-                return;
-            }
-            next = shipped.value().next;
+        if (shipped == LeaderStream::Shipped::Sent) {
             lastSend = Clock::now();
             continue;
         }
         if (Clock::now() - lastSend >= std::chrono::milliseconds(kReplHeartbeatMs)) {
-            if (!send(encodeHeartbeat(net.nextLsn(), epoch))) {
+            if (!leader.send(encodeHeartbeat(session.net.nextLsn(), epoch))) {
                 return;
             }
             lastSend = Clock::now();
         }
-        if (waitBetweenChecks(fd, wakeFd, kReplPollMs) != IoResult::TimedOut) {
+        if (leader.idleWait() != IoResult::TimedOut) {
             return;
         }
     }
@@ -402,7 +466,36 @@ bool Follower::writeMarker(std::uint64_t epoch) const {
     return !ec;
 }
 
-void Follower::follow() {
+// The snapshot a subscription is receiving: the file its chunks go to, the
+// SnapshotBegin that opened it, and the bytes and CRC32 so far.
+struct Follower::SnapshotReceipt {
+    std::string path;
+    std::ofstream file;
+    ReplMessage begun;
+    std::uint64_t received = 0;
+    std::uint32_t crc = storage::crc32Init();
+};
+
+void Follower::reportFailure(const std::string& why) const {
+    std::cerr << host_ << ":" << port_ << ": replication: " << why << "\n";
+}
+
+// A follower retries every kReplReconnectMs, so a cause is written once when
+// it first appears, not on every retry. The connection error names the server
+// and the reason; a leader that echoed the token back is not repeated.
+void Follower::reportOpenError(const std::string& message) {
+    if (message == lastOpenError_) {
+        return;
+    }
+    lastOpenError_ = message;
+    if (!options_.token.empty() && message.find(options_.token) != std::string::npos) {
+        reportFailure("cannot connect to the leader (its reason is not shown: it holds the token)");
+        return;
+    }
+    reportFailure("cannot connect to the leader: " + message);
+}
+
+std::optional<Connection> Follower::connectToLeader() {
     // The TLS handshake obeys the same stop and silence rules as the stream
     // after it, so a leader that accepts but never answers cannot hold
     // stop() or the reconnect.
@@ -416,28 +509,33 @@ void Follower::follow() {
     // The connection's copy of the token is not needed past the auth line;
     // options_.token stays for the next subscribe.
     wipeSecret(client.token);
-    if (std::holds_alternative<ClientError>(opened)) {
+    if (const ClientError* error = std::get_if<ClientError>(&opened)) {
+        if (!stopping_.load()) {
+            reportOpenError(error->message);
+        }
+        return std::nullopt;
+    }
+    lastOpenError_.clear();
+    return std::move(std::get<Connection>(opened));
+}
+
+void Follower::follow() {
+    std::optional<Connection> opened = connectToLeader();
+    if (!opened) {
         return;
     }
-    Connection& connection = std::get<Connection>(opened);
-    DurableNetwork& net = server_.session().net;
+    Connection& connection = *opened;
     const std::optional<std::uint64_t> epoch = markerEpoch();
     const std::string request = "repl-follow " + (epoch ? epochText(*epoch) : std::string("-")) +
-                                " " + std::to_string(net.nextLsn());
+                                " " + std::to_string(server_.session().net.nextLsn());
     if (connection.send(request)) {
         return;
     }
     // The epoch this subscription holds: the one sent until a snapshot
     // installs another.
     std::uint64_t held = epoch.value_or(0);
-    const std::string snapshotPath = store_ + ".repl-snapshot";
-    std::ofstream snapshot;
-    ReplMessage begun;
-    std::uint64_t received = 0;
-    std::uint32_t crc = storage::crc32Init();
-    const auto failed = [&](const std::string& why) {
-        std::cerr << host_ << ":" << port_ << ": replication: " << why << "\n";
-    };
+    SnapshotReceipt receipt;
+    receipt.path = store_ + ".repl-snapshot";
     while (!stopping_.load()) {
         IoResult read = IoResult::Ok;
         std::variant<Response, ClientError> got =
@@ -447,69 +545,95 @@ void Follower::follow() {
         }
         const Response& response = std::get<Response>(got);
         if (response.code != cli::kExitOk) {
-            failed("the leader refused: " + response.err);
+            reportFailure("the leader refused: " + response.err);
             return;
         }
         std::optional<ReplMessage> message = decodeReplMessage(response.out);
         if (!message) {
-            failed("a message does not decode");
+            reportFailure("a message does not decode");
             return;
         }
-        if (message->kind == ReplKind::Records) {
-            storage::Status applied = storage::Status::okStatus();
-            {
-                const std::unique_lock<storage::SharedLatch> gate(server_.gate());
-                applied = net.applyShipped(message->bytes);
-            }
-            if (!applied.ok()) {
-                failed(applied.message());
-                stopIfBroken();
-                return;
-            }
-            setApplied(false);
-            setConnected(true, held);
-        } else if (message->kind == ReplKind::Heartbeat) {
-            setConnected(true, message->epoch);
-        } else if (message->kind == ReplKind::SnapshotBegin) {
-            begun = *message;
-            received = 0;
-            crc = storage::crc32Init();
-            snapshot = std::ofstream(snapshotPath, std::ios::binary | std::ios::trunc);
-        } else if (message->kind == ReplKind::SnapshotChunk) {
-            received += message->bytes.size();
-            if (!snapshot.is_open() || received > begun.totalBytes) {
-                failed("a snapshot chunk arrived outside a snapshot");
-                return;
-            }
-            crc = storage::crc32Update(
-                crc, std::as_bytes(std::span(message->bytes.data(), message->bytes.size())));
-            snapshot.write(message->bytes.data(),
-                           static_cast<std::streamsize>(message->bytes.size()));
-        } else if (message->kind == ReplKind::SnapshotEnd) {
-            snapshot.close();
-            if (received != begun.totalBytes || storage::crc32Final(crc) != message->crc32 ||
-                snapshot.fail()) {
-                failed("the snapshot arrived damaged");
-                return;
-            }
-            storage::Status installed = storage::Status::okStatus();
-            {
-                const std::unique_lock<storage::SharedLatch> gate(server_.gate());
-                installed = net.installSnapshot(snapshotPath, begun.nextLsn);
-            }
-            if (!installed.ok()) {
-                failed(installed.message());
-                stopIfBroken();
-                return;
-            }
-            if (!writeMarker(begun.epoch)) {
-                failed("cannot write " + cli::replicaPathFor(store_));
-            }
-            held = begun.epoch;
-            setApplied(true);
-            setConnected(true, held);
+        if (!handleMessage(*message, receipt, held)) {
+            return;
         }
     }
+}
+
+bool Follower::handleMessage(const ReplMessage& message, SnapshotReceipt& receipt,
+                             std::uint64_t& held) {
+    switch (message.kind) {
+        case ReplKind::Records:
+            return applyRecords(message.bytes, held);
+        case ReplKind::Heartbeat:
+            setConnected(true, message.epoch);
+            return true;
+        case ReplKind::SnapshotBegin:
+            receipt.begun = message;
+            receipt.received = 0;
+            receipt.crc = storage::crc32Init();
+            receipt.file = std::ofstream(receipt.path, std::ios::binary | std::ios::trunc);
+            return true;
+        case ReplKind::SnapshotChunk:
+            return receiveSnapshotChunk(receipt, message.bytes);
+        case ReplKind::SnapshotEnd:
+            return installReceivedSnapshot(receipt, message.crc32, held);
+    }
+    return true;
+}
+
+bool Follower::applyRecords(const std::string& bytes, std::uint64_t held) {
+    storage::Status applied = storage::Status::okStatus();
+    {
+        const std::unique_lock<storage::SharedLatch> gate(server_.gate());
+        applied = server_.session().net.applyShipped(bytes);
+    }
+    if (!applied.ok()) {
+        reportFailure(applied.message());
+        stopIfBroken();
+        return false;
+    }
+    setApplied(false);
+    setConnected(true, held);
+    return true;
+}
+
+bool Follower::receiveSnapshotChunk(SnapshotReceipt& receipt, const std::string& bytes) {
+    receipt.received += bytes.size();
+    if (!receipt.file.is_open() || receipt.received > receipt.begun.totalBytes) {
+        reportFailure("a snapshot chunk arrived outside a snapshot");
+        return false;
+    }
+    receipt.crc =
+        storage::crc32Update(receipt.crc, std::as_bytes(std::span(bytes.data(), bytes.size())));
+    receipt.file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return true;
+}
+
+bool Follower::installReceivedSnapshot(SnapshotReceipt& receipt, std::uint32_t crc32,
+                                       std::uint64_t& held) {
+    receipt.file.close();
+    if (receipt.received != receipt.begun.totalBytes ||
+        storage::crc32Final(receipt.crc) != crc32 || receipt.file.fail()) {
+        reportFailure("the snapshot arrived damaged");
+        return false;
+    }
+    storage::Status installed = storage::Status::okStatus();
+    {
+        const std::unique_lock<storage::SharedLatch> gate(server_.gate());
+        installed = server_.session().net.installSnapshot(receipt.path, receipt.begun.nextLsn);
+    }
+    if (!installed.ok()) {
+        reportFailure(installed.message());
+        stopIfBroken();
+        return false;
+    }
+    if (!writeMarker(receipt.begun.epoch)) {
+        reportFailure("cannot write " + cli::replicaPathFor(store_));
+    }
+    held = receipt.begun.epoch;
+    setApplied(true);
+    setConnected(true, held);
+    return true;
 }
 
 }  // namespace graphstore::server

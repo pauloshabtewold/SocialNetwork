@@ -230,9 +230,22 @@ IoResult retryOrFail(SSL* ssl, int fd, int error, int wakeFd, int waitMs) {
     if (error == SSL_ERROR_ZERO_RETURN) {
         return IoResult::Closed;
     }
-    if (error == SSL_ERROR_SYSCALL &&
-        (errno == 0 || errno == EPIPE || errno == ECONNRESET || SSL_get_shutdown(ssl) != 0)) {
+    // A peer that hangs up without its close alert makes recv return 0; the
+    // library reports that as an unexpected end of stream (SSL_ERROR_SSL, or
+    // SSL_ERROR_SYSCALL on older versions), which protocol.h calls Closed.
+    const BioState& state = bioState(SSL_get_rbio(ssl));
+    if ((error == SSL_ERROR_SSL || error == SSL_ERROR_SYSCALL) && state.eof) {
         return IoResult::Closed;
+    }
+    if (error == SSL_ERROR_SYSCALL) {
+        const int osError = state.osError;
+        if (osError == 0 || osError == EPIPE || osError == ECONNRESET ||
+            SSL_get_shutdown(ssl) != 0) {
+            return IoResult::Closed;
+        }
+        // Error promises errno set, and errno may have changed since the BIO
+        // saved the reason.
+        errno = osError;
     }
     return IoResult::Error;
 }

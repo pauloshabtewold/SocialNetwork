@@ -285,6 +285,42 @@ public:
     }
 
     std::vector<Touched>& pages() { return pages_; }
+
+    // post: the touched pages in ascending page id order, so replay extends
+    //       each file one page at a time; flagged index ids sort after every
+    //       data id
+    std::vector<Touched*> sortedPages() {
+        std::vector<Touched*> sorted;
+        sorted.reserve(pages_.size());
+        for (Touched& page : pages_) {
+            sorted.push_back(&page);
+        }
+        std::ranges::sort(sorted, {}, [](const Touched* page) { return page->image.id; });
+        return sorted;
+    }
+
+    // post: each scratch page stamped with lsn and sealed; their images, in
+    //       the order given
+    static std::vector<PageImage> sealImages(std::span<Touched* const> pages, Lsn lsn) {
+        std::vector<PageImage> images;
+        images.reserve(pages.size());
+        for (Touched* page : pages) {
+            setPageLsn(page->image.bytes, lsn);
+            sealChecksum(page->image.bytes);
+            images.push_back(page->image);
+        }
+        return images;
+    }
+
+    // pre: the records holding every image are durable
+    // post: each scratch image copied into its pinned frame, marked dirty
+    void installImages() {
+        for (Touched& page : pages_) {
+            std::ranges::copy(page.image.bytes, page.guard->data().begin());
+            page.guard->markDirty();
+        }
+    }
+
     IndexMeta& meta() { return meta_; }
     std::size_t dataPages() const { return dataPages_; }
     std::size_t indexPages() const { return indexPages_; }
@@ -1279,15 +1315,7 @@ std::optional<std::size_t> DurableStore::tailFriendPage() const {
 // record is durable.
 Status DurableStore::commit(PendingOp& op) {
     const Lsn lsn = log_->nextLsn();
-    std::vector<PageImage> images;
-    for (PendingOp::Touched& page : op.pages()) {
-        setPageLsn(page.image.bytes, lsn);
-        sealChecksum(page.image.bytes);
-        images.push_back(page.image);
-    }
-    // Ascending page ids, so replay extends each file one page at a time;
-    // flagged index ids sort after every data id.
-    std::ranges::sort(images, {}, &PageImage::id);
+    const std::vector<PageImage> images = PendingOp::sealImages(op.sortedPages(), lsn);
     Result<Lsn> appended = log_->append(images);
     if (!appended.ok()) {
         return appended.status();
@@ -1302,10 +1330,7 @@ Status DurableStore::commit(PendingOp& op) {
     if (!status.ok()) {
         return status;
     }
-    for (PendingOp::Touched& page : op.pages()) {
-        std::ranges::copy(page.image.bytes, page.guard->data().begin());
-        page.guard->markDirty();
-    }
+    op.installImages();
     return Status::okStatus();
 }
 
@@ -1477,27 +1502,17 @@ Result<BatchStats> DurableStore::commitGroup(PendingOp& op) {
     if (!claimed.ok()) {
         return claimed;
     }
-    std::vector<PendingOp::Touched*> pages;
-    pages.reserve(op.pages().size());
-    for (PendingOp::Touched& page : op.pages()) {
-        pages.push_back(&page);
-    }
     // Ascending page ids, as for one record; data page 0 comes first, so it
     // is in the first record, whose LSN writeIndexMeta bound the index to.
-    std::ranges::sort(pages, {}, [](const PendingOp::Touched* page) { return page->image.id; });
+    const std::vector<PendingOp::Touched*> pages = op.sortedPages();
     const std::size_t records = (pages.size() + kWalMaxImages - 1) / kWalMaxImages;
     const Lsn first = log_->nextLsn();
     for (std::size_t r = 0; r < records; ++r) {
         const Lsn lsn = first + r;
         const std::size_t begin = r * kWalMaxImages;
         const std::size_t end = std::min(pages.size(), begin + kWalMaxImages);
-        std::vector<PageImage> images;
-        images.reserve(end - begin);
-        for (std::size_t i = begin; i < end; ++i) {
-            setPageLsn(pages[i]->image.bytes, lsn);
-            sealChecksum(pages[i]->image.bytes);
-            images.push_back(pages[i]->image);
-        }
+        const std::vector<PageImage> images =
+            PendingOp::sealImages(std::span(pages).subspan(begin, end - begin), lsn);
         const bool last = r + 1 == records;
         Result<Lsn> appended = log_->append(images, !last);
         if (!appended.ok()) {
@@ -1518,10 +1533,7 @@ Result<BatchStats> DurableStore::commitGroup(PendingOp& op) {
     if (!status.ok()) {
         return status;
     }
-    for (PendingOp::Touched& page : op.pages()) {
-        std::ranges::copy(page.image.bytes, page.guard->data().begin());
-        page.guard->markDirty();
-    }
+    op.installImages();
     return BatchStats{records, op.dataPages(), op.indexPages()};
 }
 
