@@ -16,6 +16,12 @@ option(GRAPHSTORE_WERROR "Treat compiler warnings as errors" OFF)
 # what the opt-in target links.
 option(GRAPHSTORE_BASELINES "Build the opt-in baseline bench" OFF)
 
+# OFF by default so the default build stays standard library and OS only.
+option(GRAPHSTORE_TLS "Build TLS into graphstore_server and graphstore_client" OFF)
+if(GRAPHSTORE_TLS)
+  find_package(OpenSSL 3.0 REQUIRED)
+endif()
+
 include(cmake/GraphStoreBuild.cmake)
 
 enable_testing()
@@ -57,3 +63,4 @@ add_subdirectory(tests/m9_followup)
 add_subdirectory(tests/m10_followup)
 add_subdirectory(tests/m11_repl)
 add_subdirectory(tests/m11_followup)
+add_subdirectory(tests/m12_auth)
