@@ -226,8 +226,7 @@ tools/lookup/         graphstore_lookup, which times lookups with and without th
 .github/              GitHub Actions workflows: ci.yml with the ASan and UBSan job, gcc
                       Release job and ThreadSanitizer job; baseline.yml, which builds and
                       tests the opt-in SQLite and map baseline; tls.yml, which builds and
-                      tests the opt-in TLS build, plain and under ASan and UBSan;
-                      macos.yml, which runs the whole suite on macOS
+                      tests the opt-in TLS build, plain and under ASan and UBSan
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
 docs/measurements-m9-m12.md  measured results of the hardening, transaction, replication
