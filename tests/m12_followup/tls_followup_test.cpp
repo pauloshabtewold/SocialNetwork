@@ -89,11 +89,12 @@ std::optional<long long> msUntilClosed(int fd, int limitMs) {
 }
 
 // A loopback listener on a kernel-chosen port whose one connection runs
-// script on its own thread; the connection is held open until the peer
-// closes or the listener is destroyed.
+// script on its own thread. When script returns true the connection is held
+// open until the peer closes or the listener is destroyed; false means
+// script closed it.
 class FakeServer {
 public:
-    using Script = void (*)(int fd);
+    using Script = bool (*)(int fd);
 
     explicit FakeServer(Script script) {
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -122,7 +123,9 @@ public:
             if (fd < 0) {
                 return;
             }
-            script(fd);
+            if (!script(fd)) {
+                return;
+            }
             // Held until the peer closes or the test ends; bytes it sends
             // are dropped.
             std::array<pollfd, 2> hold{};
@@ -330,11 +333,12 @@ TEST_F(TlsFollowup, TlsWriteToGonePeerRaisesNoSigpipe) {
 // and then stalls makes graphstore_client exit 6 naming it within the
 // client's handshake bound (kClientHandshakeTimeoutMs), not wait forever.
 TEST_F(TlsFollowup, StalledPlaintextReplyIsBounded) {
-    FakeServer fake([](int fd) {
+    FakeServer fake([](int fd) -> bool {
         const std::array<char, 4> length = {0, 0, 0, 0x40};
         if (::send(fd, length.data(), length.size(), 0) != 4) {
             ADD_FAILURE() << "fake server send failed";
         }
+        return true;
     });
     ASSERT_NE(fake.port(), 0);
     const auto start = Clock::now();
@@ -352,12 +356,13 @@ TEST_F(TlsFollowup, StalledPlaintextReplyIsBounded) {
 // A plaintext reply whose length is above the small cap is refused at once
 // with exit 6 naming the server, never sized as a buffer.
 TEST_F(TlsFollowup, OversizedPlaintextReplyIsRefused) {
-    FakeServer fake([](int fd) {
+    FakeServer fake([](int fd) -> bool {
         const std::array<char, 4> length = {0x0F, static_cast<char>(0xFF), static_cast<char>(0xFF),
                                             static_cast<char>(0xFF)};
         if (::send(fd, length.data(), length.size(), 0) != 4) {
             ADD_FAILURE() << "fake server send failed";
         }
+        return true;
     });
     ASSERT_NE(fake.port(), 0);
     const auto start = Clock::now();
@@ -376,13 +381,14 @@ TEST_F(TlsFollowup, OversizedPlaintextReplyIsRefused) {
 // A peer that hangs up mid-handshake is reported with the library's reason
 // (an unexpected end of stream), not "unknown TLS error".
 TEST_F(TlsFollowup, HangupMidHandshakeNamesEof) {
-    FakeServer fake([](int fd) {
+    FakeServer fake([](int fd) -> bool {
         std::array<char, 16> part{};
         pollfd p{fd, POLLIN, 0};
         if (::poll(&p, 1, 10000) > 0 && ::recv(fd, part.data(), part.size(), 0) < 0) {
             ADD_FAILURE() << "fake server recv failed";
         }
         ::shutdown(fd, SHUT_RDWR);
+        return true;
     });
     ASSERT_NE(fake.port(), 0);
     const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
@@ -391,6 +397,79 @@ TEST_F(TlsFollowup, HangupMidHandshakeNamesEof) {
     const std::string err = fileText(at("eof.err"));
     EXPECT_EQ(rc, server::kExitProtocol) << err;
     EXPECT_TRUE(contains(err, "unexpected eof")) << err;
+    EXPECT_FALSE(contains(err, "unknown TLS error")) << err;
+}
+
+// A peer that answers with a GSP1 length of 8 and then one byte every 3 s
+// makes graphstore_client exit 6 within one handshake bound in total
+// (kClientHandshakeTimeoutMs), not one bound per byte.
+TEST_F(TlsFollowup, TricklingPlaintextReplyIsBoundedInTotal) {
+    FakeServer fake([](int fd) -> bool {
+        const std::array<char, 4> length = {0, 0, 0, 8};
+        if (::send(fd, length.data(), length.size(), 0) != 4) {
+            ADD_FAILURE() << "fake server send failed";
+            return true;
+        }
+        // One byte every 3 s; what the client sends (its ClientHello) is
+        // dropped, and its close ends the trickle.
+        std::array<char, 4096> sink{};
+        for (int i = 0; i < 8; ++i) {
+            const auto next = Clock::now() + std::chrono::milliseconds(3000);
+            while (Clock::now() < next) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      next - Clock::now())
+                                      .count();
+                pollfd p{fd, POLLIN, 0};
+                if (::poll(&p, 1, static_cast<int>(left)) > 0 &&
+                    ::recv(fd, sink.data(), sink.size(), 0) <= 0) {
+                    return true;
+                }
+            }
+            const char zero = 0;
+            if (::send(fd, &zero, 1, 0) != 1) {
+                return true;
+            }
+        }
+        return true;
+    });
+    ASSERT_NE(fake.port(), 0);
+    const auto start = Clock::now();
+    const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
+                             at("ca.pem").string(), "stats"},
+                            at("trickle.out"), at("trickle.err"));
+    const auto spentMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    const std::string err = fileText(at("trickle.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "127.0.0.1:" + std::to_string(fake.port()))) << err;
+    EXPECT_LT(spentMs, server::kClientHandshakeTimeoutMs + 3000) << "client ran " << spentMs << " ms";
+}
+
+// A peer that resets the connection mid-handshake (an SO_LINGER 0 close
+// after the ClientHello arrived) is reported with the OS reason, not
+// "unknown TLS error".
+TEST_F(TlsFollowup, ResetMidHandshakeNamesOsError) {
+    FakeServer fake([](int fd) -> bool {
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 10000) <= 0) {
+            ADD_FAILURE() << "no ClientHello arrived";
+        }
+        linger reset{};
+        reset.l_onoff = 1;
+        reset.l_linger = 0;
+        if (::setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof reset) != 0) {
+            ADD_FAILURE() << "SO_LINGER failed";
+        }
+        ::close(fd);
+        return false;
+    });
+    ASSERT_NE(fake.port(), 0);
+    const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
+                             at("ca.pem").string(), "stats"},
+                            at("reset.out"), at("reset.err"));
+    const std::string err = fileText(at("reset.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "Connection reset by peer")) << err;
     EXPECT_FALSE(contains(err, "unknown TLS error")) << err;
 }
 

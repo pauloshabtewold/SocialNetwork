@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <variant>
@@ -58,6 +59,11 @@ struct BioState {
     // peer that hung up from a failed read, and reports it as an
     // unexpected end of stream.
     bool eof = false;
+    // The errno of the last recv or send that failed for a reason other
+    // than a retry, saved at once: the library reports such a failure as
+    // SSL_ERROR_SYSCALL with an empty error queue, and errno may be changed
+    // by the time the handshake reads it.
+    int osError = 0;
 };
 
 BioState& bioState(BIO* bio) {
@@ -73,6 +79,8 @@ int bioWrite(BIO* bio, const char* data, int size) {
     const ssize_t n = ::send(bioFd(bio), data, static_cast<std::size_t>(size), kSendFlags);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         BIO_set_retry_write(bio);
+    } else if (n < 0) {
+        bioState(bio).osError = errno;
     }
     return static_cast<int>(n);
 }
@@ -107,6 +115,8 @@ int bioRead(BIO* bio, char* data, int size) {
     const ssize_t n = ::recv(bioFd(bio), data, static_cast<std::size_t>(size), 0);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         BIO_set_retry_read(bio);
+    } else if (n < 0) {
+        state.osError = errno;
     }
     if (n == 0) {
         state.eof = true;
@@ -315,10 +325,16 @@ std::variant<std::unique_ptr<Stream>, std::string> handshake(SSL* ssl, int fd, i
                 return std::string(kTlsPlaintextReply);
             }
             const long verified = SSL_get_verify_result(ssl);
-            std::string reason = verified != X509_V_OK
-                                     ? std::string("certificate verify failed: ") +
-                                           X509_verify_cert_error_string(verified)
-                                     : "TLS handshake failed: " + libraryError();
+            const int osError = bioState(SSL_get_rbio(ssl)).osError;
+            std::string reason;
+            if (verified != X509_V_OK) {
+                reason = std::string("certificate verify failed: ") +
+                         X509_verify_cert_error_string(verified);
+            } else if (error == SSL_ERROR_SYSCALL && ERR_peek_error() == 0 && osError != 0) {
+                reason = std::string("TLS handshake failed: ") + std::strerror(osError);
+            } else {
+                reason = "TLS handshake failed: " + libraryError();
+            }
             ERR_clear_error();
             SSL_free(ssl);
             return reason;

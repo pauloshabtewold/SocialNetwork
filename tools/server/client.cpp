@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -36,6 +37,53 @@ std::string oneLine(std::string text) {
 // client larger than this is no GSP1 answer worth reading; the cap keeps a
 // peer from sizing a large buffer with four bytes.
 constexpr std::uint32_t kMaxPlainReplyBytes = 4096;
+
+// post: Ok with n bytes of fd in out; TimedOut once timeoutMs (-1 for no
+//       limit) has passed since start, however the bytes trickle in; Woken
+//       when wakeFd (-1 for none) is readable; Closed at end of stream; Error
+//       with errno set otherwise
+IoResult readExactWithin(int fd, std::size_t n, int wakeFd,
+                         std::chrono::steady_clock::time_point start, int timeoutMs,
+                         std::string& out) {
+    out.assign(n, '\0');
+    std::size_t got = 0;
+    while (got < n) {
+        int wait = -1;
+        if (timeoutMs >= 0) {
+            const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+            if (spent >= timeoutMs) {
+                return IoResult::TimedOut;
+            }
+            wait = static_cast<int>(timeoutMs - spent);
+        }
+        std::array<pollfd, 2> fds{};
+        fds[0].fd = fd;
+        fds[0].events = POLLIN;
+        fds[1].fd = wakeFd;
+        fds[1].events = POLLIN;
+        const int ready = ::poll(fds.data(), wakeFd >= 0 ? 2 : 1, wait);
+        if (ready < 0 && errno != EINTR) {
+            return IoResult::Error;
+        }
+        if (ready <= 0) {
+            continue;
+        }
+        if (wakeFd >= 0 && (fds[1].revents & POLLIN) != 0) {
+            return IoResult::Woken;
+        }
+        const ssize_t r = ::recv(fd, out.data() + got, n - got, 0);
+        if (r > 0) {
+            got += static_cast<std::size_t>(r);
+        } else if (r == 0) {
+            return IoResult::Closed;
+        } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+            return IoResult::Error;
+        }
+    }
+    return IoResult::Ok;
+}
 
 // A plain connect blocks until the kernel gives up, so a bounded one sets
 // O_NONBLOCK, waits for the socket to turn writable in poll beside wakeFd and
@@ -147,12 +195,23 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
             // The server answered in plaintext GSP1 before any handshake:
             // a busy frame at its connection cap, or an error frame from a
             // server without TLS. It is read and reported as a plaintext
-            // client would report it. Each wait for it is bounded like the
-            // handshake, and its size by kMaxPlainReplyBytes.
+            // client would report it. The whole read, length and payload,
+            // gets one handshakeTimeoutMs from here, and its size is capped
+            // by kMaxPlainReplyBytes.
+            const auto detected = std::chrono::steady_clock::now();
+            const int limitMs = options.handshakeTimeoutMs;
+            std::string prefix;
             std::string payload;
             std::uint32_t length = 0;
-            const IoResult read = readFrame(*connection.stream_, kMaxPlainReplyBytes, wakeFd,
-                                            payload, length, options.handshakeTimeoutMs);
+            IoResult read = readExactWithin(fd, 4, wakeFd, detected, limitMs, prefix);
+            if (read == IoResult::Ok) {
+                for (const char byte : prefix) {
+                    length = (length << 8) | static_cast<unsigned char>(byte);
+                }
+                read = length > kMaxPlainReplyBytes
+                           ? IoResult::TooLarge
+                           : readExactWithin(fd, length, wakeFd, detected, limitMs, payload);
+            }
             if (read == IoResult::TooLarge) {
                 return ClientError{kExitProtocol,
                                    where + ": " + *refused + ": a reply of " +
