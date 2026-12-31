@@ -50,3 +50,47 @@ line of the raw file, copied whole:
 ```text
 SUMMARY rounds=100 partial=0 lost=0 max_group_records=2
 ```
+
+## Replication (milestone 11)
+
+Raw files: `docs/measurements/m11-kill9-leader.txt` and `docs/measurements/m11-kill9-follower.txt`,
+written by
+
+```sh
+sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-leader --kill leader --rounds 20 --seed 20261229 --writers 4 --users 2000 --friendships 10000 > docs/measurements/m11-kill9-leader.txt
+sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-follower --kill follower --rounds 20 --seed 20261229 --writers 4 --users 2000 --friendships 10000 > docs/measurements/m11-kill9-follower.txt
+```
+
+In each round a leader and a follower start, a writer writes through the leader and the named
+server is killed with `kill -9` after a seeded delay. Every round checks the leader store against
+every acknowledged write so far (`missing`) and the follower store against the leader store, every
+`user` and `friends` answer (`diverged`).
+
+- `--kill follower`: the leader runs with `--checkpoint-records 1000000` (the
+  `info leader_checkpoint_records` line), so it never checkpoints during a round and its log
+  still holds every record the killed follower missed, however fast the machine writes. The
+  follower is started again against the same, still running leader, the writer is stopped
+  without a leader restart, and once the follower is level with that leader run
+  the stores are compared. `snapshots` is the count of the restarted follower process: 0 means it
+  caught up by streaming the records it missed, with no snapshot.
+- `--kill leader`: odd rounds kill the leader under the running writer; even rounds stop the
+  writer first and wait until the follower is level, then kill the leader. `follower_lsn` is the
+  follower's `applied_lsn` once it has seen the leader go, `leader_lsn` the last LSN the leader
+  kept, read from the leader started on the crashed store, and `not_in_leader` counts users, user
+  lines and friend ids the follower store holds that the leader store lacks. A round fails when
+  `follower_lsn` is above `leader_lsn`, when `not_in_leader` is not 0, or, in an even round, when
+  the two LSNs differ. With equal LSNs the follower store is also compared line by line with the
+  leader store (`check=full`); otherwise only `not_in_leader` runs (`check=containment`). The raw
+  file shows `check=full` with equal LSNs in the 10 even rounds and `check=containment` with
+  `follower_lsn` below `leader_lsn` in the 10 odd rounds. A new follower process then installs a
+  snapshot of the restarted leader, and `snapshots` is its count.
+
+The `SUMMARY` lines of the raw files, leader first, copied whole:
+
+```text
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=20
+```
+
+```text
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=0
+```

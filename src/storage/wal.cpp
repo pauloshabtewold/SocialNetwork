@@ -106,6 +106,36 @@ enum class ImageCheck { Verify, Skip };
 //       Corruption naming the LSN and page when the CRC32 matches but an
 //       image is inconsistent, which only a writer bug or tampering can
 //       produce
+// post: Corruption naming the LSN and offset when a record whose CRC32
+//       matches carries a flag no writer sets
+Status checkFlags(std::span<const std::byte> record, std::uint32_t version,
+                  const std::string& path, Lsn lsn, std::uint64_t offset) {
+    if ((recordFlags(record, version) & ~kWalRecordMore) == 0) {
+        return Status::okStatus();
+    }
+    return Status(StatusCode::Corruption, path + ": log record " + std::to_string(lsn) +
+                                              " at offset " + std::to_string(offset) +
+                                              " has unknown flags " +
+                                              std::to_string(recordFlags(record, version)));
+}
+
+// post: Corruption naming the LSN and page when an image of record, whose
+//       CRC32 matches, is inconsistent with its checksum or page id
+Status checkImages(std::span<const std::byte> record, const std::string& path, Lsn lsn) {
+    const std::size_t count = getU32(record, kRecordCountOffset);
+    for (std::size_t i = 0; i < count; ++i) {
+        const PageId id = getU64(record, imageOffset(i));
+        const ConstPageSpan image(record.subspan(imageOffset(i) + 8, kPageSize).data(), kPageSize);
+        if (pageId(image) != id || !checksumMatches(image)) {
+            return Status(StatusCode::Corruption,
+                          path + ": log record " + std::to_string(lsn) +
+                              ": the image of page " + std::to_string(id) +
+                              " is inconsistent with its checksum or page id");
+        }
+    }
+    return Status::okStatus();
+}
+
 Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t offset,
                                  Lsn expected, ImageCheck check, std::uint32_t version) {
     std::array<std::byte, kWalRecordHeaderSize> header{};
@@ -139,23 +169,14 @@ Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t 
     }
     // A flag no writer sets in a record whose CRC32 matches is not a torn
     // write; cutting it as one could drop confirmed records after it.
-    if ((recordFlags(bytes, version) & ~kWalRecordMore) != 0) {
-        return Status(StatusCode::Corruption,
-                      path + ": log record " + std::to_string(expected) + " at offset " +
-                          std::to_string(offset) + " has unknown flags " +
-                          std::to_string(recordFlags(bytes, version)));
+    const Status flags = checkFlags(bytes, version, path, expected, offset);
+    if (!flags.ok()) {
+        return flags;
     }
-    if (check == ImageCheck::Skip) {
-        return RecordBytes(std::move(record));
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        const PageId id = getU64(bytes, imageOffset(i));
-        const ConstPageSpan image(bytes.subspan(imageOffset(i) + 8, kPageSize).data(), kPageSize);
-        if (pageId(image) != id || !checksumMatches(image)) {
-            return Status(StatusCode::Corruption,
-                          path + ": log record " + std::to_string(expected) +
-                              ": the image of page " + std::to_string(id) +
-                              " is inconsistent with its checksum or page id");
+    if (check == ImageCheck::Verify) {
+        const Status images = checkImages(bytes, path, expected);
+        if (!images.ok()) {
+            return images;
         }
     }
     return RecordBytes(std::move(record));
@@ -205,6 +226,38 @@ std::vector<PageImage> decodeImages(std::span<const std::byte> record) {
 
 }  // namespace
 
+Result<std::vector<ShippedRecord>> splitShipped(std::string_view bytes) {
+    std::vector<ShippedRecord> records;
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        const auto rest = std::as_bytes(std::span(bytes.data() + at, bytes.size() - at));
+        if (rest.size() < kWalRecordHeaderSize ||
+            getU32(rest, kRecordLengthOffset) < kWalRecordHeaderSize ||
+            getU32(rest, kRecordLengthOffset) > rest.size()) {
+            return Status(StatusCode::InvalidArgument,
+                          "a shipped batch holds no whole record at byte " + std::to_string(at));
+        }
+        const std::size_t length = getU32(rest, kRecordLengthOffset);
+        records.push_back({at, length, (getU32(rest, kRecordFlagsOffset) & kWalRecordMore) != 0});
+        at += length;
+    }
+    return records;
+}
+
+std::vector<PageId> shippedImageIds(std::string_view bytes,
+                                    const std::vector<ShippedRecord>& records) {
+    std::vector<PageId> ids;
+    for (const ShippedRecord& shipped : records) {
+        const auto record =
+            std::as_bytes(std::span(bytes.data() + shipped.offset, shipped.length));
+        const std::size_t count = getU32(record, kRecordCountOffset);
+        for (std::size_t i = 0; i < count; ++i) {
+            ids.push_back(getU64(record, imageOffset(i)));
+        }
+    }
+    return ids;
+}
+
 std::string walPathFor(const std::string& storePath) {
     return storePath + ".wal";
 }
@@ -244,6 +297,7 @@ WriteAheadLog::WriteAheadLog(WriteAheadLog&& other) noexcept
       closedEndOffset_(other.closedEndOffset_),
       groupRecordsCut_(other.groupRecordsCut_),
       formatVersion_(other.formatVersion_),
+      offsets_(std::move(other.offsets_)),
       beforeSyncHook_(std::move(other.beforeSyncHook_)) {}
 
 WriteAheadLog& WriteAheadLog::operator=(WriteAheadLog&& other) noexcept {
@@ -261,6 +315,7 @@ WriteAheadLog& WriteAheadLog::operator=(WriteAheadLog&& other) noexcept {
         closedEndOffset_ = other.closedEndOffset_;
         groupRecordsCut_ = other.groupRecordsCut_;
         formatVersion_ = other.formatVersion_;
+        offsets_ = std::move(other.offsets_);
         beforeSyncHook_ = std::move(other.beforeSyncHook_);
     }
     return *this;
@@ -334,6 +389,7 @@ Status WriteAheadLog::scanRecords() {
         if (!record.value().has_value()) {
             break;
         }
+        offsets_.push_back(endOffset_);
         endOffset_ += record.value()->size();
         if ((recordFlags(*record.value(), formatVersion_) & kWalRecordMore) == 0) {
             lastClosedLsn_ = nextLsn_;
@@ -405,6 +461,7 @@ Status WriteAheadLog::cutOpenGroup() {
     }
     groupRecordsCut_ = nextLsn_ - (lastClosedLsn_ + 1);
     nextLsn_ = lastClosedLsn_ + 1;
+    offsets_.resize(nextLsn_ - startLsn_);
     durableLsn_ = lastClosedLsn_;
     endOffset_ = closedEndOffset_;
     return syncFile(fd_.get(), path_);
@@ -469,18 +526,153 @@ Result<Lsn> WriteAheadLog::append(std::span<const PageImage> images, bool more) 
                                                static_cast<std::ptrdiff_t>(imageOffset(i) + 8));
     }
     putU32(bytes, 0, crc32(bytes.subspan(kRecordChecksumBytes)));
-    if (!writeFully(fd_.get(), record.data(), record.size(), static_cast<off_t>(endOffset_))) {
+    const Status written = writeRecordLocked(bytes, more);
+    if (!written.ok()) {
+        return written;
+    }
+    return lsn;
+}
+
+Status WriteAheadLog::writeRecordLocked(std::span<const std::byte> bytes, bool more) {
+    const Lsn lsn = nextLsn_;
+    if (!writeFully(fd_.get(), bytes.data(), bytes.size(), static_cast<off_t>(endOffset_))) {
         const int err = errno;
         return Status(StatusCode::IoError, path_ + ": cannot append log record " +
                                                std::to_string(lsn) + ": " + errnoText(err));
     }
-    endOffset_ += record.size();
+    offsets_.push_back(endOffset_);
+    endOffset_ += bytes.size();
     if (!more) {
         lastClosedLsn_ = lsn;
         closedEndOffset_ = endOffset_;
     }
     ++nextLsn_;
+    return Status::okStatus();
+}
+
+Status WriteAheadLog::checkRawLocked(std::span<const std::byte> record, Lsn lsn,
+                                     std::uint64_t offset) const {
+    const std::string where = path_ + ": shipped record for LSN " + std::to_string(lsn);
+    if (record.size() < kWalRecordHeaderSize) {
+        return Status(StatusCode::Corruption, where + " is shorter than a record header");
+    }
+    const std::uint32_t length = getU32(record, kRecordLengthOffset);
+    const std::uint32_t count = getU32(record, kRecordCountOffset);
+    if (count < 1 || count > kWalMaxImages || length != recordLength(count) ||
+        length != record.size()) {
+        return Status(StatusCode::Corruption, where + " has a bad length or image count");
+    }
+    if (getU32(record, 0) != crc32(record.subspan(kRecordChecksumBytes))) {
+        return Status(StatusCode::Corruption, where + " fails its CRC32");
+    }
+    if (getU64(record, kRecordLsnOffset) != lsn) {
+        return Status(StatusCode::InvalidArgument,
+                      where + " carries LSN " + std::to_string(getU64(record, kRecordLsnOffset)));
+    }
+    if (formatVersion_ < 2) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": a version " + std::to_string(formatVersion_) +
+                          " log takes no shipped records");
+    }
+    const Status status = checkFlags(record, formatVersion_, path_, lsn, offset);
+    if (!status.ok()) {
+        return status;
+    }
+    return checkImages(record, path_, lsn);
+}
+
+Status WriteAheadLog::checkShipped(std::string_view bytes,
+                                   const std::vector<ShippedRecord>& records) const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Lsn lsn = nextLsn_;
+    std::uint64_t offset = endOffset_;
+    for (const ShippedRecord& shipped : records) {
+        if (shipped.offset > bytes.size() || shipped.length > bytes.size() - shipped.offset) {
+            return Status(StatusCode::InvalidArgument,
+                          path_ + ": shipped record for LSN " + std::to_string(lsn) +
+                              " lies outside its batch");
+        }
+        const std::string_view raw = bytes.substr(shipped.offset, shipped.length);
+        const Status status =
+            checkRawLocked(std::as_bytes(std::span(raw.data(), raw.size())), lsn, offset);
+        if (!status.ok()) {
+            return status;
+        }
+        ++lsn;
+        offset += raw.size();
+    }
+    return Status::okStatus();
+}
+
+Result<Lsn> WriteAheadLog::appendRaw(std::string_view raw) {
+    const std::span<const std::byte> record = std::as_bytes(std::span(raw.data(), raw.size()));
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const Lsn lsn = nextLsn_;
+    Status status = checkRawLocked(record, lsn, endOffset_);
+    if (status.ok()) {
+        status = writeRecordLocked(record,
+                                   (getU32(record, kRecordFlagsOffset) & kWalRecordMore) != 0);
+    }
+    if (!status.ok()) {
+        return status;
+    }
     return lsn;
+}
+
+Result<Shippable> WriteAheadLog::readShippable(Lsn from, std::size_t maxBytes) const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Shippable shipped;
+    shipped.next = from;
+    shipped.last = from - 1;
+    if (from < startLsn_) {
+        shipped.needSnapshot = true;
+        return shipped;
+    }
+    if (from > nextLsn_) {
+        return Status(StatusCode::InvalidArgument,
+                      path_ + ": LSN " + std::to_string(from) + " is above the next LSN " +
+                          std::to_string(nextLsn_));
+    }
+    // Only records that are durable and inside a closed group may leave the
+    // leader: a follower must never hold what a leader crash could still cut.
+    const Lsn limit = std::min(durableLsn_, lastClosedLsn_);
+    Lsn lsn = from;
+    while (lsn <= limit) {
+        const std::uint64_t offset = offsets_[lsn - startLsn_];
+        const std::uint64_t end =
+            lsn + 1 < nextLsn_ ? offsets_[lsn + 1 - startLsn_] : endOffset_;
+        const std::size_t at = shipped.bytes.size();
+        shipped.bytes.resize(at + (end - offset));
+        const std::int64_t got = readFully(
+            fd_.get(), reinterpret_cast<std::byte*>(shipped.bytes.data() + at), end - offset,
+            static_cast<off_t>(offset));
+        if (got < 0 || static_cast<std::uint64_t>(got) != end - offset) {
+            const int err = got < 0 ? errno : EIO;
+            return Status(StatusCode::IoError, path_ + ": cannot read log record " +
+                                                   std::to_string(lsn) + ": " + errnoText(err));
+        }
+        const std::span<const std::byte> record =
+            std::as_bytes(std::span(shipped.bytes)).subspan(at);
+        const bool closes = (recordFlags(record, formatVersion_) & kWalRecordMore) == 0;
+        ++lsn;
+        if (closes) {
+            shipped.next = lsn;
+            if (shipped.bytes.size() >= maxBytes) {
+                break;
+            }
+        }
+    }
+    // A group cut short by the limit is dropped; it ships once it is closed.
+    std::size_t keep = 0;
+    if (shipped.next > from) {
+        const std::uint64_t lastEnd = shipped.next < nextLsn_
+                                          ? offsets_[shipped.next - startLsn_]
+                                          : endOffset_;
+        keep = static_cast<std::size_t>(lastEnd - offsets_[from - startLsn_]);
+    }
+    shipped.bytes.resize(keep);
+    shipped.last = shipped.next - 1;
+    return shipped;
 }
 
 // The target is read before the sync starts: a record appended while the

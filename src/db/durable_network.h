@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "db/transaction.h"
@@ -108,6 +109,30 @@ public:
     //       write version; it must not outlive this object
     Transaction begin();
 
+    // Replication: a leader reads its log groups and data file with these,
+    // which take only the store's latch shared; a follower applies what it
+    // received with applyShipped and installSnapshot, which hold this latch
+    // alone, rebuild the Network from the store's rows and bump the write
+    // version, so an open transaction on a follower can never commit over
+    // shipped changes.
+    // post: what DurableStore::shipRecords, snapshotData and nextLsn return
+    storage::Result<storage::Shippable> shipRecords(storage::Lsn from, std::size_t maxBytes);
+    storage::Result<storage::DurableStore::DataSnapshot> snapshotData();
+    storage::Lsn nextLsn() const;
+    // post: what DurableStore::applyShipped and installSnapshot return, the
+    //       Network rebuilt from the store's rows on Ok. When the store
+    //       failed after it began to change, so it refuses writes, or its
+    //       rows rebuild no Network: Corruption, the Network emptied, and
+    //       every later change, apply and commit on this object refused with
+    //       that Corruption until the store is reopened
+    storage::Status applyShipped(std::string_view bytes);
+    storage::Status installSnapshot(const std::string& snapshotPath, storage::Lsn nextLsn);
+    // post: Ok while the graph matches the store; the Corruption a failed
+    //       apply or install left otherwise, the one every change gets.
+    //       Takes the latch shared. The queries above still answer from the
+    //       emptied graph, so a server checks this before it answers
+    storage::Status brokenStatus() const;
+
     // post: what DurableStore::findUser, friendsOf, isFriend and verifyIndex
     //       return for the same store
     storage::Result<std::optional<storage::UserRow>> findUser(
@@ -127,12 +152,33 @@ private:
     // post: whether user a of the committed Network lists b; takes latch_
     //       shared
     bool committedFriends(std::size_t a, std::size_t b);
+    // post: the Network of rows, the users in file order; Corruption naming
+    //       path when a row's id is not its position
+    static storage::Result<Network> networkOf(const std::string& path,
+                                              std::vector<storage::UserRow>& rows);
+    // pre: latch_ held
+    // post: Ok, or the Corruption a failed publishRows left
+    storage::Status refuseBroken() const;
+    // pre: latch_ held alone; stored is what the store apply or install
+    //      returned, rows the rows it gave
+    // post: on Ok network_ rebuilt from rows, version_ bumped and stored
+    //       returned; markBroken's Corruption when the store now refuses
+    //       writes or rows rebuild no Network; stored otherwise
+    storage::Status publishRows(const storage::Status& stored,
+                                std::vector<storage::UserRow>& rows);
+    // pre: latch_ held alone
+    // post: network_ emptied, version_ bumped, broken_ set naming cause and
+    //       its Corruption returned
+    storage::Status markBroken(const storage::Status& cause);
 
     std::unique_ptr<storage::DurableStore> store_;
     Network network_;
     // Bumped under latch_ held alone by every change that commits: addUser,
-    // addFriendship, removeFriendship, replaceWith and a Transaction commit.
+    // addFriendship, removeFriendship, replaceWith, a Transaction commit,
+    // applyShipped and installSnapshot.
     std::uint64_t version_ = 0;
+    // Set under latch_ held alone by markBroken; read under latch_.
+    std::optional<std::string> broken_;
     mutable storage::SharedLatch latch_;
 };
 

@@ -125,6 +125,17 @@ int checkStoreForOpen(const std::string& store, std::ostream& err);
 //       line end, the one text checkStoreForOpen and a NotFound open print
 std::string noStoreLine(const std::string& store);
 
+// A follower server writes <store>.replica after it installs a snapshot, and
+// a store with that marker takes changes only from its leader: a local write
+// would make it diverge from the leader's history.
+// post: store + ".replica"
+std::string replicaPathFor(const std::string& store);
+
+// post: kExitOk when no replica marker is beside store; kExitUsage after
+//       '<command>: refused: <store>.replica marks a read-only follower
+//       store; write through the leader' on err when it is
+int refuseOnReplica(const std::string& store, const std::string& command, std::ostream& err);
+
 // post: the usage text, one line per argv form and shell command
 std::string usageText();
 
