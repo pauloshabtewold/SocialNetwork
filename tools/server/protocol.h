@@ -33,6 +33,9 @@ inline constexpr std::uint32_t kMaxRequestBytes = 65536;
 // groups --list on a large store prints every user id, so a client accepts
 // far larger frames than the server; the cap still bounds a corrupt length.
 inline constexpr std::uint32_t kMaxResponseBytes = 268435456;
+// A read buffer grows by at most this much before the bytes arrive, so a
+// peer that declares a large length and sends little holds little memory.
+inline constexpr std::size_t kReadChunkBytes = std::size_t{1} << 20;
 
 // Codes 0 to 4 are the graphstore CLI exit codes (tools/cli/commands.h).
 // Busy and network failure are failure classes an operator acts on

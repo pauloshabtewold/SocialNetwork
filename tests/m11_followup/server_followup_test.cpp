@@ -20,6 +20,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -480,6 +481,100 @@ TEST_F(FollowerEdges, UnopenableSnapshotBacksOffAndReportsOnce) {
     EXPECT_EQ(field(role, "broken"), std::optional<std::string>("no")) << role;
 }
 
+// A copy of the follower's store as a leader store with one more user; the
+// shipped batch from the follower's next LSN holds that user's records and
+// spans count LSNs.
+std::string extraUserBatch(const std::string& followerPath, const std::string& leaderPath,
+                           std::uint32_t& count) {
+    for (const std::string suffix : {"", ".wal", ".idx"}) {
+        if (std::filesystem::exists(followerPath + suffix)) {
+            std::filesystem::copy_file(followerPath + suffix, leaderPath + suffix);
+        }
+    }
+    auto opened = DurableStore::open(leaderPath);
+    EXPECT_TRUE(opened.ok()) << opened.status().message();
+    if (!opened.ok()) {
+        return {};
+    }
+    std::unique_ptr<DurableStore> leader = std::move(opened).value();
+    const graphstore::storage::Lsn from = leader->nextLsn();
+    EXPECT_TRUE(leader->addUser(UserRow{9, "Extra", 1990, 10009, {}}).ok());
+    auto shipped = leader->shipRecords(from, std::size_t{1} << 30);
+    EXPECT_TRUE(shipped.ok()) << shipped.status().message();
+    EXPECT_TRUE(leader->close().ok());
+    if (!shipped.ok()) {
+        return {};
+    }
+    count = static_cast<std::uint32_t>(shipped.value().next - from);
+    EXPECT_GT(count, 0u);
+    return shipped.value().bytes;
+}
+
+// T11: the subscription ends with the failure line when a batch announces
+// another number of records than it appended, and stays open when the
+// numbers agree; announced is the count the leader sends for the batch.
+class BatchCount : public FollowerEdges {
+protected:
+    struct Outcome {
+        bool closedEarly = false;
+        std::string role;
+        std::string err;
+    };
+
+    Outcome run(std::int64_t announcedDelta) {
+        std::uint32_t count = 0;
+        const std::string bytes =
+            extraUserBatch(path_, (dir_.path() / "leader.gsdb").string(), count);
+        Outcome outcome;
+        if (bytes.empty()) {
+            ADD_FAILURE() << "no batch to ship";
+            return outcome;
+        }
+        const auto announced = static_cast<std::uint32_t>(count + announcedDelta);
+        std::atomic<bool> closedEarly{false};
+        FakeLeader leader([&](int fd, const std::string&) {
+            if (served_++ > 0) {
+                return;
+            }
+            sendMessage(fd, graphstore::server::encodeRecords(announced, bytes));
+            // A follower that ends the subscription closes the socket, which
+            // reads as end of stream here within the wait.
+            pollfd p{fd, POLLIN, 0};
+            char byte = 0;
+            if (::poll(&p, 1, 1500) > 0 && ::recv(fd, &byte, 1, 0) <= 0) {
+                closedEarly = true;
+            }
+        });
+        ::testing::internal::CaptureStderr();
+        auto node = std::make_unique<FollowerNode>(path_, leader.port());
+        EXPECT_TRUE(waitFor([&] { return leader.subscriptions() >= 1; }, std::chrono::seconds(10)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1700));
+        outcome.role = node->role();
+        node->stop();
+        leader.stop();
+        outcome.err = ::testing::internal::GetCapturedStderr();
+        outcome.closedEarly = closedEarly.load();
+        return outcome;
+    }
+
+    std::atomic<int> served_{0};
+};
+
+TEST_F(BatchCount, CountAboveRecordsEndsSubscription) {
+    const Outcome outcome = run(1);
+    ASSERT_FALSE(HasFailure());
+    EXPECT_TRUE(outcome.closedEarly) << outcome.err;
+    EXPECT_EQ(countOf(outcome.err, "records and held"), 1u) << outcome.err;
+    EXPECT_EQ(field(outcome.role, "broken"), std::optional<std::string>("no")) << outcome.role;
+}
+
+TEST_F(BatchCount, MatchingCountKeepsSubscription) {
+    const Outcome outcome = run(0);
+    ASSERT_FALSE(HasFailure());
+    EXPECT_FALSE(outcome.closedEarly) << outcome.err;
+    EXPECT_EQ(countOf(outcome.err, "records and held"), 0u) << outcome.err;
+}
+
 // One leader server over a store whose data file is above 4 MiB.
 class SnapshotSlot : public ::testing::Test {
 protected:
@@ -529,9 +624,9 @@ protected:
         }
     }
 
-    // post: a socket past the greeting that sent 'repl-follow - 1'; with
-    //       small, the smallest receive buffer
-    int subscribe(bool small) {
+    // post: a socket past the greeting that sent request; with small, the
+    //       smallest receive buffer
+    int subscribe(bool small, const std::string& request = "repl-follow - 1") {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         raw_.push_back(fd);
         if (small) {
@@ -548,7 +643,7 @@ protected:
         EXPECT_EQ(graphstore::server::readFrame(fd, std::size_t{1} << 20, -1, greeting, 5000),
                   IoResult::Ok);
         EXPECT_EQ(graphstore::server::sendAll(
-                      fd, graphstore::server::encodeRequest("repl-follow - 1")),
+                      fd, graphstore::server::encodeRequest(request)),
                   IoResult::Ok);
         return fd;
     }
@@ -591,6 +686,19 @@ TEST_F(SnapshotSlot, OneSnapshotCopyAtATime) {
     ::close(stuck);
     raw_[0] = -1;
     EXPECT_EQ(nextKind(waiting, 10000), 2);
+}
+
+// T10: a leader streams to a repl-follow request whose first word follows a
+// space or whose words are split by a carriage return, as answer() splits
+// them, rather than answering that it is not a leader.
+TEST_F(SnapshotSlot, LeaderStreamsRequestSplitLikeAnswer) {
+    for (const std::string request : {" repl-follow - 1", "repl-follow\r- 1"}) {
+        const int fd = subscribe(false, request);
+        EXPECT_EQ(nextKind(fd, 5000), 2) << "request '" << request << "'";
+        // Frees the one snapshot copy for the next request.
+        ::close(fd);
+        raw_.back() = -1;
+    }
 }
 
 }  // namespace

@@ -373,6 +373,10 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
             auto wrapped = wrapServer(fd, *tls_, wakeRead_, handshakeMs);
             if (auto* tlsStream = std::get_if<std::unique_ptr<Stream>>(&wrapped)) {
                 stream = std::move(*tlsStream);
+                const std::lock_guard<std::mutex> lock(tlsErrorMutex_);
+                lastTlsError_.clear();
+            } else if (!stopping_.load()) {
+                reportTlsError(std::get<std::string>(wrapped));
             }
         }
     } else if (idle >= 0 && !setNonBlocking(fd, true)) {
@@ -397,6 +401,24 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
     done->store(true);
     const std::lock_guard<std::mutex> lock(slotsMutex_);
     --liveConnections_;
+}
+
+// The reason comes from this side's TLS library and handshake bounds, never
+// from peer bytes. Digits are dropped from the dedupe key because a timeout
+// names the milliseconds left, which differ on every silent peer.
+void Server::reportTlsError(const std::string& reason) {
+    std::string key;
+    for (const char c : reason) {
+        if (c < '0' || c > '9') {
+            key += c;
+        }
+    }
+    const std::lock_guard<std::mutex> lock(tlsErrorMutex_);
+    if (key == lastTlsError_) {
+        return;
+    }
+    lastTlsError_ = key;
+    std::cerr << options_.host << ":" << port_ << ": TLS connection refused: " << reason << "\n";
 }
 
 std::uint32_t Server::idleSeconds() const {
@@ -495,8 +517,11 @@ std::optional<int> Server::serveRequests(Stream& stream) {
         // From here the connection carries the replication stream, which the
         // request idle timeout does not cover and which ends with a plain
         // close.
-        if (options_.leader && payload.rfind("repl-follow", 0) == 0 &&
-            (payload.size() == 11 || payload[11] == ' ' || payload[11] == '\t')) {
+        // Decided on the first word as answer() splits it, so a request that
+        // answer would read as repl-follow is never told this server is not a
+        // leader.
+        const std::vector<std::string> words = cli::splitWords(payload);
+        if (options_.leader && !words.empty() && words[0] == "repl-follow") {
             streamToFollower(stream, session_, epoch_, payload, wakeRead_,
                              options_.replSendTimeoutMs, snapshotSlot_);
             ++requestsServed_;

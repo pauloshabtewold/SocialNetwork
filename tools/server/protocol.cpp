@@ -140,14 +140,17 @@ namespace {
 // post: readExact with each wait given waitMs() milliseconds
 template <typename WaitMs>
 IoResult readLoop(int fd, std::size_t n, int wakeFd, std::string& out, WaitMs waitMs) {
-    out.assign(n, '\0');
+    out.clear();
     std::size_t got = 0;
     while (got < n) {
         const IoResult ready = waitReadable(fd, wakeFd, waitMs());
         if (ready != IoResult::Ok) {
             return ready;
         }
-        const ssize_t r = ::recv(fd, out.data() + got, n - got, 0);
+        if (out.size() == got) {
+            out.resize(got + std::min(n - got, kReadChunkBytes));
+        }
+        const ssize_t r = ::recv(fd, out.data() + got, out.size() - got, 0);
         if (r > 0) {
             got += static_cast<std::size_t>(r);
         } else if (r == 0) {
