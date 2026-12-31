@@ -1,16 +1,29 @@
 # graphstore_server_core: the GSP1 protocol, the server and the client behind
 # graphstore_server, graphstore_client and graphstore_loadgen. It serves a
 # DurableNetwork through graphstore_cli_core and uses only the C++ standard
-# library and POSIX sockets; the socket headers are allowed under tools/server
-# only, so the engine under src/ never gains them.
+# library and POSIX sockets, plus the system TLS library in the opt-in TLS
+# build; the socket headers are allowed under tools/server only, so the engine
+# under src/ never gains them.
 add_library(graphstore_server_core STATIC
   protocol.cpp protocol.h
   server.cpp server.h
   client.cpp client.h
   replication.cpp replication.h
+  auth.cpp auth.h
+  stream.cpp stream.h
+  tls_stream.h
 )
 target_include_directories(graphstore_server_core PUBLIC ${PROJECT_SOURCE_DIR}/tools/server)
 target_link_libraries(graphstore_server_core PUBLIC graphstore_cli_core)
+# TLS is compiled in only with -DGRAPHSTORE_TLS=ON; the default build gets the
+# stub that refuses every TLS call, so it links nothing beyond the C++
+# standard library and the OS.
+if(GRAPHSTORE_TLS)
+  target_sources(graphstore_server_core PRIVATE tls/tls_stream.cpp)
+  target_link_libraries(graphstore_server_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+else()
+  target_sources(graphstore_server_core PRIVATE tls_stub.cpp)
+endif()
 graphstore_target_warnings(graphstore_server_core)
 
 # graphstore_server and graphstore_client: the programs over

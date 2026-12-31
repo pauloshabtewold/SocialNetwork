@@ -1,7 +1,8 @@
 // graphstore_client: sends graphstore commands to a running graphstore_server.
 //
-//   graphstore_client [--host H] --port P <command> [args]
-//   graphstore_client [--host H] --port P
+//   graphstore_client [--host H] --port P [--token-file F] [--allow-plaintext-auth]
+//                     [--tls-ca F] <command> [args]
+//   graphstore_client [--host H] --port P [same flags]
 //
 // With a command it prints the server's stdout and stderr for that command
 // unchanged and exits with its code, so a script can swap graphstore for
@@ -12,26 +13,38 @@
 // holding a space does not. Without a command it reads commands from stdin like
 // graphstore shell: blank lines and lines starting with # are skipped, quit or
 // exit ends it, and each stderr line of a failed command is prefixed with
-// 'error <command>: '. The flags come before the command words.
+// 'error <command>: '. The flags come before the command words. --token-file
+// sends the token in that file after the greeting and is refused without
+// --tls-ca unless --allow-plaintext-auth is given; --tls-ca, in a build
+// configured with -DGRAPHSTORE_TLS=ON only, makes the connection TLS with the
+// server's certificate checked against that CA and the dialed address. The
+// token is read from the file only, so it never appears in argv or output.
 //
 // Exit codes: the command's code (0 to 4) for one command; 0, or 1 when a
-// command failed, for stdin; 2 usage; 5 the server is at its connection cap;
-// 6 a connection or protocol failure.
+// command failed, for stdin; 2 usage, a refused token file, a token over
+// plaintext without --allow-plaintext-auth or --tls-ca in a build without
+// TLS; 5 the server is at its connection cap, over TLS too, where the
+// server's plaintext busy frame comes before any handshake; 6 a connection,
+// TLS or protocol failure.
 
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <signal.h>
 
+#include "auth.h"
 #include "bench_data.h"
 #include "client.h"
 #include "commands.h"
 #include "protocol.h"
+#include "tls_stream.h"
 
 namespace {
 
@@ -47,12 +60,16 @@ using graphstore::server::Response;
 struct Args {
     std::string host = "127.0.0.1";
     std::uint16_t port = 0;
+    std::string tokenFile;
+    bool allowPlaintextAuth = false;
+    graphstore::server::ClientOptions options;
     std::vector<std::string> words;
 };
 
 // post: the usage line on stderr and kExitUsage
 int usage() {
-    std::cerr << "usage: graphstore_client [--host H] --port P [command words...]\n";
+    std::cerr << "usage: graphstore_client [--host H] --port P [--token-file F]"
+                 " [--allow-plaintext-auth] [--tls-ca F] [command words...]\n";
     return kExitUsage;
 }
 
@@ -60,27 +77,37 @@ int usage() {
 //       words after them; nothing for any other argv
 std::optional<Args> parseArgs(int argc, char** argv) {
     Args args;
-    bool seenHost = false;
-    bool seenPort = false;
+    std::set<std::string> seen;
     int i = 1;
-    for (; i < argc && std::string(argv[i]).rfind("--", 0) == 0; i += 2) {
+    while (i < argc && std::string(argv[i]).rfind("--", 0) == 0) {
+        const std::string flag = argv[i];
+        if (!seen.insert(flag).second) {
+            return std::nullopt;
+        }
+        if (flag == "--allow-plaintext-auth") {
+            args.allowPlaintextAuth = true;
+            i += 1;
+            continue;
+        }
         if (i + 1 >= argc) {
             return std::nullopt;
         }
-        const std::string flag = argv[i];
         const std::string value = argv[i + 1];
         const std::optional<std::uint64_t> number = graphstore::benchdata::parseWhole(value);
-        if (flag == "--host" && !seenHost && graphstore::server::isIpv4Literal(value)) {
+        if (flag == "--host" && graphstore::server::isIpv4Literal(value)) {
             args.host = value;
-            seenHost = true;
-        } else if (flag == "--port" && !seenPort && number && *number <= kMaxPort) {
+        } else if (flag == "--port" && number && *number <= kMaxPort) {
             args.port = static_cast<std::uint16_t>(*number);
-            seenPort = true;
+        } else if (flag == "--token-file" && !value.empty()) {
+            args.tokenFile = value;
+        } else if (flag == "--tls-ca" && !value.empty()) {
+            args.options.tls.caFile = value;
         } else {
             return std::nullopt;
         }
+        i += 2;
     }
-    if (!seenPort) {
+    if (!seen.contains("--port")) {
         return std::nullopt;
     }
     args.words.assign(argv + i, argv + argc);
@@ -147,14 +174,36 @@ int runSession(Connection& connection) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::optional<Args> args = parseArgs(argc, argv);
+    std::optional<Args> args = parseArgs(argc, argv);
     if (!args) {
         return usage();
+    }
+    if (args->options.tls.clientEnabled() && !graphstore::server::tlsBuilt()) {
+        std::cerr << "graphstore_client: " << graphstore::server::kTlsNotBuilt << "\n";
+        return kExitUsage;
+    }
+    // Refused before any socket exists, so no token crosses a plaintext
+    // connection by accident.
+    if (!args->tokenFile.empty() && !args->options.tls.clientEnabled() &&
+        !args->allowPlaintextAuth) {
+        std::cerr << "graphstore_client: refused: --token-file sends the token in plaintext; use"
+                     " TLS (--tls-ca, built with -DGRAPHSTORE_TLS=ON) or pass"
+                     " --allow-plaintext-auth\n";
+        return kExitUsage;
+    }
+    if (!args->tokenFile.empty()) {
+        auto loaded = graphstore::server::loadTokenFile(args->tokenFile);
+        if (loaded.index() == 1) {
+            std::cerr << "graphstore_client: " << std::get<1>(loaded) << "\n";
+            return kExitUsage;
+        }
+        args->options.token = std::move(std::get<0>(loaded));
     }
     // A server that closes mid-request must not kill the client; the socket
     // also suppresses SIGPIPE itself where the OS allows.
     signal(SIGPIPE, SIG_IGN);
-    std::variant<Connection, ClientError> opened = Connection::open(args->host, args->port);
+    std::variant<Connection, ClientError> opened =
+        Connection::open(args->host, args->port, args->options);
     if (const ClientError* error = std::get_if<ClientError>(&opened)) {
         std::cerr << error->message << "\n";
         return error->code;

@@ -136,6 +136,10 @@ holds exits with 4 and names the store.
   [tools/server/README.md](tools/server/README.md). A follower store, one with
   `<store>.replica` beside it, takes no local write: the CLI refuses its writes and `load`, and
   the server refuses to start on it without `--follow-host`.
+- `--token-file F` on the server and on `graphstore_client` (`--follow-token-file F` on a
+  follower) requires a pre-shared token read from a file, and is refused over plaintext unless
+  `--allow-plaintext-auth` is given; in a build configured with `-DGRAPHSTORE_TLS=ON`,
+  `--tls-cert` and `--tls-key` serve TLS and `--tls-ca` (`--follow-tls-ca`) checks the server.
 - `graphstore_loadgen` drives the server from several connections: timed read and mixed runs, and
   a writer for the `kill -9` loop.
 
@@ -198,6 +202,7 @@ tests/                GoogleTest suites, test data, sanitizer canaries, include 
 tests/storage/        GoogleTest suites for the page store (graphstore_storage_tests)
 tests/server_tools/   server protocol and server tests, program smokes and milestone 8 docs checks
 tests/m9_hardening/   no-create open and server idle timeout tests and program smokes
+tests/m12_auth/       token, TLS and TLS library guard tests and program smokes
 tests/m11_repl/       log shipping, follower apply and leader-follower server tests and smokes
 tests/m10_txn/        log group, transaction, shell and server transaction tests and smokes
 tests/docs_m9_m12/    README checks and the trace of docs/measurements-m9-m12.md to its raw files
@@ -215,7 +220,8 @@ tools/lookup/         graphstore_lookup, which times lookups with and without th
                       graphstore_read_threads, which times them from several threads
 .github/              GitHub Actions workflows: ci.yml with the ASan and UBSan job, gcc
                       Release job and ThreadSanitizer job; baseline.yml, which builds and
-                      tests the opt-in SQLite and map baseline
+                      tests the opt-in SQLite and map baseline; tls.yml, which builds and
+                      tests the opt-in TLS build
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
 ```
@@ -518,13 +524,19 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
     `kill -9` loops of the leader and of the follower are in
     [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md), explained in
     [part 9 of the study guide](docs/study-guide/09-replication.md).
+12. Authentication and TLS (done): `--token-file` makes every client, a follower included, send a
+    pre-shared token first, compared in constant time and refused over plaintext unless
+    `--allow-plaintext-auth` is given, and an opt-in `-DGRAPHSTORE_TLS=ON` build serves TLS with
+    `--tls-cert` and `--tls-key`; the checks on the real programs are in
+    [docs/measurements-m9-m12.md](docs/measurements-m9-m12.md).
 
 ## Limits
 
 - no GUI: the Qt app was dropped and is kept in git history; the demo is the `graphstore` CLI
   shell
-- no networking beyond `graphstore_server`: one TCP listener with its own protocol, no TLS, no
-  authentication and no remote load
+- no networking beyond `graphstore_server`: one TCP listener with its own protocol; TLS only in
+  the opt-in `-DGRAPHSTORE_TLS=ON` build, no authentication unless a token file is given, and no
+  remote load
 - the server closes a connection that sends no request for its idle timeout (`--idle-timeout`,
   default in `tools/server/README.md`), so a client that waits longer between requests must
   reconnect

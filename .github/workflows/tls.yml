@@ -1,0 +1,45 @@
+# One Linux job: tls (gcc, Release) builds the opt-in TLS build
+# (-DGRAPHSTORE_TLS=ON, graphstore_server and graphstore_client with TLS)
+# against the runner's libssl-dev, checks that the ON-only M12_TLS_ tests are
+# registered, and runs the M12_ tests and the M8_ server tests, which prove
+# that a TLS build serves plaintext exactly as the default build does. It
+# lives in its own file because M12_opensslGuard fails when ci.yml or
+# baseline.yml name the TLS option or its library, which keeps the default
+# jobs free of it.
+# actions/checkout is pinned to a commit SHA and keeps no token on disk.
+name: tls
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tls:
+    runs-on: ubuntu-latest
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install ninja and the TLS library
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+      - name: Configure (Release, TLS on, warnings as errors)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_TLS=ON -DGRAPHSTORE_WERROR=ON
+      - name: Build
+        run: cmake --build build -j2
+      - name: TLS tests are registered
+        run: |
+          ctest --test-dir build -N -R '^M12_TLS_' | tee tls-tests.txt
+          if ! grep -q 'M12_TLS_' tls-tests.txt; then
+            echo "no M12_TLS_ test is registered with GRAPHSTORE_TLS=ON" >&2
+            exit 1
+          fi
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -R '^(M12_|M8_)'

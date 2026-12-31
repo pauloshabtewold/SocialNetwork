@@ -5,11 +5,14 @@
 // graphstore_loadgen.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
 
 #include "protocol.h"
+#include "stream.h"
+#include "tls_stream.h"
 
 namespace graphstore::server {
 
@@ -19,6 +22,22 @@ namespace graphstore::server {
 struct ClientError {
     int code = kExitProtocol;
     std::string message;
+};
+
+// How a connection reaches its server beyond host and port.
+struct ClientOptions {
+    // Sent as 'auth <token>' right after the greeting; empty sends none.
+    std::string token;
+    // With caFile, the connection is TLS and the server's certificate must
+    // chain to it and name the dialed address.
+    TlsConfig tls;
+    // The connect, the greeting read and the auth answer each give up after
+    // timeoutMs (-1 waits without limit), and every wait of open ends as
+    // soon as wakeFd (-1 for none) is readable.
+    int timeoutMs = -1;
+    int wakeFd = -1;
+    // The TLS handshake ends after handshakeTimeoutMs (-1 for no limit).
+    int handshakeTimeoutMs = kClientHandshakeTimeoutMs;
 };
 
 // One connection that has passed the greeting. Movable, not copyable; closes
@@ -40,6 +59,14 @@ public:
     static std::variant<Connection, ClientError> open(const std::string& host,
                                                       std::uint16_t port, int timeoutMs,
                                                       int wakeFd);
+
+    // post: open over TLS when options.tls has a caFile, and after the
+    //       greeting the auth line when options.token is set; a refused auth
+    //       or a failed or timed-out handshake is a code 6 error naming the
+    //       server
+    static std::variant<Connection, ClientError> open(const std::string& host,
+                                                      std::uint16_t port,
+                                                      const ClientOptions& options);
 
     Connection(Connection&& other) noexcept;
     Connection& operator=(Connection&& other) noexcept;
@@ -66,12 +93,15 @@ public:
 
 private:
     Connection(int fd, std::string where);
+    void closeAll();
     // post: the next response frame on fd_, decoded; nothing with error set
     //       otherwise, and in io what the frame read returned
     std::optional<Response> receive(ClientError& error, int timeoutMs = -1, int wakeFd = -1,
                                     IoResult* io = nullptr);
 
     int fd_ = -1;
+    // The stream over fd_: plain, or TLS once the handshake is done.
+    std::unique_ptr<Stream> stream_;
     // '<host>:<port>', the name every error message gives the server.
     std::string where_;
 };

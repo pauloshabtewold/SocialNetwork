@@ -29,6 +29,8 @@
 #include <thread>
 
 #include "commands.h"
+#include "stream.h"
+#include "tls_stream.h"
 
 namespace graphstore::server {
 
@@ -94,8 +96,8 @@ std::optional<ReplMessage> decodeReplMessage(std::string_view out);
 //       line use
 std::string epochText(std::uint64_t epoch);
 
-// pre: request is the 'repl-follow ...' line the connection on fd sent
-// post: the follower on fd streamed until it goes away, a send makes no
+// pre: request is the 'repl-follow ...' line the connection on stream sent
+// post: the follower on stream streamed until it goes away, a send makes no
 //       progress for sendTimeoutMs, wakeFd is readable or the store fails.
 //       Every send polls wakeFd, so stop() ends the stream at once. A stream
 //       that has nothing to ship sends a heartbeat at once and then every
@@ -105,9 +107,16 @@ std::string epochText(std::uint64_t epoch);
 //       its whole transfer, however slowly the follower reads; a stream that
 //       finds the slot taken waits, in no set order, checking wakeFd and the
 //       follower socket every kReplPollMs
-void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
+void streamToFollower(Stream& stream, cli::Session& session, std::uint64_t epoch,
                       std::string_view request, int wakeFd, int sendTimeoutMs,
                       std::mutex& snapshotSlot);
+
+// How a follower reaches its leader: the leader's token, sent in the auth
+// line after the greeting, and the CA its TLS certificate must chain to.
+struct FollowerOptions {
+    std::string token;
+    TlsConfig tls;
+};
 
 struct FollowerStatus {
     // '<host>:<port>' of the leader.
@@ -145,7 +154,8 @@ struct FollowerStatus {
 // Not copyable or movable: the thread points at it.
 class Follower {
 public:
-    Follower(Server& server, std::string store, std::string host, std::uint16_t port);
+    Follower(Server& server, std::string store, std::string host, std::uint16_t port,
+             FollowerOptions options = {});
     Follower(const Follower&) = delete;
     Follower& operator=(const Follower&) = delete;
     Follower(Follower&&) = delete;
@@ -180,6 +190,7 @@ private:
     const std::string store_;
     const std::string host_;
     const std::uint16_t port_;
+    const FollowerOptions options_;
     int wakeRead_ = -1;
     int wakeWrite_ = -1;
     std::thread thread_;

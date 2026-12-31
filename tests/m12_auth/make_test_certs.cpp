@@ -1,0 +1,170 @@
+// graphstore_make_test_certs: writes test certificates for the TLS tests.
+//
+//   graphstore_make_test_certs <dir>
+//
+// Writes into <dir>: ca.pem (a self-signed CA), server.pem (a server
+// certificate signed by that CA with subjectAltName IP 127.0.0.1),
+// server.key (its private key, mode 0600) and other-ca.pem (a second,
+// unrelated self-signed CA). Keys are EC P-256 made with EVP_PKEY_Q_keygen.
+// Only APIs present in OpenSSL 3.0 and 4.0 are used. Prints nothing on
+// success and never prints key or certificate bytes; exits 1 naming the
+// step that failed, 2 on usage.
+
+#include <cstdio>
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+
+namespace {
+
+struct KeyFree {
+    void operator()(EVP_PKEY* key) const { EVP_PKEY_free(key); }
+};
+struct CertFree {
+    void operator()(X509* cert) const { X509_free(cert); }
+};
+using Key = std::unique_ptr<EVP_PKEY, KeyFree>;
+using Cert = std::unique_ptr<X509, CertFree>;
+
+int fail(const std::string& step) {
+    std::cerr << "graphstore_make_test_certs: " << step << " failed\n";
+    return 1;
+}
+
+Key newKey() {
+    return Key(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"));
+}
+
+// post: ext added to cert, made in the context of issuer and cert
+bool addExt(X509* cert, X509* issuer, int nid, const char* value) {
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, issuer, cert, nullptr, nullptr, 0);
+    X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, value);
+    if (ext == nullptr) {
+        return false;
+    }
+    const bool added = X509_add_ext(cert, ext, -1) == 1;
+    X509_EXTENSION_free(ext);
+    return added;
+}
+
+// post: a certificate for key with common name cn, signed by issuerKey under
+//       issuer's subject (self-signed when issuer is null)
+Cert makeCert(EVP_PKEY* key, const char* cn, long serial, X509* issuer, EVP_PKEY* issuerKey,
+              bool ca) {
+    Cert cert(X509_new());
+    if (!cert || X509_set_version(cert.get(), 2) != 1 ||
+        ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), serial) != 1 ||
+        X509_gmtime_adj(X509_getm_notBefore(cert.get()), -3600) == nullptr ||
+        X509_gmtime_adj(X509_getm_notAfter(cert.get()), 30L * 24 * 3600) == nullptr ||
+        X509_set_pubkey(cert.get(), key) != 1) {
+        return nullptr;
+    }
+    X509_NAME* name = X509_get_subject_name(cert.get());
+    if (X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>(cn), -1, -1, 0) != 1) {
+        return nullptr;
+    }
+    X509* signer = issuer != nullptr ? issuer : cert.get();
+    if (X509_set_issuer_name(cert.get(), X509_get_subject_name(signer)) != 1) {
+        return nullptr;
+    }
+    bool ok = addExt(cert.get(), signer, NID_subject_key_identifier, "hash");
+    if (ca) {
+        ok = ok && addExt(cert.get(), signer, NID_basic_constraints, "critical,CA:TRUE") &&
+             addExt(cert.get(), signer, NID_key_usage, "critical,keyCertSign,cRLSign");
+    } else {
+        ok = ok && addExt(cert.get(), signer, NID_authority_key_identifier, "keyid") &&
+             addExt(cert.get(), signer, NID_basic_constraints, "critical,CA:FALSE") &&
+             addExt(cert.get(), signer, NID_key_usage, "critical,digitalSignature") &&
+             addExt(cert.get(), signer, NID_ext_key_usage, "serverAuth") &&
+             addExt(cert.get(), signer, NID_subject_alt_name, "IP:127.0.0.1");
+    }
+    if (!ok || X509_sign(cert.get(), issuerKey, EVP_sha256()) == 0) {
+        return nullptr;
+    }
+    return cert;
+}
+
+bool writeCert(const std::string& path, X509* cert) {
+    std::FILE* file = std::fopen(path.c_str(), "w");
+    if (file == nullptr) {
+        return false;
+    }
+    const bool written = PEM_write_X509(file, cert) == 1;
+    return std::fclose(file) == 0 && written;
+}
+
+// post: key written to path as PEM with mode 0600
+bool writeKey(const std::string& path, EVP_PKEY* key) {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    if (::fchmod(fd, 0600) != 0) {
+        ::close(fd);
+        return false;
+    }
+    std::FILE* file = ::fdopen(fd, "w");
+    if (file == nullptr) {
+        ::close(fd);
+        return false;
+    }
+    const bool written =
+        PEM_write_PrivateKey(file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+    return std::fclose(file) == 0 && written;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "usage: graphstore_make_test_certs <dir>\n";
+        return 2;
+    }
+    const std::string dir = argv[1];
+
+    const Key caKey = newKey();
+    const Key serverKey = newKey();
+    const Key otherKey = newKey();
+    if (!caKey || !serverKey || !otherKey) {
+        return fail("EVP_PKEY_Q_keygen");
+    }
+    const Cert ca = makeCert(caKey.get(), "graphstore test CA", 1, nullptr, caKey.get(), true);
+    if (!ca) {
+        return fail("CA certificate");
+    }
+    const Cert server =
+        makeCert(serverKey.get(), "127.0.0.1", 2, ca.get(), caKey.get(), false);
+    if (!server) {
+        return fail("server certificate");
+    }
+    const Cert other =
+        makeCert(otherKey.get(), "graphstore other test CA", 3, nullptr, otherKey.get(), true);
+    if (!other) {
+        return fail("other CA certificate");
+    }
+    if (!writeCert(dir + "/ca.pem", ca.get())) {
+        return fail("write ca.pem");
+    }
+    if (!writeCert(dir + "/server.pem", server.get())) {
+        return fail("write server.pem");
+    }
+    if (!writeKey(dir + "/server.key", serverKey.get())) {
+        return fail("write server.key");
+    }
+    if (!writeCert(dir + "/other-ca.pem", other.get())) {
+        return fail("write other-ca.pem");
+    }
+    return 0;
+}

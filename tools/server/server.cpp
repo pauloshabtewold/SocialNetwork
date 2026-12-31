@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include "auth.h"
 
 namespace graphstore::server {
 
@@ -89,6 +92,31 @@ bool setNonBlocking(int fd, bool nonBlocking) {
 // A peer whose request broke the protocol gets this long to read the error
 // frame before its socket is closed.
 constexpr int kErrorLingerMs = 1000;
+
+// The first byte a TLS client sends opens a handshake record.
+constexpr unsigned char kTlsHandshakeRecord = 0x16;
+
+// A plaintext client sends the four magic bytes and waits for the greeting,
+// while a TLS handshake waits for a fifth byte of record header, so neither
+// side would ever move; peeking at the first byte tells them apart.
+// post: whether the first byte waiting on fd (within waitMs, -1 for no
+//       limit, or until wakeFd is readable) is not a TLS handshake record
+bool plaintextPeer(int fd, int wakeFd, int waitMs) {
+    std::array<pollfd, 2> fds{};
+    fds[0].fd = fd;
+    fds[0].events = POLLIN;
+    fds[1].fd = wakeFd;
+    fds[1].events = POLLIN;
+    int ready = -1;
+    do {
+        ready = ::poll(fds.data(), fds.size(), waitMs);
+    } while (ready < 0 && errno == EINTR);
+    if (ready <= 0 || (fds[1].revents & POLLIN) != 0) {
+        return false;
+    }
+    unsigned char first = 0;
+    return ::recv(fd, &first, 1, MSG_PEEK) == 1 && first != kTlsHandshakeRecord;
+}
 
 // post: whether words names a command that changes the store; those hold the
 //       gate alone because user and stats read network() without a latch. A
@@ -151,6 +179,14 @@ std::variant<std::unique_ptr<Server>, std::string> Server::start(cli::Session& s
     if (::inet_pton(AF_INET, options.host.c_str(), &address.sin_addr) != 1) {
         return where + ": not an IPv4 address";
     }
+    std::shared_ptr<TlsContext> tls;
+    if (options.tls.serverEnabled()) {
+        auto made = makeServerTls(options.tls);
+        if (const auto* refused = std::get_if<std::string>(&made)) {
+            return *refused;
+        }
+        tls = std::get<std::shared_ptr<TlsContext>>(made);
+    }
     const int listenFd = listenOn(address, where, error);
     if (listenFd < 0) {
         return error;
@@ -176,18 +212,20 @@ std::variant<std::unique_ptr<Server>, std::string> Server::start(cli::Session& s
         return error;
     }
     return std::unique_ptr<Server>(
-        new Server(session, options, listenFd, wake[0], wake[1], ntohs(bound.sin_port)));
+        new Server(session, options, listenFd, wake[0], wake[1], ntohs(bound.sin_port),
+                   std::move(tls)));
 }
 
 Server::Server(cli::Session& session, const ServerOptions& options, int listenFd, int wakeRead,
-               int wakeWrite, std::uint16_t port)
+               int wakeWrite, std::uint16_t port, std::shared_ptr<TlsContext> tls)
     : session_(session),
       options_(options),
       listenFd_(listenFd),
       wakeRead_(wakeRead),
       wakeWrite_(wakeWrite),
       port_(port),
-      epoch_(options.leader ? drawEpoch() : 0) {}
+      epoch_(options.leader ? drawEpoch() : 0),
+      tls_(std::move(tls)) {}
 
 Server::~Server() {
     stop();
@@ -312,7 +350,46 @@ bool Server::acceptOne() {
 
 // post: fd served and closed, *done set and the connection's slot freed
 void Server::serveConnection(int fd, std::atomic<bool>* done) {
-    const std::optional<int> lingerMs = converse(fd);
+    std::unique_ptr<Stream> stream;
+    std::optional<int> lingerMs;
+    // The plaintext check and the handshake share one deadline set at
+    // accept, so a peer that never completes a handshake holds the slot for
+    // at most one idle timeout.
+    const int idle = idleMs();
+    const auto accepted = std::chrono::steady_clock::now();
+    const auto left = [&]() -> int {
+        if (idle < 0) {
+            return -1;
+        }
+        const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - accepted)
+                               .count();
+        return spent >= idle ? 0 : static_cast<int>(idle - spent);
+    };
+    if (tls_ && plaintextPeer(fd, wakeRead_, idle)) {
+        // A plaintext client reads this frame as its greeting and reports it.
+        sendAll(fd, encodeResponse({kExitProtocol, "",
+                                    "protocol: this server takes TLS connections only\n"}));
+        lingerMs = kErrorLingerMs;
+    } else if (tls_) {
+        // The handshake gets only what is left of the idle timeout, so a
+        // peer that never speaks TLS holds the thread no longer than an idle
+        // one; none left closes the connection at once.
+        const int handshakeMs = left();
+        if (handshakeMs != 0) {
+            auto wrapped = wrapServer(fd, *tls_, wakeRead_, handshakeMs);
+            if (auto* tlsStream = std::get_if<std::unique_ptr<Stream>>(&wrapped)) {
+                stream = std::move(*tlsStream);
+            }
+        }
+    } else {
+        stream = std::make_unique<PlainStream>(fd);
+    }
+    if (stream) {
+        lingerMs = converse(*stream);
+        stream->close();
+        stream.reset();
+    }
     if (lingerMs) {
         closeAfterReply(fd, wakeRead_, *lingerMs);
     } else {
@@ -327,21 +404,27 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
 //       timeout or a protocol error; the linger in milliseconds when an error
 //       frame was sent, so the caller lets the peer read it before the socket
 //       closes, nothing when the socket can close at once
-std::optional<int> Server::converse(int fd) {
+int Server::idleMs() const {
     const std::uint32_t idleSeconds =
         std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
-    const int idleMs = idleSeconds == 0 ? -1 : static_cast<int>(idleSeconds) * 1000;
+    return idleSeconds == 0 ? -1 : static_cast<int>(idleSeconds) * 1000;
+}
+
+std::optional<int> Server::converse(Stream& stream) {
+    const std::uint32_t idleSeconds =
+        std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
+    const int idleMs = this->idleMs();
     // The client is told why its next call fails instead of seeing a bare
     // reset, and the close lingers 0 ms so the slot is free at once.
     const auto idleClose = [&]() -> std::optional<int> {
-        sendAll(fd, encodeResponse({kExitProtocol, "",
-                                    "idle: no request for " +
+        stream.sendAll(encodeResponse({kExitProtocol, "",
+                                       "idle: no request for " +
                                         std::to_string(idleSeconds) +
                                         " seconds; connection closed\n"}));
         return 0;
     };
     std::string magic;
-    const IoResult opened = readExact(fd, kMagic.size(), wakeRead_, magic, idleMs);
+    const IoResult opened = stream.readExact(kMagic.size(), wakeRead_, magic, idleMs);
     if (opened == IoResult::TimedOut) {
         return idleClose();
     }
@@ -349,12 +432,19 @@ std::optional<int> Server::converse(int fd) {
         return std::nullopt;
     }
     if (magic != std::string(kMagic.begin(), kMagic.end())) {
-        sendAll(fd, encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
+        stream.sendAll(encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
         return kErrorLingerMs;
     }
-    if (sendAll(fd, encodeResponse({cli::kExitOk, "graphstore_server protocol=1\n", ""})) !=
-        IoResult::Ok) {
+    // The greeting says whether a token is needed, so a client without one
+    // fails fast with a clear message.
+    const std::string greeting = options_.token.empty()
+                                     ? "graphstore_server protocol=1\n"
+                                     : "graphstore_server protocol=1 auth=token\n";
+    if (stream.sendAll(encodeResponse({cli::kExitOk, greeting, ""})) != IoResult::Ok) {
         return std::nullopt;
+    }
+    if (!options_.token.empty() && !authenticate(stream, idleMs)) {
+        return kErrorLingerMs;
     }
     // Destroyed with this frame, so a transaction the peer left open is
     // rolled back however the connection ends.
@@ -363,13 +453,13 @@ std::optional<int> Server::converse(int fd) {
     std::uint32_t length = 0;
     while (true) {
         const IoResult read =
-            readFrame(fd, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
+            readFrame(stream, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
         if (read == IoResult::TimedOut) {
             return idleClose();
         }
         if (read == IoResult::TooLarge) {
-            sendAll(fd, encodeResponse({kExitProtocol, "",
-                                        "protocol: request of " + std::to_string(length) +
+            stream.sendAll(encodeResponse({kExitProtocol, "",
+                                           "protocol: request of " + std::to_string(length) +
                                             " bytes is above the cap of " +
                                             std::to_string(kMaxRequestBytes) + "\n"}));
             return kErrorLingerMs;
@@ -382,18 +472,44 @@ std::optional<int> Server::converse(int fd) {
         // close.
         if (options_.leader && payload.rfind("repl-follow", 0) == 0 &&
             (payload.size() == 11 || payload[11] == ' ' || payload[11] == '\t')) {
-            streamToFollower(fd, session_, epoch_, payload, wakeRead_, options_.replSendTimeoutMs,
-                             snapshotSlot_);
+            streamToFollower(stream, session_, epoch_, payload, wakeRead_,
+                             options_.replSendTimeoutMs, snapshotSlot_);
             ++requestsServed_;
             return std::nullopt;
         }
         // The response is built in full before it is sent and the send is
         // not interrupted by stop(), so no peer ever reads half a frame.
-        if (sendAll(fd, encodeResponse(answer(payload, txn))) != IoResult::Ok) {
+        if (stream.sendAll(encodeResponse(answer(payload, txn))) != IoResult::Ok) {
             return std::nullopt;
         }
         ++requestsServed_;
     }
+}
+
+// A refused or missing token gets the same frame, so a client learns
+// nothing about how close its guess was; the request text, the token
+// included, is never written to stdout or stderr.
+bool Server::authenticate(Stream& stream, int idleMs) {
+    std::string payload;
+    std::uint32_t length = 0;
+    const IoResult read = readFrame(stream, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
+    std::vector<std::string> words =
+        read == IoResult::Ok ? cli::splitWords(payload) : std::vector<std::string>{};
+    const bool ok =
+        words.size() == 2 && words[0] == "auth" && tokensEqual(words[1], options_.token);
+    wipeSecret(payload);
+    for (std::string& word : words) {
+        wipeSecret(word);
+    }
+    if (read != IoResult::Ok && read != IoResult::TooLarge) {
+        return false;
+    }
+    if (!ok) {
+        stream.sendAll(encodeResponse({kExitProtocol, "", "auth: refused\n"}));
+        return false;
+    }
+    ++requestsServed_;
+    return stream.sendAll(encodeResponse({cli::kExitOk, "auth ok\n", ""})) == IoResult::Ok;
 }
 
 // post: the response to one request line: the load, repl-follow and
@@ -405,6 +521,11 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
     if (!words.empty() && words[0] == "load") {
         return {cli::kExitUsage, "", kLoadRefusal};
+    }
+    if (!words.empty() && words[0] == "auth") {
+        return {cli::kExitUsage, "",
+                options_.token.empty() ? "auth: the server takes no token\n"
+                                       : "auth: this connection is already authenticated\n"};
     }
     if (!words.empty() && words[0] == "repl-follow") {
         return {cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
