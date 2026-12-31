@@ -273,7 +273,7 @@ void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
                 if (waitBetweenChecks(fd, wakeFd, kReplPollMs) != IoResult::TimedOut) {
                     return;
                 }
-                slot.try_lock();
+                (void)slot.try_lock();  // owns_lock() above reads the result
             }
             storage::Result<storage::DurableStore::DataSnapshot> snapshot = net.snapshotData();
             if (!snapshot.ok()) {
