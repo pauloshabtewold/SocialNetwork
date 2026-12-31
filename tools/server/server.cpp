@@ -396,9 +396,11 @@ std::optional<int> Server::converse(int fd) {
     }
 }
 
-// post: the response to one request line: the load refusal, or the runner's
-//       code, stdout and stderr, run under the gate; code kExitStore with
-//       the cause for every line but role while the graph handle is broken
+// post: the response to one request line: the load, repl-follow and
+//       follower write refusals (code 2) and role, which are answered first
+//       in any state; otherwise the runner's code, stdout and stderr, run
+//       under the gate, or code kExitStore with the cause while the graph
+//       handle is broken, so every read and checkpoint gets that
 Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
     if (!words.empty() && words[0] == "load") {

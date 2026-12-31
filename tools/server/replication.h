@@ -101,9 +101,10 @@ std::string epochText(std::uint64_t epoch);
 //       that has nothing to ship sends a heartbeat at once and then every
 //       kReplHeartbeatMs. A snapshot is built and sent only while the stream
 //       holds snapshotSlot, so a leader holds at most one snapshot copy in
-//       memory however many followers need one; a stream that finds the
-//       slot taken waits, checking wakeFd and the follower socket every
-//       kReplPollMs
+//       memory however many followers need one. The holder keeps it for
+//       its whole transfer, however slowly the follower reads; a stream that
+//       finds the slot taken waits, in no set order, checking wakeFd and the
+//       follower socket every kReplPollMs
 void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
                       std::string_view request, int wakeFd, int sendTimeoutMs,
                       std::mutex& snapshotSlot);

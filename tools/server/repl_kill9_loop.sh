@@ -25,30 +25,36 @@
 # stops both with SIGTERM. diverged counts the user and friends lines on
 # which the follower store differs from the leader store.
 #
-# --kill leader: the writer ends with the leader. The loop waits until the
-# follower has seen the leader go (connected=no and the same applied_lsn on
-# two reads a second apart), records that applied_lsn as follower_lsn and
-# stops the follower. A leader started on the crashed store reports its
-# next_lsn; leader_lsn is that minus 1, the last record the leader kept, and
-# that leader is stopped again. follower_lsn above leader_lsn fails the
-# round. not_in_leader counts what the follower store holds that the leader
+# --kill leader: odd rounds kill the leader under the running writer, which
+# ends with the leader. Even rounds first stop the writer with kill -9 and
+# wait until the follower is level with the leader (as above), then kill the
+# leader, so the follower holds every record the leader shipped. In both the
+# loop waits until the follower has seen the leader go (connected=no and the
+# same applied_lsn on two reads a second apart), records that applied_lsn as
+# follower_lsn and stops the follower. A leader started on the crashed store
+# reports its next_lsn; leader_lsn is that minus 1, the last record the
+# leader kept, and that leader is stopped again. follower_lsn above
+# leader_lsn fails the round, and so does an even round where the two
+# differ. not_in_leader counts what the follower store holds that the leader
 # store lacks: a user line that differs once its friends count is masked, a
 # user the leader does not have, or a friend id missing from the leader's
 # friends line of that user (the writer only adds users and friendships, so
 # a follower that holds a prefix of the leader's history has none). When
 # follower_lsn equals leader_lsn the two stores are also compared line by
-# line. Then the leader and a new follower process start, the follower
-# installs a snapshot of the new leader run (its epoch is new), the loop
-# waits until it is level as above, reads its snapshots count, stops both and
-# compares the stores again; diverged is the sum of both comparisons.
+# line (check=full); otherwise only not_in_leader runs (check=containment).
+# Then the leader and a new follower process start, the follower installs a
+# snapshot of the new leader run (its epoch is new), the loop waits until it
+# is level as above, reads its snapshots count, stops both and compares the
+# stores again; diverged is the sum of both comparisons.
 #
 # Every round then checks that every write the writer saw acknowledged, in
 # any round so far, is in the leader store. Prints an args line, the program
 # info lines, one 'round <r>/<R> killed=<role> delay=<d>s acked=<a>
 # missing=<m> diverged=<v> snapshots=<s>' line per round, followed for
-# --kill leader by ' follower_lsn=<f> leader_lsn=<l> not_in_leader=<n>', with
-# acked and missing counted over every round so far, and a 'SUMMARY
-# rounds=<R> missing=<m> diverged=<sum> snapshots=<sum>' line. Paths are
+# --kill leader by ' follower_lsn=<f> leader_lsn=<l> not_in_leader=<n>
+# check=<full|containment>', with acked and missing counted over every round
+# so far, and a 'SUMMARY rounds=<R> missing=<m> diverged=<sum>
+# snapshots=<sum>' line. Paths are
 # printed as given. Exit 0 when every round passed, 1 at the first failed
 # round, 2 on a usage error or a non-empty workdir.
 
@@ -309,12 +315,19 @@ while [ "$r" -le "$rounds" ]; do
   sleep "$delay"
   extra=
   if [ "$target" = leader ]; then
+    quiesced=$((r % 2 == 0))
+    if [ "$quiesced" -eq 1 ]; then
+      # The writer goes first, so the leader dies with every record shipped.
+      kill -9 "$wpid"
+      wait_writer
+      wait_level "$fport" "$lport"
+    fi
     kill -9 "$lpid"
     wait "$lpid"
     status=$?
     lpid=
     [ "$status" -eq 137 ] || fail_round "killed leader exit status $status, expected 137"
-    wait_writer
+    [ "$quiesced" -eq 1 ] || wait_writer
     set -- "$@" "$workdir/acks-$r.txt"
     wait_gone "$fport"
     follower_lsn=$held_lsn
@@ -335,12 +348,17 @@ while [ "$r" -le "$rounds" ]; do
     answers "$leader" > "$workdir/leader-$r-crash.answers"
     answers "$follower" > "$workdir/follower-$r-crash.answers"
     lost=$(not_in_leader "$workdir/leader-$r-crash.answers" "$workdir/follower-$r-crash.answers")
+    if [ "$quiesced" -eq 1 ] && [ "$follower_lsn" -ne "$leader_lsn" ]; then
+      fail_round "the follower stopped level at LSN $follower_lsn, but the leader kept $leader_lsn"
+    fi
     crash_diverged=0
+    check=containment
     if [ "$follower_lsn" -eq "$leader_lsn" ]; then
+      check=full
       crash_diverged=$(differing "$workdir/leader-$r-crash.answers" \
         "$workdir/follower-$r-crash.answers")
     fi
-    extra=" follower_lsn=$follower_lsn leader_lsn=$leader_lsn not_in_leader=$lost"
+    extra=" follower_lsn=$follower_lsn leader_lsn=$leader_lsn not_in_leader=$lost check=$check"
     start_server "$workdir/leader-$r-final" "$leader" --leader --port "$lport"
     lpid=$spid
     start_server "$workdir/follower-$r-final" "$follower" --follow-host 127.0.0.1 \

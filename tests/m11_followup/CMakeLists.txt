@@ -102,7 +102,8 @@ set_tests_properties(M11F_serverRefusesReplicaStore PROPERTIES
 # Short repl_kill9_loop.sh runs that check what each round proves: with
 # --kill follower the restarted follower caught up against the running
 # leader with snapshots=0; with --kill leader every round line shows
-# follower_lsn at most leader_lsn and not_in_leader=0. Runs sh -c
+# follower_lsn at most leader_lsn and not_in_leader=0, and round 2, whose
+# writer stops before the kill, runs the full check. Runs sh -c
 # '<script>' sh B D R K C with B the build dir, K the --kill value and C
 # the check.
 function(graphstore_m11f_kill9 name role check)
@@ -122,6 +123,9 @@ else
     if (v["not_in_leader"] == "0" && v["follower_lsn"] != "" &&
         v["follower_lsn"] + 0 <= v["leader_lsn"] + 0) n++ }
     END { print n + 0 }' "$D.out")
+  # Round 2 stops the writer before the kill, so the full comparison runs.
+  grep -q "^round 2/2 killed=leader .* follower_lsn=\([0-9][0-9]*\) leader_lsn=\1 .* check=full$" \
+    "$D.out" || { echo "FAIL round 2 did not run the full check with equal LSNs"; exit 1; }
 fi
 [ "$n" -eq 2 ] || { echo "FAIL $n of 2 round lines pass the $C check"; exit 1; }
 echo "M11F-kill9-$C PASS"
