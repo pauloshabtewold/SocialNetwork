@@ -99,7 +99,8 @@ messages. Reads made while a transaction is open see the committed state only.
 
 `commit` takes the network's latch alone. If the version moved since begin it returns `Conflict`
 with nothing written. Otherwise it hands the queued changes to `DurableStore::applyBatch`, applies
-them to the in-memory `Network` in order once the store returned Ok, and bumps the version.
+them to the in-memory `Network` in order once the store returned Ok, and, when it wrote at least
+one change, bumps the version.
 `rollback`, or dropping an open transaction, discards the queue.
 
 `applyBatch` checks every change against the state the earlier ones leave before it touches a
@@ -142,7 +143,8 @@ before the first log write has to poison the store.
    Everything it changed before the first log write is in-memory index state, restored from the
    copy taken at its start, and its new pages were never allocated in the pools.
 4. **Can two transactions be open at once?**
-   Yes. Only their commits serialize, and the second one to commit gets `Conflict`.
+   Yes. Only their commits serialize: once one commits at least one change, the other gets
+   `Conflict` at its commit.
 
 ### Exercises
 
@@ -218,8 +220,8 @@ transaction behind, and since a transaction holds no latch, dropping it needs no
 1. **Goal:** add a shell smoke where `rollback` after two queued changes prints
    `rolled back changes=2` and `stats` shows the store unchanged.
    **Files:** `tests/m10_txn/CMakeLists.txt`.
-   **Check:** `cmake --build build -j2 && ctest --test-dir build -R '^M10_TxnShell' --output-on-failure`
-   Done when every `M10_TxnShell` smoke passes.
+   **Check:** `cmake --build build -j2 && ctest --test-dir build -R '^M10_shell' --output-on-failure`
+   Done when every `M10_shell` smoke, yours included, passes.
 2. **Goal:** add a server test where a connection closed by the idle timeout with an open
    transaction leaves the store unchanged.
    **Files:** a test file of your own in `tests/m10_txn`.

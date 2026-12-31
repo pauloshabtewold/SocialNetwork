@@ -1,7 +1,7 @@
 # tools/baseline
 
 The opt-in baseline bench: `graphstore_baseline` answers the warm lookups of
-`tools/bench/graphstore_warm_lookup` with two other engines, so the milestone 7
+`graphstore_warm_lookup` (`tools/bench/warm_lookup_bench.cpp`) with two other engines, so the milestone 7
 numbers have a point of comparison.
 
 ## Invariants

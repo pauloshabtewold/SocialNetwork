@@ -14,8 +14,9 @@ Scripts and a query bench that produce the raw files under `docs/measurements/`.
   The Mac is shared, and the published notes say so.
 - The programs print their arguments, machine and build info. Commit their stdout
   unedited and copy digits into the docs verbatim.
-- `docs/measurements.md` and the raw files it quotes are the only home for measured
-  numbers. The root README links to them.
+- `docs/measurements.md`, `docs/measurements-m9-m12.md` and the raw files they quote are
+  the only home for measured numbers. The root README holds only the block that
+  `tools/docs/readme_numbers.sh` generates from them, and links to both files.
 
 ## Decisions
 
@@ -38,8 +39,9 @@ Scripts and a query bench that produce the raw files under `docs/measurements/`.
   only with `-DGRAPHSTORE_BASELINES=ON`; its library and build details are in
   `tools/baseline/README.md`, and nothing in this directory names that library:
   `M7_M003_S2` fails on that name in any file under `src/` or `tools/bench`.
-- Raw files are flat under `docs/measurements/`, because the trace check of
-  `docs/measurements.md` reads only that directory.
+- Raw files that the trace check of `docs/measurements.md` reads are flat under
+  `docs/measurements/`; reruns whose numbers are not traced (`d6-rerun/`, `d9-rerun/`)
+  sit in subdirectories.
 - The M8 server bench is `graphstore_loadgen` with `m8_suite.sh` in `tools/server`, not here: it
   needs the socket client of `graphstore_server_core` and the socket include allow-list that only
   `tools/server` has. `m8_suite.sh` follows `m7_suite.sh` in its flags, refusals and step lines.
