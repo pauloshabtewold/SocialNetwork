@@ -322,7 +322,9 @@ TEST(BoundedOpen, TimesOutAndWakes) {
     std::thread waker([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         const char byte = 'w';
-        (void)::write(wake[1], &byte, 1);
+        // gcc's warn_unused_result ignores a (void) cast, so check the write.
+        const ssize_t wrote = ::write(wake[1], &byte, 1);
+        EXPECT_EQ(wrote, 1);
     });
     started = Clock::now();
     auto woken = Connection::open(kHost, silent.port(), 60000, wake[0]);
