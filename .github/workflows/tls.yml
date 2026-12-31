@@ -30,8 +30,8 @@ jobs:
           persist-credentials: false
       - name: Install ninja and the TLS library
         run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
-      - name: Configure (Release, TLS on)
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_TLS=ON
+      - name: Configure (Release, TLS on, warnings as errors)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_TLS=ON -DGRAPHSTORE_WERROR=ON
       - name: Build
         run: cmake --build build -j2
       - name: TLS tests are registered
