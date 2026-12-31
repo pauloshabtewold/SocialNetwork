@@ -88,6 +88,9 @@ Every leader run draws a random 64-bit epoch. A follower that installs a snapsho
 `<store>.replica` with that epoch, by a temp file and a rename, and sends it in every later
 `repl-follow`. The leader sends a snapshot instead of records when the follower sends `-`,
 another epoch, or an LSN below the start of the leader's log, which a checkpoint resets.
+A leader that checkpoints while a follower is down (by default after `checkpointRecords` log
+records, `--checkpoint-records` on the server) is normal, and that follower's restart then costs
+one snapshot instead of a short stream.
 
 `DurableStore::snapshotData` reads every data page through the buffer pool under the store's
 shared latch and records the log's next LSN; the leader streams the copy in `kReplChunkBytes`

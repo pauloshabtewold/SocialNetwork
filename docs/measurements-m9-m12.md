@@ -66,8 +66,11 @@ server is killed with `kill -9` after a seeded delay. Every round checks the lea
 every acknowledged write so far (`missing`) and the follower store against the leader store, every
 `user` and `friends` answer (`diverged`).
 
-- `--kill follower`: the follower is started again against the same, still running leader, the
-  writer is stopped without a leader restart, and once the follower is level with that leader run
+- `--kill follower`: the leader runs with `--checkpoint-records 1000000` (the
+  `info leader_checkpoint_records` line), so it never checkpoints during a round and its log
+  still holds every record the killed follower missed, however fast the machine writes. The
+  follower is started again against the same, still running leader, the writer is stopped
+  without a leader restart, and once the follower is level with that leader run
   the stores are compared. `snapshots` is the count of the restarted follower process: 0 means it
   caught up by streaming the records it missed, with no snapshot.
 - `--kill leader`: odd rounds kill the leader under the running writer; even rounds stop the

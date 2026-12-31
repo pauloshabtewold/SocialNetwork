@@ -93,6 +93,12 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   replaces what the load wrote.
 - Each follower stream holds one connection slot of `--max-connections` on the leader and is not
   covered by the idle timeout, which applies only to waits for requests.
+- `--checkpoint-records C`, a whole number from 1 to 4294967296, sets the log record count at
+  which a write first checkpoints the store (`DurableOptions::checkpointRecords`, default 4096);
+  any other value exits 2. A checkpoint resets the log, so a follower whose next LSN it cut off
+  gets a snapshot on its next subscribe; a larger C keeps more of the log for followers to
+  stream from, at the cost of a longer log and a longer recovery. `repl_kill9_loop.sh` starts the
+  leader with `--checkpoint-records 1000000` in follower mode, so no round checkpoints.
 - Design defaults: snapshot chunks of 1 MiB (`kReplChunkBytes`), record batches of up to 4 MiB
   (`kReplBatchBytes`), a log check every 50 ms when idle (`kReplPollMs`), a heartbeat every 1000 ms
   (`kReplHeartbeatMs`), a reconnect after 5000 ms of silence (`kReplReadTimeoutMs`, at least four

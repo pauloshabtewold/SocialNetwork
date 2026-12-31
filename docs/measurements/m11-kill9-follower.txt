@@ -3,24 +3,25 @@ info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
 info build_type=Release
 info sanitizers=none
 info ndebug=yes
-round 1/20 killed=follower delay=0.791s acked=392 missing=0 diverged=0 snapshots=0
-round 2/20 killed=follower delay=0.679s acked=748 missing=0 diverged=0 snapshots=0
-round 3/20 killed=follower delay=0.565s acked=1051 missing=0 diverged=0 snapshots=0
-round 4/20 killed=follower delay=0.854s acked=1505 missing=0 diverged=0 snapshots=0
-round 5/20 killed=follower delay=0.340s acked=1686 missing=0 diverged=0 snapshots=0
-round 6/20 killed=follower delay=0.233s acked=1817 missing=0 diverged=0 snapshots=0
-round 7/20 killed=follower delay=0.513s acked=2081 missing=0 diverged=0 snapshots=0
-round 8/20 killed=follower delay=0.802s acked=2542 missing=0 diverged=0 snapshots=0
-round 9/20 killed=follower delay=0.687s acked=2853 missing=0 diverged=0 snapshots=0
-round 10/20 killed=follower delay=0.577s acked=3135 missing=0 diverged=0 snapshots=0
-round 11/20 killed=follower delay=0.460s acked=3371 missing=0 diverged=0 snapshots=0
-round 12/20 killed=follower delay=0.748s acked=3745 missing=0 diverged=0 snapshots=0
-round 13/20 killed=follower delay=0.633s acked=4030 missing=0 diverged=0 snapshots=0
-round 14/20 killed=follower delay=0.920s acked=4456 missing=0 diverged=0 snapshots=0
-round 15/20 killed=follower delay=0.406s acked=4651 missing=0 diverged=0 snapshots=0
-round 16/20 killed=follower delay=0.294s acked=4813 missing=0 diverged=0 snapshots=0
-round 17/20 killed=follower delay=0.981s acked=5322 missing=0 diverged=0 snapshots=0
-round 18/20 killed=follower delay=0.471s acked=5544 missing=0 diverged=0 snapshots=0
-round 19/20 killed=follower delay=0.753s acked=5899 missing=0 diverged=0 snapshots=0
-round 20/20 killed=follower delay=0.240s acked=6030 missing=0 diverged=0 snapshots=0
+info leader_checkpoint_records=1000000
+round 1/20 killed=follower delay=0.791s acked=433 missing=0 diverged=0 snapshots=0
+round 2/20 killed=follower delay=0.679s acked=774 missing=0 diverged=0 snapshots=0
+round 3/20 killed=follower delay=0.565s acked=1025 missing=0 diverged=0 snapshots=0
+round 4/20 killed=follower delay=0.854s acked=1379 missing=0 diverged=0 snapshots=0
+round 5/20 killed=follower delay=0.340s acked=1496 missing=0 diverged=0 snapshots=0
+round 6/20 killed=follower delay=0.233s acked=1621 missing=0 diverged=0 snapshots=0
+round 7/20 killed=follower delay=0.513s acked=1806 missing=0 diverged=0 snapshots=0
+round 8/20 killed=follower delay=0.802s acked=2065 missing=0 diverged=0 snapshots=0
+round 9/20 killed=follower delay=0.687s acked=2380 missing=0 diverged=0 snapshots=0
+round 10/20 killed=follower delay=0.577s acked=2578 missing=0 diverged=0 snapshots=0
+round 11/20 killed=follower delay=0.460s acked=2729 missing=0 diverged=0 snapshots=0
+round 12/20 killed=follower delay=0.748s acked=3057 missing=0 diverged=0 snapshots=0
+round 13/20 killed=follower delay=0.633s acked=3391 missing=0 diverged=0 snapshots=0
+round 14/20 killed=follower delay=0.920s acked=3686 missing=0 diverged=0 snapshots=0
+round 15/20 killed=follower delay=0.406s acked=3885 missing=0 diverged=0 snapshots=0
+round 16/20 killed=follower delay=0.294s acked=4051 missing=0 diverged=0 snapshots=0
+round 17/20 killed=follower delay=0.981s acked=4518 missing=0 diverged=0 snapshots=0
+round 18/20 killed=follower delay=0.471s acked=4740 missing=0 diverged=0 snapshots=0
+round 19/20 killed=follower delay=0.753s acked=5140 missing=0 diverged=0 snapshots=0
+round 20/20 killed=follower delay=0.240s acked=5270 missing=0 diverged=0 snapshots=0
 SUMMARY rounds=20 missing=0 diverged=0 snapshots=0
