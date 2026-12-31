@@ -1,10 +1,7 @@
 #!/bin/sh
 # Runs a leader and a follower graphstore_server, writes through the leader
 # with graphstore_loadgen writer and kills one of the two servers with kill -9
-# at a seeded moment in every round. After the restart and the follower's
-# catch-up it checks that every write the writer saw acknowledged is in the
-# leader store and that the follower store answers every user and friends
-# line as the leader store does.
+# at a seeded moment in every round, then checks what that crash left.
 #
 # Usage: sh tools/server/repl_kill9_loop.sh <build-dir> <workdir>
 #          --kill leader|follower --rounds R --seed S --writers W --users U
@@ -14,19 +11,46 @@
 #                graphstore_loadgen
 #   <workdir>    created when missing; an existing one must be empty
 #   W            writer connections, 1 to 61
-# Each round: both servers start (the leader on the port it got in round 1),
-# the writer starts, the chosen server is killed after the seeded delay and
-# started again, the leader is stopped with SIGTERM so the writer ends
-# cleanly and started again, the loop waits until the follower's role line
-# shows applied_lsn equal to the leader's next_lsn minus 1, reads the
-# follower's snapshots count and stops both. Prints an args line, the program
+# Each round both servers start (the leader on the port it got in round 1)
+# and the writer starts; the chosen server is killed after the seeded delay.
+#
+# --kill follower: the killed follower is started again against the same,
+# still running leader, the writer runs on for the same delay and is then
+# killed with kill -9 (it writes each ack line with one write, so no line is
+# cut). The loop waits until the follower is level with that leader run:
+# connected, its epoch equal to the leader's and its applied_lsn equal to the
+# leader's next_lsn minus 1, on two reads in a row with the leader's next_lsn
+# unchanged. It reads the restarted follower's snapshots count, which is 0
+# when the leader's log still held every record the follower missed, then
+# stops both with SIGTERM. diverged counts the user and friends lines on
+# which the follower store differs from the leader store.
+#
+# --kill leader: the writer ends with the leader. The loop waits until the
+# follower has seen the leader go (connected=no and the same applied_lsn on
+# two reads a second apart), records that applied_lsn as follower_lsn and
+# stops the follower. A leader started on the crashed store reports its
+# next_lsn; leader_lsn is that minus 1, the last record the leader kept, and
+# that leader is stopped again. follower_lsn above leader_lsn fails the
+# round. not_in_leader counts what the follower store holds that the leader
+# store lacks: a user line that differs once its friends count is masked, a
+# user the leader does not have, or a friend id missing from the leader's
+# friends line of that user (the writer only adds users and friendships, so
+# a follower that holds a prefix of the leader's history has none). When
+# follower_lsn equals leader_lsn the two stores are also compared line by
+# line. Then the leader and a new follower process start, the follower
+# installs a snapshot of the new leader run (its epoch is new), the loop
+# waits until it is level as above, reads its snapshots count, stops both and
+# compares the stores again; diverged is the sum of both comparisons.
+#
+# Every round then checks that every write the writer saw acknowledged, in
+# any round so far, is in the leader store. Prints an args line, the program
 # info lines, one 'round <r>/<R> killed=<role> delay=<d>s acked=<a>
-# missing=<m> diverged=<v> snapshots=<s>' line per round, with acked and
-# missing counted over every round so far and diverged the user and friends
-# lines on which the two stores differ, and a 'SUMMARY rounds=<R>
-# missing=<m> diverged=<sum> snapshots=<sum>' line. Paths are printed as
-# given. Exit 0 when every round had missing=0 and diverged=0, 1 at the first
-# failed round, 2 on a usage error or a non-empty workdir.
+# missing=<m> diverged=<v> snapshots=<s>' line per round, followed for
+# --kill leader by ' follower_lsn=<f> leader_lsn=<l> not_in_leader=<n>', with
+# acked and missing counted over every round so far, and a 'SUMMARY
+# rounds=<R> missing=<m> diverged=<sum> snapshots=<sum>' line. Paths are
+# printed as given. Exit 0 when every round passed, 1 at the first failed
+# round, 2 on a usage error or a non-empty workdir.
 
 set -u
 
@@ -97,10 +121,14 @@ echo "$echo_args"
 # the content with a snapshot of the leader.
 "$gs" load "$follower" "$workdir/users.txt" > "$workdir/load-follower.out" || exit 1
 
-# post: a FAIL line for round $r with the reason, both servers killed, exit 1
+# post: a FAIL line for round $r with the reason, every server still
+#       running killed, exit 1. lpid and fpid are cleared once their process
+#       is reaped, so a reused pid is never signalled
 fail_round() {
   echo "FAIL round $r/$rounds: $1"
-  kill -9 "$lpid" "$fpid" 2> /dev/null
+  for pid in $lpid $fpid; do
+    kill -9 "$pid" 2> /dev/null
+  done
   exit 1
 }
 
@@ -125,9 +153,14 @@ start_server() {
   fail_round "$out printed no listening line"
 }
 
-# post: field $2 of the role line of the server on port $1, empty on failure
-role_field() {
-  "$client" --port "$1" role 2> /dev/null | tr ' ' '\n' | sed -n "s/^$2=//p"
+# post: the role line of the server on port $1, empty on failure
+role_line() {
+  "$client" --port "$1" role 2> /dev/null
+}
+
+# post: field $2 of role line $1, empty when absent
+field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"
 }
 
 # post: the user and friends answers of every user of store $1 on stdout,
@@ -136,6 +169,122 @@ answers() {
   n=$("$gs" stats "$1" | sed -n 's/^stats users=\([0-9]*\) .*/\1/p')
   awk -v n="$n" 'BEGIN { for (i = 0; i < n; i++) printf "user %d\nfriends %d\n", i, i }' \
     | "$gs" shell "$1" | sed -E 's/lookup_ns=[0-9]+/lookup_ns=T/'
+}
+
+# post: the number of differing lines of answer files $1 and $2
+differing() {
+  diff "$1" "$2" | grep -c '^[<>]'
+}
+
+# post: the number of things follower answers $2 hold that leader answers $1
+#       lack: a user line that differs once its friends count is masked, a
+#       user or friends line with no leader line for that id, or a friend id
+#       missing from the leader's friends line of that user
+not_in_leader() {
+  awk '
+  function ids(line) {
+    if (match(line, /ids=[0-9,]*/)) return substr(line, RSTART + 4, RLENGTH - 4)
+    return ""
+  }
+  FNR == NR { lead[$1 " " $2] = $0; next }
+  {
+    key = $1 " " $2
+    if (!(key in lead)) { bad++; next }
+    if ($1 == "user") {
+      a = $0; b = lead[key]
+      gsub(/ friends=[0-9]+/, "", a); gsub(/ friends=[0-9]+/, "", b)
+      if (a != b) bad++
+      next
+    }
+    if ($1 == "friends") {
+      split("", have)
+      m = split(ids(lead[key]), lids, ",")
+      for (i = 1; i <= m; i++) have[lids[i]] = 1
+      n = split(ids($0), fids, ",")
+      for (i = 1; i <= n; i++) if (!(fids[i] in have)) bad++
+      next
+    }
+    bad++
+  }
+  END { print bad + 0 }' "$1" "$2"
+}
+
+# post: returns once the follower on port $1 is connected to the leader run
+#       on port $2, holds its epoch and has applied_lsn equal to its next_lsn
+#       minus 1 on two reads in a row with the leader's next_lsn unchanged;
+#       fails the round after 60 seconds
+wait_level() {
+  i=0
+  streak=0
+  seen=
+  while :; do
+    lrole=$(role_line "$2")
+    frole=$(role_line "$1")
+    next=$(field "$lrole" next_lsn)
+    applied=$(field "$frole" applied_lsn)
+    if [ -n "$next" ] && [ -n "$applied" ] && [ "$(field "$frole" connected)" = yes ] &&
+      [ "$(field "$frole" epoch)" = "$(field "$lrole" epoch)" ] &&
+      [ "$applied" -eq $((next - 1)) ]; then
+      if [ "$next" = "$seen" ]; then
+        streak=$((streak + 1))
+      else
+        streak=1
+      fi
+      seen=$next
+      [ "$streak" -ge 2 ] && return 0
+    else
+      streak=0
+    fi
+    i=$((i + 1))
+    [ "$i" -le 200 ] ||
+      fail_round "the follower did not catch up in 60 seconds (follower: $frole; leader: $lrole)"
+    sleep 0.3
+  done
+}
+
+# post: returns once the follower on port $1 shows connected=no and the same
+#       applied_lsn on two reads a second apart, that applied_lsn in
+#       held_lsn; fails the round after 60 seconds
+wait_gone() {
+  i=0
+  seen=
+  while :; do
+    frole=$(role_line "$1")
+    applied=$(field "$frole" applied_lsn)
+    if [ "$(field "$frole" connected)" = no ] && [ -n "$applied" ]; then
+      if [ "$applied" = "$seen" ]; then
+        held_lsn=$applied
+        return 0
+      fi
+      seen=$applied
+    else
+      seen=
+    fi
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail_round "the follower did not see the leader go in 60 seconds ($frole)"
+    sleep 1
+  done
+}
+
+# post: the writer $wpid ended within 60 seconds and refused no write; its
+#       ack log added to the positional parameters is up to the caller
+wait_writer() {
+  i=0
+  while [ "$i" -lt 600 ] && kill -0 "$wpid" 2> /dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$wpid" 2> /dev/null; then
+    kill -9 "$wpid"
+    wait "$wpid"
+    fail_round "the writer was still running 60 seconds after it was stopped"
+  fi
+  wait "$wpid"
+  if grep -q '^writer error' "$workdir/writer-$r.err"; then
+    cat "$workdir/writer-$r.err"
+    fail_round "the writer saw a refused write"
+  fi
+  [ -f "$workdir/acks-$r.txt" ] || fail_round "the writer wrote no ack log"
 }
 
 lport=0
@@ -158,60 +307,73 @@ while [ "$r" -le "$rounds" ]; do
     --ack-log "$workdir/acks-$r.txt" > "$workdir/writer-$r.out" 2> "$workdir/writer-$r.err" &
   wpid=$!
   sleep "$delay"
+  extra=
   if [ "$target" = leader ]; then
     kill -9 "$lpid"
     wait "$lpid"
     status=$?
+    lpid=
+    [ "$status" -eq 137 ] || fail_round "killed leader exit status $status, expected 137"
+    wait_writer
+    set -- "$@" "$workdir/acks-$r.txt"
+    wait_gone "$fport"
+    follower_lsn=$held_lsn
+    kill -TERM "$fpid"
+    wait "$fpid"
+    fpid=
+    start_server "$workdir/leader-$r-restart" "$leader" --leader --port "$lport"
+    lpid=$spid
+    lrole=$(role_line "$lport")
+    next=$(field "$lrole" next_lsn)
+    kill -TERM "$lpid"
+    wait "$lpid"
+    lpid=
+    [ -n "$next" ] || fail_round "the restarted leader reported no next_lsn ($lrole)"
+    leader_lsn=$((next - 1))
+    [ "$follower_lsn" -le "$leader_lsn" ] ||
+      fail_round "the follower holds LSN $follower_lsn, past the last LSN $leader_lsn the leader kept"
+    answers "$leader" > "$workdir/leader-$r-crash.answers"
+    answers "$follower" > "$workdir/follower-$r-crash.answers"
+    lost=$(not_in_leader "$workdir/leader-$r-crash.answers" "$workdir/follower-$r-crash.answers")
+    crash_diverged=0
+    if [ "$follower_lsn" -eq "$leader_lsn" ]; then
+      crash_diverged=$(differing "$workdir/leader-$r-crash.answers" \
+        "$workdir/follower-$r-crash.answers")
+    fi
+    extra=" follower_lsn=$follower_lsn leader_lsn=$leader_lsn not_in_leader=$lost"
+    start_server "$workdir/leader-$r-final" "$leader" --leader --port "$lport"
+    lpid=$spid
+    start_server "$workdir/follower-$r-final" "$follower" --follow-host 127.0.0.1 \
+      --follow-port "$lport"
+    fpid=$spid
+    fport=$sport
   else
     kill -9 "$fpid"
     wait "$fpid"
     status=$?
+    fpid=
+    [ "$status" -eq 137 ] || fail_round "killed follower exit status $status, expected 137"
     start_server "$workdir/follower-$r-restart" "$follower" --follow-host 127.0.0.1 \
       --follow-port "$lport"
     fpid=$spid
     fport=$sport
-    # A graceful stop of the leader ends the writer between requests, so no
-    # ack line is cut; the leader comes back on its port below.
-    kill -TERM "$lpid"
-    wait "$lpid"
-  fi
-  [ "$status" -eq 137 ] || fail_round "killed $target exit status $status, expected 137"
-  i=0
-  while [ "$i" -lt 600 ] && kill -0 "$wpid" 2> /dev/null; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-  if kill -0 "$wpid" 2> /dev/null; then
+    # The writer runs on while the restarted follower catches up, then stops
+    # without the leader going away.
+    sleep "$delay"
     kill -9 "$wpid"
-    wait "$wpid"
-    fail_round "the writer was still running 60 seconds after the leader went away"
+    wait_writer
+    set -- "$@" "$workdir/acks-$r.txt"
+    crash_diverged=0
+    lost=0
   fi
-  wait "$wpid"
-  if grep -q '^writer error' "$workdir/writer-$r.err"; then
-    cat "$workdir/writer-$r.err"
-    fail_round "the writer saw a refused write"
-  fi
-  [ -f "$workdir/acks-$r.txt" ] || fail_round "the writer wrote no ack log"
-  set -- "$@" "$workdir/acks-$r.txt"
-  start_server "$workdir/leader-$r-restart" "$leader" --leader --port "$lport"
-  lpid=$spid
-  i=0
-  while :; do
-    next=$(role_field "$lport" next_lsn)
-    applied=$(role_field "$fport" applied_lsn)
-    connected=$(role_field "$fport" connected)
-    if [ -n "$next" ] && [ -n "$applied" ] && [ "$connected" = yes ] &&
-      [ "$applied" -eq $((next - 1)) ]; then
-      break
-    fi
-    i=$((i + 1))
-    [ "$i" -le 600 ] || fail_round "the follower did not catch up in 60 seconds (applied_lsn=$applied next_lsn=$next)"
-    sleep 0.1
-  done
-  snapshots=$(role_field "$fport" snapshots)
-  kill -TERM "$fpid" "$lpid"
+  wait_level "$fport" "$lport"
+  snapshots=$(field "$(role_line "$fport")" snapshots)
+  kill -TERM "$fpid"
   wait "$fpid"
+  fpid=
+  kill -TERM "$lpid"
   wait "$lpid"
+  lpid=
   if grep -q ThreadSanitizer "$workdir"/leader-"$r"*.err "$workdir"/follower-"$r"*.err; then
     fail_round "a server stderr holds a ThreadSanitizer report"
   fi
@@ -222,10 +384,11 @@ while [ "$r" -le "$rounds" ]; do
     awk '{ print $1 + $2 }')
   answers "$leader" > "$workdir/leader-$r.answers"
   answers "$follower" > "$workdir/follower-$r.answers"
-  diverged=$(diff "$workdir/leader-$r.answers" "$workdir/follower-$r.answers" | grep -c '^[<>]')
-  echo "round $r/$rounds killed=$target delay=${delay}s acked=${acked:-?} missing=${missing:-?} diverged=$diverged snapshots=${snapshots:-?}"
+  diverged=$((crash_diverged + $(differing "$workdir/leader-$r.answers" "$workdir/follower-$r.answers")))
+  echo "round $r/$rounds killed=$target delay=${delay}s acked=${acked:-?} missing=${missing:-?} diverged=$diverged snapshots=${snapshots:-?}$extra"
   [ "$vrc" -eq 0 ] || fail_round "an acknowledged write is missing: $line"
   [ "$diverged" -eq 0 ] || fail_round "the follower differs from the leader on $diverged lines"
+  [ "$lost" -eq 0 ] || fail_round "the follower holds $lost answers the leader lacks after its crash"
   total_snapshots=$((total_snapshots + snapshots))
   total_diverged=$((total_diverged + diverged))
   last=$missing

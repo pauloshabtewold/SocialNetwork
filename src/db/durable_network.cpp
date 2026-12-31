@@ -68,6 +68,11 @@ storage::Status DurableNetwork::refuseBroken() const {
     return storage::Status(storage::StatusCode::Corruption, *broken_);
 }
 
+storage::Status DurableNetwork::brokenStatus() const {
+    const std::shared_lock<storage::SharedLatch> lock(latch_);
+    return refuseBroken();
+}
+
 storage::Status DurableNetwork::markBroken(const storage::Status& cause) {
     // The store may hold rows the old graph does not, so the old graph would
     // answer for a state the store no longer has.

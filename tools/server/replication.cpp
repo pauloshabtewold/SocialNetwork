@@ -231,7 +231,8 @@ std::string epochText(std::uint64_t epoch) {
 }
 
 void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
-                      std::string_view request, int wakeFd, int sendTimeoutMs) {
+                      std::string_view request, int wakeFd, int sendTimeoutMs,
+                      std::mutex& snapshotSlot) {
     const auto send = [&](const std::string& message) {
         return sendBounded(fd, encodeResponse({cli::kExitOk, message, ""}), wakeFd,
                            sendTimeoutMs) == IoResult::Ok;
@@ -256,9 +257,24 @@ void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
     DurableNetwork& net = session.net;
     bool wantSnapshot = words[1] != epochText(epoch);
     storage::Lsn next = *from;
-    auto lastSend = Clock::now();
+    // A heartbeat is due at once, so a follower that is already level learns
+    // that this leader run accepted its subscription without waiting
+    // kReplHeartbeatMs.
+    const auto heartbeatDue = [] {
+        return Clock::now() - std::chrono::milliseconds(kReplHeartbeatMs);
+    };
+    auto lastSend = heartbeatDue();
     while (true) {
         if (wantSnapshot) {
+            // Declared before the snapshot, so the copy is freed before the
+            // slot is released.
+            std::unique_lock<std::mutex> slot(snapshotSlot, std::try_to_lock);
+            while (!slot.owns_lock()) {
+                if (waitBetweenChecks(fd, wakeFd, kReplPollMs) != IoResult::TimedOut) {
+                    return;
+                }
+                slot.try_lock();
+            }
             storage::Result<storage::DurableStore::DataSnapshot> snapshot = net.snapshotData();
             if (!snapshot.ok()) {
                 refuse(cli::kExitStore, snapshot.status().message());
@@ -280,7 +296,7 @@ void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
             }
             next = snapshot.value().nextLsn;
             wantSnapshot = false;
-            lastSend = Clock::now();
+            lastSend = heartbeatDue();
         }
         storage::Result<storage::Shippable> shipped = net.shipRecords(next, kReplBatchBytes);
         if (!shipped.ok()) {
@@ -365,9 +381,22 @@ FollowerStatus Follower::status() const {
     return status_;
 }
 
-void Follower::setConnected(bool connected) {
+void Follower::setConnected(bool connected, std::uint64_t epoch) {
     const std::lock_guard<std::mutex> lock(statusMutex_);
     status_.connected = connected;
+    status_.epoch = connected ? epoch : 0;
+}
+
+bool Follower::stopIfBroken() {
+    const storage::Status broken = server_.session().net.brokenStatus();
+    if (broken.ok()) {
+        return false;
+    }
+    std::cerr << host_ << ":" << port_ << ": replication stopped until the server is restarted: "
+              << broken.message() << "\n";
+    const std::lock_guard<std::mutex> lock(statusMutex_);
+    status_.broken = true;
+    return true;
 }
 
 void Follower::setApplied(bool snapshot) {
@@ -383,6 +412,9 @@ void Follower::run() {
     while (!stopping_.load()) {
         follow();
         setConnected(false);
+        if (status().broken) {
+            break;
+        }
         pollfd wake{wakeRead_, POLLIN, 0};
         if (::poll(&wake, 1, kReplReconnectMs) > 0 && (wake.revents & POLLIN) != 0) {
             break;
@@ -417,7 +449,8 @@ bool Follower::writeMarker(std::uint64_t epoch) const {
 }
 
 void Follower::follow() {
-    std::variant<Connection, ClientError> opened = Connection::open(host_, port_);
+    std::variant<Connection, ClientError> opened =
+        Connection::open(host_, port_, kReplReadTimeoutMs, wakeRead_);
     if (std::holds_alternative<ClientError>(opened)) {
         return;
     }
@@ -429,7 +462,9 @@ void Follower::follow() {
     if (connection.send(request)) {
         return;
     }
-    setConnected(true);
+    // The epoch this subscription holds: the one sent until a snapshot
+    // installs another.
+    std::uint64_t held = epoch.value_or(0);
     const std::string snapshotPath = store_ + ".repl-snapshot";
     std::ofstream snapshot;
     ReplMessage begun;
@@ -456,13 +491,20 @@ void Follower::follow() {
             return;
         }
         if (message->kind == ReplKind::Records) {
-            const std::unique_lock<storage::SharedLatch> gate(server_.gate());
-            const storage::Status applied = net.applyShipped(message->bytes);
+            storage::Status applied = storage::Status::okStatus();
+            {
+                const std::unique_lock<storage::SharedLatch> gate(server_.gate());
+                applied = net.applyShipped(message->bytes);
+            }
             if (!applied.ok()) {
                 failed(applied.message());
+                stopIfBroken();
                 return;
             }
             setApplied(false);
+            setConnected(true, held);
+        } else if (message->kind == ReplKind::Heartbeat) {
+            setConnected(true, message->epoch);
         } else if (message->kind == ReplKind::SnapshotBegin) {
             begun = *message;
             received = 0;
@@ -485,16 +527,22 @@ void Follower::follow() {
                 failed("the snapshot arrived damaged");
                 return;
             }
-            const std::unique_lock<storage::SharedLatch> gate(server_.gate());
-            const storage::Status installed = net.installSnapshot(snapshotPath, begun.nextLsn);
+            storage::Status installed = storage::Status::okStatus();
+            {
+                const std::unique_lock<storage::SharedLatch> gate(server_.gate());
+                installed = net.installSnapshot(snapshotPath, begun.nextLsn);
+            }
             if (!installed.ok()) {
                 failed(installed.message());
+                stopIfBroken();
                 return;
             }
             if (!writeMarker(begun.epoch)) {
                 failed("cannot write " + cli::replicaPathFor(store_));
             }
+            held = begun.epoch;
             setApplied(true);
+            setConnected(true, held);
         }
     }
 }

@@ -97,24 +97,47 @@ std::string epochText(std::uint64_t epoch);
 // pre: request is the 'repl-follow ...' line the connection on fd sent
 // post: the follower on fd streamed until it goes away, a send makes no
 //       progress for sendTimeoutMs, wakeFd is readable or the store fails.
-//       Every send polls wakeFd, so stop() ends the stream at once
+//       Every send polls wakeFd, so stop() ends the stream at once. A stream
+//       that has nothing to ship sends a heartbeat at once and then every
+//       kReplHeartbeatMs. A snapshot is built and sent only while the stream
+//       holds snapshotSlot, so a leader holds at most one snapshot copy in
+//       memory however many followers need one; a stream that finds the
+//       slot taken waits, checking wakeFd and the follower socket every
+//       kReplPollMs
 void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
-                      std::string_view request, int wakeFd, int sendTimeoutMs);
+                      std::string_view request, int wakeFd, int sendTimeoutMs,
+                      std::mutex& snapshotSlot);
 
 struct FollowerStatus {
     // '<host>:<port>' of the leader.
     std::string leader;
     // The LSN of the last record this store holds: its next LSN minus 1.
     std::uint64_t appliedLsn = 0;
+    // Set once the leader's first heartbeat or record batch on the current
+    // subscription was received and applied, or its snapshot installed;
+    // cleared when the subscription ends. Frames of a snapshot still in
+    // transfer do not set it, so connected with appliedLsn equal to the
+    // leader's next LSN minus 1 means caught up with that leader run.
     bool connected = false;
+    // The leader epoch the current subscription confirmed: the heartbeat's,
+    // the installed snapshot's, or for a record batch the epoch this
+    // follower subscribed with; 0 while not connected.
+    std::uint64_t epoch = 0;
     // Snapshots installed since start.
     std::uint64_t snapshots = 0;
+    // Set when an apply or install left the store's graph handle broken:
+    // the follower then stops subscribing until the server is restarted.
+    bool broken = false;
 };
 
 // The follower side: one thread that subscribes to the leader, applies each
 // Records message and installs each snapshot under the server gate held
-// alone, and after a failure or kReplReadTimeoutMs of silence waits
-// kReplReconnectMs and subscribes again. After a snapshot it writes
+// alone, and after a failure or kReplReadTimeoutMs of silence, the connect
+// and the greeting included, waits kReplReconnectMs and subscribes again. An
+// apply or install that leaves the graph handle broken (DurableNetwork's
+// "reopen the store" Corruption) ends the thread instead: every later
+// subscribe would fail the same way, and each could cost the leader a whole
+// snapshot. After a snapshot it writes
 // <store>.replica ('epoch=<hex> leader=<host>:<port>') through a temp file
 // and a rename; the epoch it holds is sent with the next subscribe.
 //
@@ -146,7 +169,10 @@ private:
     // post: the epoch in <store>.replica, nothing without a readable marker
     std::optional<std::uint64_t> markerEpoch() const;
     bool writeMarker(std::uint64_t epoch) const;
-    void setConnected(bool connected);
+    void setConnected(bool connected, std::uint64_t epoch = 0);
+    // post: true, status broken set and the cause on stderr, when the
+    //       session's graph handle is broken
+    bool stopIfBroken();
     void setApplied(bool snapshot);
 
     Server& server_;

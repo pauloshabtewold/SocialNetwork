@@ -32,6 +32,15 @@ public:
     static std::variant<Connection, ClientError> open(const std::string& host,
                                                       std::uint16_t port);
 
+    // post: what the two-argument open returns, except that the connect and
+    //       the greeting read each give up after timeoutMs milliseconds (-1
+    //       waits without limit) and as soon as wakeFd (-1 for none) is
+    //       readable, with an error naming which; a replication follower
+    //       opens this way so a stopped leader never holds its stop
+    static std::variant<Connection, ClientError> open(const std::string& host,
+                                                      std::uint16_t port, int timeoutMs,
+                                                      int wakeFd);
+
     Connection(Connection&& other) noexcept;
     Connection& operator=(Connection&& other) noexcept;
     Connection(const Connection&) = delete;

@@ -127,6 +127,11 @@ public:
     //       that Corruption until the store is reopened
     storage::Status applyShipped(std::string_view bytes);
     storage::Status installSnapshot(const std::string& snapshotPath, storage::Lsn nextLsn);
+    // post: Ok while the graph matches the store; the Corruption a failed
+    //       apply or install left otherwise, the one every change gets.
+    //       Takes the latch shared. The queries above still answer from the
+    //       emptied graph, so a server checks this before it answers
+    storage::Status brokenStatus() const;
 
     // post: what DurableStore::findUser, friendsOf, isFriend and verifyIndex
     //       return for the same store

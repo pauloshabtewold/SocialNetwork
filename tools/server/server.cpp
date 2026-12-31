@@ -382,7 +382,8 @@ std::optional<int> Server::converse(int fd) {
         // close.
         if (options_.leader && payload.rfind("repl-follow", 0) == 0 &&
             (payload.size() == 11 || payload[11] == ' ' || payload[11] == '\t')) {
-            streamToFollower(fd, session_, epoch_, payload, wakeRead_, options_.replSendTimeoutMs);
+            streamToFollower(fd, session_, epoch_, payload, wakeRead_, options_.replSendTimeoutMs,
+                             snapshotSlot_);
             ++requestsServed_;
             return std::nullopt;
         }
@@ -396,7 +397,8 @@ std::optional<int> Server::converse(int fd) {
 }
 
 // post: the response to one request line: the load refusal, or the runner's
-//       code, stdout and stderr, run under the gate
+//       code, stdout and stderr, run under the gate; code kExitStore with
+//       the cause for every line but role while the graph handle is broken
 Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
     if (!words.empty() && words[0] == "load") {
@@ -418,14 +420,26 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     std::ostringstream out;
     std::ostringstream err;
     Response response;
+    // A broken handle answers its queries from an emptied graph, which a
+    // client cannot tell from a real answer, so the cause is answered
+    // instead. Checked under the gate, which a Follower apply holds alone,
+    // so the state cannot change before the command runs.
+    const auto run = [&] {
+        const storage::Status broken = session_.net.brokenStatus();
+        if (!broken.ok()) {
+            err << broken.message() << "\n";
+            return cli::kExitStore;
+        }
+        return runGuarded(words, txn, out, err);
+    };
     // The gate is released before the send, so a slow reader never holds
     // other requests back.
     if (needsExclusive(words, txn.txn.has_value())) {
         const std::unique_lock<storage::SharedLatch> hold(gate_);
-        response.code = runGuarded(words, txn, out, err);
+        response.code = run();
     } else {
         const std::shared_lock<storage::SharedLatch> hold(gate_);
-        response.code = runGuarded(words, txn, out, err);
+        response.code = run();
     }
     response.out = out.str();
     response.err = err.str();
@@ -438,7 +452,9 @@ std::string Server::roleLine() const {
         return "role=follower leader=" + status.leader +
                " applied_lsn=" + std::to_string(status.appliedLsn) +
                " connected=" + (status.connected ? "yes" : "no") +
-               " snapshots=" + std::to_string(status.snapshots);
+               " snapshots=" + std::to_string(status.snapshots) +
+               " epoch=" + (status.connected ? epochText(status.epoch) : std::string("-")) +
+               " broken=" + (status.broken || !session_.net.brokenStatus().ok() ? "yes" : "no");
     }
     if (options_.leader) {
         return "role=leader epoch=" + epochText(epoch_) +

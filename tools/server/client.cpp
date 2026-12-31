@@ -1,5 +1,6 @@
 #include "client.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -9,7 +10,9 @@
 #include <variant>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -26,10 +29,60 @@ std::string oneLine(std::string text) {
     return text;
 }
 
+// A plain connect blocks until the kernel gives up, so a bounded one sets
+// O_NONBLOCK, waits for the socket to turn writable in poll beside wakeFd and
+// reads the result from SO_ERROR, then clears O_NONBLOCK again for the
+// blocking frame I/O after it.
+// post: 0 once fd is connected, else the errno; ETIMEDOUT after timeoutMs,
+//       ECANCELED when wakeFd turned readable first
+int connectBounded(int fd, const sockaddr_in& address, int timeoutMs, int wakeFd) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        return errno;
+    }
+    int result = 0;
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+        result = errno;
+    }
+    if (result == EINPROGRESS || result == EINTR) {
+        std::array<pollfd, 2> fds{};
+        fds[0].fd = fd;
+        fds[0].events = POLLOUT;
+        fds[1].fd = wakeFd;
+        fds[1].events = POLLIN;
+        int ready = -1;
+        do {
+            ready = ::poll(fds.data(), wakeFd >= 0 ? 2 : 1, timeoutMs);
+        } while (ready < 0 && errno == EINTR);
+        if (ready < 0) {
+            result = errno;
+        } else if (ready == 0) {
+            result = ETIMEDOUT;
+        } else if (wakeFd >= 0 && (fds[1].revents & POLLIN) != 0) {
+            result = ECANCELED;
+        } else {
+            socklen_t length = sizeof result;
+            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &result, &length) != 0) {
+                result = errno;
+            }
+        }
+    }
+    if (result == 0 && ::fcntl(fd, F_SETFL, flags) != 0) {
+        result = errno;
+    }
+    return result;
+}
+
 }  // namespace
 
 std::variant<Connection, ClientError> Connection::open(const std::string& host,
                                                       std::uint16_t port) {
+    return open(host, port, -1, -1);
+}
+
+std::variant<Connection, ClientError> Connection::open(const std::string& host,
+                                                      std::uint16_t port, int timeoutMs,
+                                                      int wakeFd) {
     const std::string where = host + ":" + std::to_string(port);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -43,8 +96,19 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
     }
     // Owns fd from here, so every early return closes it.
     Connection connection(fd, where);
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
-        return ClientError{kExitProtocol, where + ": connect: " + std::strerror(errno)};
+    if (timeoutMs < 0 && wakeFd < 0) {
+        if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+            return ClientError{kExitProtocol, where + ": connect: " + std::strerror(errno)};
+        }
+    } else if (const int failed = connectBounded(fd, address, timeoutMs, wakeFd); failed != 0) {
+        if (failed == ETIMEDOUT) {
+            return ClientError{kExitProtocol, where + ": connect: no answer for " +
+                                                  std::to_string(timeoutMs) + " ms"};
+        }
+        if (failed == ECANCELED) {
+            return ClientError{kExitProtocol, where + ": stopped while connecting"};
+        }
+        return ClientError{kExitProtocol, where + ": connect: " + std::strerror(failed)};
     }
     if (!configureSocket(fd)) {
         return ClientError{kExitProtocol,
@@ -54,7 +118,7 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
     }
     ClientError error;
-    const std::optional<Response> greeting = connection.receive(error);
+    const std::optional<Response> greeting = connection.receive(error, timeoutMs, wakeFd);
     if (!greeting) {
         return error;
     }

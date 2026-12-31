@@ -17,7 +17,11 @@
 // SIGINT or SIGTERM stops it: it finishes the requests in flight, prints
 // 'stopped connections=<c> requests=<r>' and closes the store.
 //
-// Exit codes: 0 stopped by a signal, 2 usage or a bad argument, 4 a store
+// A store that has <store>.replica is a follower store: without
+// --follow-host the server refuses to start on it.
+//
+// Exit codes: 0 stopped by a signal, 2 usage or a bad argument or a follower
+// store without --follow-host, 4 a store
 // error (no store at the path, a lost data file, a store another process
 // holds, a failed close) or a failed poll on the listener, reported as a store
 // error because the store is already open and is closed on that path, 6 the
@@ -230,6 +234,18 @@ int main(int argc, char** argv) {
         return kExitProtocol;
     }
 
+    // A store with <store>.replica takes changes only from its leader, and a
+    // server without --follow-host would take local writes (a transaction's
+    // begin and commit, among others) and make it diverge, so it is refused
+    // before the store is opened. Promoting a follower means removing the
+    // marker first.
+    if (args->server.followHost.empty() &&
+        graphstore::cli::pathPresent(graphstore::cli::replicaPathFor(args->store))) {
+        std::cerr << "graphstore_server: refused: " << graphstore::cli::replicaPathFor(args->store)
+                  << " marks a read-only follower store; start it with --follow-host and"
+                     " --follow-port, or remove the marker to promote it\n";
+        return kExitUsage;
+    }
     // The CLI's checks run first, with its messages; the open then refuses
     // to create, so a store removed after the check is reported, never
     // recreated empty.

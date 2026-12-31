@@ -210,6 +210,11 @@ int readLoadFile(LoadInput& input, std::ostream& err) {
 // The store check comes before the read, so a load onto a store that holds
 // users fails at once without reading the file.
 int cmdLoad(const Call& call) {
+    // A load replaces the store whole, so a follower store refuses it on
+    // every route: the argv form, the shell and any other caller.
+    if (refuseOnReplica(call.session.storePath, call.command.name, call.err) != kExitOk) {
+        return kExitUsage;
+    }
     LoadInput input;
     if (!parseLoadArgs(call.args, input)) {
         return call.usage();

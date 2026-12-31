@@ -175,6 +175,8 @@ private:
     // readers, so writers could starve on the Linux CI while macOS behaves
     // otherwise; SharedLatch prefers writers on both.
     storage::SharedLatch gate_;
+    // Held by the one leader stream that builds and sends a snapshot.
+    std::mutex snapshotSlot_;
 
     std::atomic<bool> stopping_{false};
     std::mutex slotsMutex_;
