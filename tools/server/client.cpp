@@ -129,6 +129,75 @@ int connectBounded(int fd, const sockaddr_in& address, int timeoutMs, int wakeFd
     return result;
 }
 
+// post: fd connected to address, within timeoutMs and wakeFd when either is
+//       set; the error naming where otherwise
+std::optional<ClientError> connectSocket(int fd, const sockaddr_in& address,
+                                         const std::string& where, int timeoutMs, int wakeFd) {
+    if (timeoutMs < 0 && wakeFd < 0) {
+        if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+            return ClientError{kExitProtocol, where + ": connect: " + std::strerror(errno)};
+        }
+    } else if (const int failed = connectBounded(fd, address, timeoutMs, wakeFd); failed != 0) {
+        if (failed == ETIMEDOUT) {
+            return ClientError{kExitProtocol, where + ": connect: no answer for " +
+                                                  std::to_string(timeoutMs) + " ms"};
+        }
+        if (failed == ECANCELED) {
+            return ClientError{kExitProtocol, where + ": stopped while connecting"};
+        }
+        return ClientError{kExitProtocol, where + ": connect: " + std::strerror(failed)};
+    }
+    if (!configureSocket(fd)) {
+        return ClientError{kExitProtocol,
+                           where + ": cannot configure the socket: " + std::strerror(errno)};
+    }
+    return std::nullopt;
+}
+
+// The server answered in plaintext GSP1 before any handshake: a busy frame at
+// its connection cap, or an error frame from a server without TLS. It is read
+// and reported as a plaintext client would report it. The whole read, length
+// and payload, gets one handshakeTimeoutMs from here, and its size is capped
+// by kMaxPlainReplyBytes.
+// post: the error that reply amounts to, refused being the handshake's reason
+ClientError readPlaintextRefusal(int fd, const ClientOptions& options, const std::string& where,
+                                 const std::string& refused) {
+    const auto detected = std::chrono::steady_clock::now();
+    const int limitMs = options.handshakeTimeoutMs;
+    std::string prefix;
+    std::string payload;
+    std::uint32_t length = 0;
+    IoResult read = readExactWithin(fd, 4, options.wakeFd, detected, limitMs, prefix);
+    if (read == IoResult::Ok) {
+        for (const char byte : prefix) {
+            length = (length << 8) | static_cast<unsigned char>(byte);
+        }
+        read = length > kMaxPlainReplyBytes
+                   ? IoResult::TooLarge
+                   : readExactWithin(fd, length, options.wakeFd, detected, limitMs, payload);
+    }
+    if (read == IoResult::TooLarge) {
+        return ClientError{kExitProtocol, where + ": " + refused + ": a reply of " +
+                                              std::to_string(length) +
+                                              " bytes is above the cap of " +
+                                              std::to_string(kMaxPlainReplyBytes)};
+    }
+    if (read == IoResult::TimedOut) {
+        return ClientError{kExitProtocol, where + ": " + refused + ": no whole reply for " +
+                                              std::to_string(options.handshakeTimeoutMs) +
+                                              " ms"};
+    }
+    const std::optional<Response> plain =
+        read == IoResult::Ok ? decodeResponse(payload) : std::nullopt;
+    if (!plain) {
+        return ClientError{kExitProtocol, where + ": " + refused};
+    }
+    if (plain->code == kExitBusy) {
+        return ClientError{kExitBusy, oneLine(plain->err)};
+    }
+    return ClientError{kExitProtocol, where + ": " + refused + ": " + oneLine(plain->err)};
+}
+
 }  // namespace
 
 std::variant<Connection, ClientError> Connection::open(const std::string& host,
@@ -148,8 +217,6 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
 std::variant<Connection, ClientError> Connection::open(const std::string& host,
                                                       std::uint16_t port,
                                                       const ClientOptions& options) {
-    const int timeoutMs = options.timeoutMs;
-    const int wakeFd = options.wakeFd;
     const std::string where = host + ":" + std::to_string(port);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -163,84 +230,47 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
     }
     // Owns fd from here, so every early return closes it.
     Connection connection(fd, where);
-    if (timeoutMs < 0 && wakeFd < 0) {
-        if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
-            return ClientError{kExitProtocol, where + ": connect: " + std::strerror(errno)};
-        }
-    } else if (const int failed = connectBounded(fd, address, timeoutMs, wakeFd); failed != 0) {
-        if (failed == ETIMEDOUT) {
-            return ClientError{kExitProtocol, where + ": connect: no answer for " +
-                                                  std::to_string(timeoutMs) + " ms"};
-        }
-        if (failed == ECANCELED) {
-            return ClientError{kExitProtocol, where + ": stopped while connecting"};
-        }
-        return ClientError{kExitProtocol, where + ": connect: " + std::strerror(failed)};
+    std::optional<ClientError> failed =
+        connectSocket(fd, address, where, options.timeoutMs, options.wakeFd);
+    if (!failed && options.tls.clientEnabled()) {
+        failed = connection.startTls(host, options);
     }
-    if (!configureSocket(fd)) {
-        return ClientError{kExitProtocol,
-                           where + ": cannot configure the socket: " + std::strerror(errno)};
+    if (!failed) {
+        failed = connection.greet(options.timeoutMs, options.wakeFd);
     }
-    if (options.tls.clientEnabled()) {
-        auto context = makeClientTls(options.tls);
-        if (const auto* refused = std::get_if<std::string>(&context)) {
-            return ClientError{kExitProtocol, where + ": " + *refused};
-        }
-        auto wrapped = wrapClient(fd, *std::get<std::shared_ptr<TlsContext>>(context), host,
-                                  wakeFd, options.handshakeTimeoutMs);
-        if (const auto* refused = std::get_if<std::string>(&wrapped)) {
-            if (*refused != kTlsPlaintextReply) {
-                return ClientError{kExitProtocol, where + ": " + *refused};
-            }
-            // The server answered in plaintext GSP1 before any handshake:
-            // a busy frame at its connection cap, or an error frame from a
-            // server without TLS. It is read and reported as a plaintext
-            // client would report it. The whole read, length and payload,
-            // gets one handshakeTimeoutMs from here, and its size is capped
-            // by kMaxPlainReplyBytes.
-            const auto detected = std::chrono::steady_clock::now();
-            const int limitMs = options.handshakeTimeoutMs;
-            std::string prefix;
-            std::string payload;
-            std::uint32_t length = 0;
-            IoResult read = readExactWithin(fd, 4, wakeFd, detected, limitMs, prefix);
-            if (read == IoResult::Ok) {
-                for (const char byte : prefix) {
-                    length = (length << 8) | static_cast<unsigned char>(byte);
-                }
-                read = length > kMaxPlainReplyBytes
-                           ? IoResult::TooLarge
-                           : readExactWithin(fd, length, wakeFd, detected, limitMs, payload);
-            }
-            if (read == IoResult::TooLarge) {
-                return ClientError{kExitProtocol,
-                                   where + ": " + *refused + ": a reply of " +
-                                       std::to_string(length) + " bytes is above the cap of " +
-                                       std::to_string(kMaxPlainReplyBytes)};
-            }
-            if (read == IoResult::TimedOut) {
-                return ClientError{kExitProtocol,
-                                   where + ": " + *refused + ": no whole reply for " +
-                                       std::to_string(options.handshakeTimeoutMs) + " ms"};
-            }
-            const std::optional<Response> plain =
-                read == IoResult::Ok ? decodeResponse(payload) : std::nullopt;
-            if (!plain) {
-                return ClientError{kExitProtocol, where + ": " + *refused};
-            }
-            if (plain->code == kExitBusy) {
-                return ClientError{kExitBusy, oneLine(plain->err)};
-            }
-            return ClientError{kExitProtocol,
-                               where + ": " + *refused + ": " + oneLine(plain->err)};
-        }
-        connection.stream_ = std::move(std::get<std::unique_ptr<Stream>>(wrapped));
+    if (!failed && !options.token.empty()) {
+        failed = connection.sendAuth(options.token, options.timeoutMs, options.wakeFd);
     }
-    if (connection.stream_->sendAll(std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
-        return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
+    if (failed) {
+        return *std::move(failed);
+    }
+    return connection;
+}
+
+std::optional<ClientError> Connection::startTls(const std::string& host,
+                                                const ClientOptions& options) {
+    auto context = makeClientTls(options.tls);
+    if (const auto* refused = std::get_if<std::string>(&context)) {
+        return ClientError{kExitProtocol, where_ + ": " + *refused};
+    }
+    auto wrapped = wrapClient(fd_, *std::get<std::shared_ptr<TlsContext>>(context), host,
+                              options.wakeFd, options.handshakeTimeoutMs);
+    if (const auto* refused = std::get_if<std::string>(&wrapped)) {
+        if (*refused != kTlsPlaintextReply) {
+            return ClientError{kExitProtocol, where_ + ": " + *refused};
+        }
+        return readPlaintextRefusal(fd_, options, where_, *refused);
+    }
+    stream_ = std::move(std::get<std::unique_ptr<Stream>>(wrapped));
+    return std::nullopt;
+}
+
+std::optional<ClientError> Connection::greet(int timeoutMs, int wakeFd) {
+    if (stream_->sendAll(std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
+        return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
     ClientError error;
-    const std::optional<Response> greeting = connection.receive(error, timeoutMs, wakeFd);
+    const std::optional<Response> greeting = receive(error, timeoutMs, wakeFd);
     if (!greeting) {
         return error;
     }
@@ -248,33 +278,37 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         return ClientError{kExitBusy, oneLine(greeting->err)};
     }
     if (greeting->code == kExitProtocol) {
-        return ClientError{kExitProtocol, where + ": " + oneLine(greeting->err)};
+        return ClientError{kExitProtocol, where_ + ": " + oneLine(greeting->err)};
     }
     if (greeting->code != 0) {
         return ClientError{kExitProtocol,
-                           where + ": bad greeting with code " + std::to_string(greeting->code)};
+                           where_ + ": bad greeting with code " + std::to_string(greeting->code)};
     }
-    if (!options.token.empty()) {
-        // The token goes only into this frame, which no program prints. The
-        // auth line and its encoded frame are wiped once sent; options.token
-        // itself is the caller's copy and is not touched.
-        std::string line = "auth " + options.token;
-        std::string frame = encodeRequest(line);
-        wipeSecret(line);
-        const IoResult sent = connection.stream_->sendAll(frame);
-        wipeSecret(frame);
-        if (sent != IoResult::Ok) {
-            return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
-        }
-        const std::optional<Response> auth = connection.receive(error, timeoutMs, wakeFd);
-        if (!auth) {
-            return error;
-        }
-        if (auth->code != 0) {
-            return ClientError{kExitProtocol, where + ": " + oneLine(auth->err)};
-        }
+    return std::nullopt;
+}
+
+// The token goes only into this frame, which no program prints. The auth line
+// and its encoded frame are wiped once sent; token itself is the caller's
+// copy and is not touched.
+std::optional<ClientError> Connection::sendAuth(const std::string& token, int timeoutMs,
+                                                int wakeFd) {
+    std::string line = "auth " + token;
+    std::string frame = encodeRequest(line);
+    wipeSecret(line);
+    const IoResult sent = stream_->sendAll(frame);
+    wipeSecret(frame);
+    if (sent != IoResult::Ok) {
+        return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
-    return connection;
+    ClientError error;
+    const std::optional<Response> auth = receive(error, timeoutMs, wakeFd);
+    if (!auth) {
+        return error;
+    }
+    if (auth->code != 0) {
+        return ClientError{kExitProtocol, where_ + ": " + oneLine(auth->err)};
+    }
+    return std::nullopt;
 }
 
 Connection::Connection(int fd, std::string where)

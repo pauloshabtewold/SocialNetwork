@@ -400,40 +400,51 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
     --liveConnections_;
 }
 
+std::uint32_t Server::idleSeconds() const {
+    return std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
+}
+
+int Server::idleMs() const {
+    const std::uint32_t seconds = idleSeconds();
+    return seconds == 0 ? -1 : static_cast<int>(seconds) * 1000;
+}
+
+// The client is told why its next call fails instead of seeing a bare reset,
+// and the close lingers 0 ms so the slot is free at once.
+std::optional<int> Server::idleClose(Stream& stream) const {
+    stream.sendAll(encodeResponse({kExitProtocol, "",
+                                   "idle: no request for " + std::to_string(idleSeconds()) +
+                                       " seconds; connection closed\n"}));
+    return 0;
+}
+
 // post: the connection served until its peer leaves, stop(), the idle
 //       timeout or a protocol error; the linger in milliseconds when an error
 //       frame was sent, so the caller lets the peer read it before the socket
 //       closes, nothing when the socket can close at once
-int Server::idleMs() const {
-    const std::uint32_t idleSeconds =
-        std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
-    return idleSeconds == 0 ? -1 : static_cast<int>(idleSeconds) * 1000;
+std::optional<int> Server::converse(Stream& stream) {
+    std::optional<int> refused;
+    if (!greet(stream, refused)) {
+        return refused;
+    }
+    return serveRequests(stream);
 }
 
-std::optional<int> Server::converse(Stream& stream) {
-    const std::uint32_t idleSeconds =
-        std::min(options_.idleTimeoutSeconds, kMaxIdleTimeoutSeconds);
+bool Server::greet(Stream& stream, std::optional<int>& linger) {
     const int idleMs = this->idleMs();
-    // The client is told why its next call fails instead of seeing a bare
-    // reset, and the close lingers 0 ms so the slot is free at once.
-    const auto idleClose = [&]() -> std::optional<int> {
-        stream.sendAll(encodeResponse({kExitProtocol, "",
-                                       "idle: no request for " +
-                                        std::to_string(idleSeconds) +
-                                        " seconds; connection closed\n"}));
-        return 0;
-    };
     std::string magic;
     const IoResult opened = stream.readExact(kMagic.size(), wakeRead_, magic, idleMs);
     if (opened == IoResult::TimedOut) {
-        return idleClose();
+        linger = idleClose(stream);
+        return false;
     }
     if (opened != IoResult::Ok) {
-        return std::nullopt;
+        return false;
     }
     if (magic != std::string(kMagic.begin(), kMagic.end())) {
         stream.sendAll(encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
-        return kErrorLingerMs;
+        linger = kErrorLingerMs;
+        return false;
     }
     // The greeting says whether a token is needed, so a client without one
     // fails fast with a clear message.
@@ -441,11 +452,17 @@ std::optional<int> Server::converse(Stream& stream) {
                                      ? "graphstore_server protocol=1\n"
                                      : "graphstore_server protocol=1 auth=token\n";
     if (stream.sendAll(encodeResponse({cli::kExitOk, greeting, ""})) != IoResult::Ok) {
-        return std::nullopt;
+        return false;
     }
     if (!options_.token.empty() && !authenticate(stream, idleMs)) {
-        return kErrorLingerMs;
+        linger = kErrorLingerMs;
+        return false;
     }
+    return true;
+}
+
+std::optional<int> Server::serveRequests(Stream& stream) {
+    const int idleMs = this->idleMs();
     // Destroyed with this frame, so a transaction the peer left open is
     // rolled back however the connection ends.
     cli::TxnState txn;
@@ -455,7 +472,7 @@ std::optional<int> Server::converse(Stream& stream) {
         const IoResult read =
             readFrame(stream, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
         if (read == IoResult::TimedOut) {
-            return idleClose();
+            return idleClose(stream);
         }
         if (read == IoResult::TooLarge) {
             stream.sendAll(encodeResponse({kExitProtocol, "",
@@ -519,26 +536,8 @@ bool Server::authenticate(Stream& stream, int idleMs) {
 //       handle is broken, so every read and checkpoint gets that
 Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
-    if (!words.empty() && words[0] == "load") {
-        return {cli::kExitUsage, "", kLoadRefusal};
-    }
-    if (!words.empty() && words[0] == "auth") {
-        return {cli::kExitUsage, "",
-                options_.token.empty() ? "auth: the server takes no token\n"
-                                       : "auth: this connection is already authenticated\n"};
-    }
-    if (!words.empty() && words[0] == "repl-follow") {
-        return {cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
-    }
-    if (words.size() == 1 && words[0] == "role") {
-        return {cli::kExitOk, roleLine() + "\n", ""};
-    }
-    if (!options_.followHost.empty() && !words.empty() &&
-        std::find(kFollowerRefused.begin(), kFollowerRefused.end(), words[0]) !=
-            kFollowerRefused.end()) {
-        return {cli::kExitUsage, "",
-                "refused: this server is a read-only follower of " + options_.followHost + ":" +
-                    std::to_string(options_.followPort) + "\n"};
+    if (std::optional<Response> early = answerFirst(words)) {
+        return *std::move(early);
     }
     std::ostringstream out;
     std::ostringstream err;
@@ -567,6 +566,33 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     response.out = out.str();
     response.err = err.str();
     return response;
+}
+
+std::optional<Response> Server::answerFirst(const std::vector<std::string>& words) const {
+    if (!words.empty() && words[0] == "load") {
+        return Response{cli::kExitUsage, "", kLoadRefusal};
+    }
+    if (!words.empty() && words[0] == "auth") {
+        return Response{cli::kExitUsage, "",
+                        options_.token.empty()
+                            ? "auth: the server takes no token\n"
+                            : "auth: this connection is already authenticated\n"};
+    }
+    if (!words.empty() && words[0] == "repl-follow") {
+        return Response{cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
+    }
+    if (words.size() == 1 && words[0] == "role") {
+        return Response{cli::kExitOk, roleLine() + "\n", ""};
+    }
+    if (!options_.followHost.empty() && !words.empty() &&
+        std::find(kFollowerRefused.begin(), kFollowerRefused.end(), words[0]) !=
+            kFollowerRefused.end()) {
+        return Response{cli::kExitUsage, "",
+                        "refused: this server is a read-only follower of " +
+                            options_.followHost + ":" + std::to_string(options_.followPort) +
+                            "\n"};
+    }
+    return std::nullopt;
 }
 
 std::string Server::roleLine() const {

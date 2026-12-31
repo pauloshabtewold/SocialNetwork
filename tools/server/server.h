@@ -165,12 +165,27 @@ private:
     bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
     std::optional<int> converse(Stream& stream);
+    // post: true once the magic was read, the greeting sent and, with a
+    //       server token, the auth line accepted; on false linger holds what
+    //       converse returns
+    bool greet(Stream& stream, std::optional<int>& linger);
+    // post: the requests after the greeting served; what converse returns
+    std::optional<int> serveRequests(Stream& stream);
+    // post: the idle close frame sent; the linger converse returns for it
+    std::optional<int> idleClose(Stream& stream) const;
     // post: whether the first request on stream was 'auth <token>' with the
     //       server's token, after the auth answer was sent; on false the
     //       refusal was sent and the caller lingers before the close
     bool authenticate(Stream& stream, int idleMs);
     Response answer(const std::string& line, cli::TxnState& txn);
+    // post: the response to words that is answered first in any state (load,
+    //       auth, repl-follow, role and the follower write refusals); nothing
+    //       for words the runner takes
+    std::optional<Response> answerFirst(const std::vector<std::string>& words) const;
     std::string roleLine() const;
+    // post: the idle timeout in seconds, capped at kMaxIdleTimeoutSeconds;
+    //       0 when it is off
+    std::uint32_t idleSeconds() const;
     // post: the idle timeout in ms for one wait, -1 when it is off
     int idleMs() const;
     int runGuarded(const std::vector<std::string>& words, cli::TxnState& txn, std::ostream& out,

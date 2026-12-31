@@ -407,6 +407,12 @@ private:
     // post: the files locked, recovered and loaded; rowsOut, when set,
     //       receives the rows the load read
     Status openFiles(std::vector<UserRow>* rowsOut);
+    // post: lock_ holds the flock on the file at lockPath, lockCreated set
+    //       when this open created that file
+    Status lockStore(const std::string& lockPath, bool& lockCreated);
+    // post: the data file and the log open, the index file opened when
+    //       present, recovery run and a version 1 log reset
+    Status openLogAndRecover();
     // post: NotFound "<path>: no store at this path" when no data file and
     //       no log record is there, Corruption when the data file is gone but
     //       the log holds records, Ok when the data file exists
@@ -414,6 +420,9 @@ private:
     // pre: lock_ holds the flock on the file <path>.lock named when it was
     //      taken; lockCreated says this open created that file
     Status prepareFiles(bool lockCreated);
+    // pre: lock_ holds the flock on the <path>.lock this open created
+    // post: that file unlinked when the path still names it, lock_ released
+    Status dropCreatedLock();
     Status openIndexFile();
     Status recoverIfNeeded();
     // post: the data pool and the in-memory map are built; with withIndex the
@@ -473,6 +482,20 @@ private:
     //       the single-change call would refuse, checked against the state
     //       the earlier ops leave; nothing is touched
     Status validateBatch(std::span<const BatchOp> ops) const;
+    struct BatchFriendships;
+    // post: the reason addUser would refuse row when users users exist,
+    //       without the path; empty when it would not
+    std::string addUserRefusal(const UserRow& row, std::uint64_t users) const;
+    // post: the reason the friendship change would be refused against the
+    //       stored friendships and those seen in the batch; empty otherwise
+    std::string friendChangeRefusal(const BatchOp& change, std::uint64_t users,
+                                    const BatchFriendships& seen) const;
+    // post: the refusal of a batch that is invalid, would overfill an index
+    //       or fails the due checkpoint; nothing is built
+    Status checkBatchFits(std::span<const BatchOp> ops);
+    // post: the batch built and committed as one group; a refused build
+    //       restores the in-memory index, a failed commit poisons the store
+    Status buildAndCommitBatch(std::span<const BatchOp> ops);
     Status buildBatchOp(PendingOp& op, const BatchOp& change);
     // post: what commit does, for a group of one or more records
     Result<BatchStats> commitGroup(PendingOp& op);
@@ -483,6 +506,8 @@ private:
     Status reopenAfterApply(std::vector<UserRow>* rowsOut);
     Status applyShippedUnlocked(std::string_view bytes, const std::vector<ShippedRecord>& records,
                                 std::vector<UserRow>* rowsOut);
+    Status appendShipped(std::string_view bytes, const std::vector<ShippedRecord>& records);
+    Status replayShipped();
     Status installSnapshotUnlocked(const std::string& snapshotPath, Lsn nextLsn,
                                    std::vector<UserRow>* rowsOut);
 

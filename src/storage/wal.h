@@ -244,6 +244,12 @@ public:
 private:
     WriteAheadLog(UniqueFd fd, std::string path, Lsn startLsn);
     Status scanRecords();
+    // post: the bytes past the last whole record cut as a torn tail, or the
+    //       Corruption that leaves the log unchanged when they are not one
+    Status checkTail();
+    // pre: mutex_ held; lsn is a record of the file
+    // post: the whole record lsn appended to bytes as the file holds it
+    Status appendRecordLocked(Lsn lsn, std::string& bytes) const;
     Status cutOpenGroup();
     // pre: mutex_ held; bytes form one valid record
     // post: bytes written at the end and the counters moved past it

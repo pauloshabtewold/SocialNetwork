@@ -473,4 +473,61 @@ TEST_F(TlsFollowup, ResetMidHandshakeNamesOsError) {
     EXPECT_FALSE(contains(err, "unknown TLS error")) << err;
 }
 
+// A TLS peer that hangs up after the handshake without its close alert ends
+// the stream: readExact returns Closed, as protocol.h does at end of stream,
+// not Error with a stale errno.
+TEST_F(TlsFollowup, HangupAfterHandshakeWithoutCloseNotifyIsClosed) {
+    server::TlsConfig serverConfig;
+    serverConfig.certFile = at("server.pem").string();
+    serverConfig.keyFile = at("server.key").string();
+    auto serverMade = server::makeServerTls(serverConfig);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<server::TlsContext>>(serverMade));
+    server::TlsConfig clientConfig;
+    clientConfig.caFile = at("ca.pem").string();
+    auto clientMade = server::makeClientTls(clientConfig);
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<server::TlsContext>>(clientMade));
+
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    socklen_t size = sizeof addr;
+    ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &size), 0);
+    const int clientFd = silentConnect(ntohs(addr.sin_port));
+    ASSERT_GE(clientFd, 0);
+    const int serverFd = ::accept(listener, nullptr, nullptr);
+    ::close(listener);
+    ASSERT_GE(serverFd, 0);
+
+    std::variant<std::unique_ptr<server::Stream>, std::string> serverSide = std::string("unset");
+    std::thread handshake([&] {
+        serverSide = server::wrapServer(
+            serverFd, *std::get<std::shared_ptr<server::TlsContext>>(serverMade), -1, 10000);
+    });
+    auto clientSide = server::wrapClient(
+        clientFd, *std::get<std::shared_ptr<server::TlsContext>>(clientMade), "127.0.0.1", -1,
+        10000);
+    handshake.join();
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<server::Stream>>(clientSide))
+        << std::get<std::string>(clientSide);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<server::Stream>>(serverSide))
+        << std::get<std::string>(serverSide);
+
+    // Freed without close(), so no close alert is sent before the socket
+    // closes.
+    std::get<std::unique_ptr<server::Stream>>(serverSide).reset();
+    ::close(serverFd);
+
+    server::Stream& stream = *std::get<std::unique_ptr<server::Stream>>(clientSide);
+    std::string out;
+    const server::IoResult read = stream.readExact(4, -1, out, 5000);
+    EXPECT_EQ(read, server::IoResult::Closed)
+        << "readExact returned " << static_cast<int>(read) << " for a peer that hung up";
+    std::get<std::unique_ptr<server::Stream>>(clientSide).reset();
+    ::close(clientFd);
+}
+
 }  // namespace

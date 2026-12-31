@@ -28,6 +28,7 @@
 #include <string_view>
 #include <thread>
 
+#include "client.h"
 #include "commands.h"
 #include "stream.h"
 #include "tls_stream.h"
@@ -174,9 +175,29 @@ public:
     FollowerStatus status() const;
 
 private:
+    struct SnapshotReceipt;
+
     void run();
     // post: one subscription served until it fails, goes silent or stop()
     void follow();
+    // post: a connection to the leader past the greeting and auth line;
+    //       nothing after a failure, whose cause reportOpenError was given
+    //       unless stop() caused it
+    std::optional<Connection> connectToLeader();
+    // post: message applied to the store or to the snapshot in receipt, held
+    //       set to the epoch an installed snapshot carries; false after the
+    //       failure line when the subscription must end
+    bool handleMessage(const ReplMessage& message, SnapshotReceipt& receipt,
+                       std::uint64_t& held);
+    bool applyRecords(const std::string& bytes, std::uint64_t held);
+    bool receiveSnapshotChunk(SnapshotReceipt& receipt, const std::string& bytes);
+    bool installReceivedSnapshot(SnapshotReceipt& receipt, std::uint32_t crc32,
+                                 std::uint64_t& held);
+    // post: '<host>:<port>: replication: <why>' on stderr
+    void reportFailure(const std::string& why) const;
+    // post: the connection error on stderr unless it equals the last one
+    //       written since the last successful connect
+    void reportOpenError(const std::string& message);
     // post: the epoch in <store>.replica, nothing without a readable marker
     std::optional<std::uint64_t> markerEpoch() const;
     bool writeMarker(std::uint64_t epoch) const;
@@ -195,6 +216,8 @@ private:
     int wakeWrite_ = -1;
     std::thread thread_;
     std::atomic<bool> stopping_{false};
+    // Touched only by the follower thread.
+    std::string lastOpenError_;
     mutable std::mutex statusMutex_;
     FollowerStatus status_;
 };

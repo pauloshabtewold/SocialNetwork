@@ -12,6 +12,20 @@ graphstore_target_warnings(m12_followup_tests)
 gtest_discover_tests(m12_followup_tests TEST_PREFIX M12F_ DISCOVERY_TIMEOUT 60
   PROPERTIES TIMEOUT 300)
 
+# graphstore_server follower flags and the follower's connect-failure line,
+# in every build.
+add_executable(m12_followup_flag_tests follow_flags_test.cpp)
+target_include_directories(m12_followup_flag_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/m12_auth)
+target_link_libraries(m12_followup_flag_tests PRIVATE graphstore_server_core GTest::gtest_main)
+target_compile_definitions(m12_followup_flag_tests PRIVATE
+  GRAPHSTORE_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
+  GRAPHSTORE_M12_SERVER="$<TARGET_FILE:graphstore_server>"
+  GRAPHSTORE_M12_CLI="$<TARGET_FILE:graphstore>")
+add_dependencies(m12_followup_flag_tests graphstore_server graphstore)
+graphstore_target_warnings(m12_followup_flag_tests)
+gtest_discover_tests(m12_followup_flag_tests TEST_PREFIX M12F_ DISCOVERY_TIMEOUT 60
+  PROPERTIES TIMEOUT 300)
+
 if(NOT GRAPHSTORE_TLS)
   return()
 endif()

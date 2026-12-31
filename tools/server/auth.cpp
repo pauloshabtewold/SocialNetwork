@@ -24,6 +24,38 @@ Loaded refused(const std::string& path, const std::string& rule) {
     return Loaded(std::in_place_index<1>, path + ": " + rule);
 }
 
+// post: the bytes read from fd into data, up to size, until end of file or a
+//       read error
+std::size_t readUpTo(int fd, char* data, std::size_t size) {
+    std::size_t got = 0;
+    while (got < size) {
+        const ssize_t n = ::read(fd, data + got, size - got);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    return got;
+}
+
+// post: whether length is in the token bounds and every byte is printable
+//       non-space ASCII
+bool tokenShaped(const char* data, std::size_t length) {
+    if (length < kMinTokenBytes || length > kMaxTokenBytes) {
+        return false;
+    }
+    for (std::size_t i = 0; i < length; ++i) {
+        const auto c = static_cast<unsigned char>(data[i]);
+        if (c < 0x21 || c > 0x7E) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 std::variant<std::string, std::string> loadTokenFile(const std::string& path) {
@@ -48,17 +80,7 @@ std::variant<std::string, std::string> loadTokenFile(const std::string& path) {
     // One byte past the longest token plus its line end tells a long first
     // line from an allowed one.
     std::array<char, kMaxTokenBytes + 2> buffer{};
-    std::size_t got = 0;
-    while (got < buffer.size()) {
-        const ssize_t n = ::read(fd, buffer.data() + got, buffer.size() - got);
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            break;
-        }
-        got += static_cast<std::size_t>(n);
-    }
+    const std::size_t got = readUpTo(fd, buffer.data(), buffer.size());
     ::close(fd);
     std::size_t length = 0;
     while (length < got && buffer[length] != '\n') {
@@ -67,16 +89,9 @@ std::variant<std::string, std::string> loadTokenFile(const std::string& path) {
     const std::string rule = "the first line must hold " + std::to_string(kMinTokenBytes) +
                              " to " + std::to_string(kMaxTokenBytes) +
                              " printable non-space ASCII bytes";
-    if (length < kMinTokenBytes || length > kMaxTokenBytes) {
+    if (!tokenShaped(buffer.data(), length)) {
         wipeSecret(buffer.data(), buffer.size());
         return refused(path, rule);
-    }
-    for (std::size_t i = 0; i < length; ++i) {
-        const auto c = static_cast<unsigned char>(buffer[i]);
-        if (c < 0x21 || c > 0x7E) {
-            wipeSecret(buffer.data(), buffer.size());
-            return refused(path, rule);
-        }
     }
     std::string token(buffer.data(), length);
     wipeSecret(buffer.data(), buffer.size());

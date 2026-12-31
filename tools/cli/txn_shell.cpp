@@ -75,6 +75,49 @@ int queueChange(Transaction& txn, const std::vector<std::string>& words, std::os
     return kExitOk;
 }
 
+// post: begin, commit or rollback (words[0]) run on state; its exit code
+int runTxnControl(TxnState& state, Session& session, const std::vector<std::string>& words,
+                  std::ostream& out, std::ostream& err) {
+    const std::string& command = words[0];
+    const bool open = state.txn.has_value();
+    if (words.size() != 1) {
+        err << "usage: " << command << "\n";
+        return kExitUsage;
+    }
+    if (command == "begin") {
+        if (open) {
+            err << "begin: a transaction is already open\n";
+            return kExitUsage;
+        }
+        state.txn.emplace(session.net.begin());
+        out << "transaction begun\n";
+        return kExitOk;
+    }
+    if (!open) {
+        err << command << ": no open transaction\n";
+        return kExitUsage;
+    }
+    Transaction txn = std::move(*state.txn);
+    state.txn.reset();
+    if (command == "rollback") {
+        const std::size_t dropped = txn.changeCount();
+        const storage::Status rolled = txn.rollback();
+        if (!rolled.ok()) {
+            err << rolled.message() << "\n";
+            return kExitStore;
+        }
+        out << "rolled back changes=" << dropped << "\n";
+        return kExitOk;
+    }
+    storage::Result<std::size_t> done = txn.commit();
+    if (!done.ok()) {
+        err << done.status().message() << "\n";
+        return kExitStore;
+    }
+    out << "committed changes=" << done.value() << "\n";
+    return kExitOk;
+}
+
 }  // namespace
 
 int runTxnLine(TxnState& state, Session& session, const std::vector<std::string>& words,
@@ -87,42 +130,7 @@ int runTxnLine(TxnState& state, Session& session, const std::vector<std::string>
     const bool open = state.txn.has_value();
     if (command == "begin" || command == "commit" || command == "rollback") {
         handled = true;
-        if (words.size() != 1) {
-            err << "usage: " << command << "\n";
-            return kExitUsage;
-        }
-        if (command == "begin") {
-            if (open) {
-                err << "begin: a transaction is already open\n";
-                return kExitUsage;
-            }
-            state.txn.emplace(session.net.begin());
-            out << "transaction begun\n";
-            return kExitOk;
-        }
-        if (!open) {
-            err << command << ": no open transaction\n";
-            return kExitUsage;
-        }
-        Transaction txn = std::move(*state.txn);
-        state.txn.reset();
-        if (command == "rollback") {
-            const std::size_t dropped = txn.changeCount();
-            const storage::Status rolled = txn.rollback();
-            if (!rolled.ok()) {
-                err << rolled.message() << "\n";
-                return kExitStore;
-            }
-            out << "rolled back changes=" << dropped << "\n";
-            return kExitOk;
-        }
-        storage::Result<std::size_t> done = txn.commit();
-        if (!done.ok()) {
-            err << done.status().message() << "\n";
-            return kExitStore;
-        }
-        out << "committed changes=" << done.value() << "\n";
-        return kExitOk;
+        return runTxnControl(state, session, words, out, err);
     }
     if (open && (command == "add-user" || command == "add-friend" || command == "remove-friend")) {
         handled = true;

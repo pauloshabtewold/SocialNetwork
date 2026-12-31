@@ -78,62 +78,78 @@ std::optional<std::vector<storage::BatchOp>> transactionOps(const TxnPlan& plan,
     return ops;
 }
 
-Verdict verifyTransactions(const TxnPlan& plan, std::uint64_t acked,
-                           const std::vector<storage::UserRow>& rows) {
-    Verdict verdict;
-    verdict.users = rows.size();
-    // Transaction number -> the ids of its users by user index.
-    std::map<std::uint64_t, std::map<std::uint64_t, std::uint64_t>> found;
+namespace {
+
+// Transaction number -> the ids of its users by user index.
+using FoundUsers = std::map<std::uint64_t, std::map<std::uint64_t, std::uint64_t>>;
+
+FoundUsers usersByTransaction(const std::vector<storage::UserRow>& rows) {
+    FoundUsers found;
     for (const storage::UserRow& row : rows) {
         if (const std::optional<std::uint64_t> n = transactionOf(row.name)) {
             const std::string index = row.name.substr(row.name.find('-') + 1);
             found[*n][std::stoull(index)] = row.id;
         }
     }
+    return found;
+}
+
+// post: whether every friendship ops adds is stored in rows
+bool friendshipsStored(const std::vector<storage::BatchOp>& ops,
+                       const std::vector<storage::UserRow>& rows) {
+    for (const storage::BatchOp& op : ops) {
+        if (op.kind != storage::BatchOp::Kind::AddFriendship) {
+            continue;
+        }
+        if (op.a >= rows.size() || op.b >= rows.size()) {
+            return false;
+        }
+        const std::vector<std::uint64_t>& friends = rows[op.a].friends;
+        if (std::find(friends.begin(), friends.end(), op.b) == friends.end()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// post: whether transaction n is wholly in rows
+bool transactionWhole(const TxnPlan& plan, std::uint64_t n, const FoundUsers& found,
+                      const std::vector<storage::UserRow>& rows) {
+    const auto it = found.find(n);
+    if (it == found.end() || it->second.size() != plan.users) {
+        return false;
+    }
+    const std::uint64_t base = it->second.begin()->second;
+    for (std::uint64_t i = 0; i < plan.users; ++i) {
+        const auto user = it->second.find(i);
+        if (user == it->second.end() || user->second != base + i) {
+            return false;
+        }
+    }
+    const std::optional<std::vector<storage::BatchOp>> ops = transactionOps(plan, n, base);
+    return ops && friendshipsStored(*ops, rows);
+}
+
+}  // namespace
+
+Verdict verifyTransactions(const TxnPlan& plan, std::uint64_t acked,
+                           const std::vector<storage::UserRow>& rows) {
+    Verdict verdict;
+    verdict.users = rows.size();
+    const FoundUsers found = usersByTransaction(rows);
     const auto problem = [&](const std::string& text) {
         if (verdict.firstProblem.empty()) {
             verdict.firstProblem = text;
         }
     };
-    // post: whether transaction n is wholly in rows
-    const auto whole = [&](std::uint64_t n) {
-        const auto it = found.find(n);
-        if (it == found.end() || it->second.size() != plan.users) {
-            return false;
-        }
-        const std::uint64_t base = it->second.begin()->second;
-        for (std::uint64_t i = 0; i < plan.users; ++i) {
-            const auto user = it->second.find(i);
-            if (user == it->second.end() || user->second != base + i) {
-                return false;
-            }
-        }
-        const std::optional<std::vector<storage::BatchOp>> ops = transactionOps(plan, n, base);
-        if (!ops) {
-            return false;
-        }
-        for (const storage::BatchOp& op : *ops) {
-            if (op.kind != storage::BatchOp::Kind::AddFriendship) {
-                continue;
-            }
-            if (op.a >= rows.size() || op.b >= rows.size()) {
-                return false;
-            }
-            const std::vector<std::uint64_t>& friends = rows[op.a].friends;
-            if (std::find(friends.begin(), friends.end(), op.b) == friends.end()) {
-                return false;
-            }
-        }
-        return true;
-    };
     for (std::uint64_t n = 1; n <= acked; ++n) {
-        if (!whole(n)) {
+        if (!transactionWhole(plan, n, found, rows)) {
             ++verdict.lost;
             problem("acknowledged transaction " + std::to_string(n) + " is not wholly present");
         }
     }
     for (const auto& [n, users] : found) {
-        if (n <= acked || (n == acked + 1 && whole(n))) {
+        if (n <= acked || (n == acked + 1 && transactionWhole(plan, n, found, rows))) {
             continue;
         }
         ++verdict.partial;
