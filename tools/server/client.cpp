@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -77,12 +78,23 @@ int connectBounded(int fd, const sockaddr_in& address, int timeoutMs, int wakeFd
 
 std::variant<Connection, ClientError> Connection::open(const std::string& host,
                                                       std::uint16_t port) {
-    return open(host, port, -1, -1);
+    return open(host, port, ClientOptions{});
 }
 
 std::variant<Connection, ClientError> Connection::open(const std::string& host,
                                                       std::uint16_t port, int timeoutMs,
                                                       int wakeFd) {
+    ClientOptions options;
+    options.timeoutMs = timeoutMs;
+    options.wakeFd = wakeFd;
+    return open(host, port, options);
+}
+
+std::variant<Connection, ClientError> Connection::open(const std::string& host,
+                                                      std::uint16_t port,
+                                                      const ClientOptions& options) {
+    const int timeoutMs = options.timeoutMs;
+    const int wakeFd = options.wakeFd;
     const std::string where = host + ":" + std::to_string(port);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -114,7 +126,19 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         return ClientError{kExitProtocol,
                            where + ": cannot configure the socket: " + std::strerror(errno)};
     }
-    if (sendAll(fd, std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
+    if (options.tls.clientEnabled()) {
+        auto context = makeClientTls(options.tls);
+        if (const auto* refused = std::get_if<std::string>(&context)) {
+            return ClientError{kExitProtocol, where + ": " + *refused};
+        }
+        auto wrapped = wrapClient(fd, *std::get<std::shared_ptr<TlsContext>>(context), host,
+                                  wakeFd, options.handshakeTimeoutMs);
+        if (const auto* refused = std::get_if<std::string>(&wrapped)) {
+            return ClientError{kExitProtocol, where + ": " + *refused};
+        }
+        connection.stream_ = std::move(std::get<std::unique_ptr<Stream>>(wrapped));
+    }
+    if (connection.stream_->sendAll(std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
         return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
     }
     ClientError error;
@@ -132,33 +156,60 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         return ClientError{kExitProtocol,
                            where + ": bad greeting with code " + std::to_string(greeting->code)};
     }
+    if (!options.token.empty()) {
+        // The token goes only into this frame, which no program prints.
+        std::string line = "auth " + options.token;
+        const IoResult sent = connection.stream_->sendAll(encodeRequest(line));
+        line.assign(line.size(), '\0');
+        if (sent != IoResult::Ok) {
+            return ClientError{kExitProtocol, where + ": send: " + std::strerror(errno)};
+        }
+        const std::optional<Response> auth = connection.receive(error, timeoutMs, wakeFd);
+        if (!auth) {
+            return error;
+        }
+        if (auth->code != 0) {
+            return ClientError{kExitProtocol, where + ": " + oneLine(auth->err)};
+        }
+    }
     return connection;
 }
 
-Connection::Connection(int fd, std::string where) : fd_(fd), where_(std::move(where)) {}
+Connection::Connection(int fd, std::string where)
+    : fd_(fd), stream_(std::make_unique<PlainStream>(fd)), where_(std::move(where)) {}
 
 Connection::Connection(Connection&& other) noexcept
-    : fd_(std::exchange(other.fd_, -1)), where_(std::move(other.where_)) {}
+    : fd_(std::exchange(other.fd_, -1)),
+      stream_(std::move(other.stream_)),
+      where_(std::move(other.where_)) {}
 
 Connection& Connection::operator=(Connection&& other) noexcept {
     if (this != &other) {
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
+        closeAll();
         fd_ = std::exchange(other.fd_, -1);
+        stream_ = std::move(other.stream_);
         where_ = std::move(other.where_);
     }
     return *this;
 }
 
 Connection::~Connection() {
+    closeAll();
+}
+
+void Connection::closeAll() {
+    if (stream_) {
+        stream_->close();
+        stream_.reset();
+    }
     if (fd_ >= 0) {
         ::close(fd_);
+        fd_ = -1;
     }
 }
 
 std::variant<Response, ClientError> Connection::call(const std::string& line) {
-    if (sendAll(fd_, encodeRequest(line)) != IoResult::Ok) {
+    if (stream_->sendAll(encodeRequest(line)) != IoResult::Ok) {
         return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
     ClientError error;
@@ -170,7 +221,7 @@ std::variant<Response, ClientError> Connection::call(const std::string& line) {
 }
 
 std::optional<ClientError> Connection::send(const std::string& line) {
-    if (sendAll(fd_, encodeRequest(line)) != IoResult::Ok) {
+    if (stream_->sendAll(encodeRequest(line)) != IoResult::Ok) {
         return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
     return std::nullopt;
@@ -190,7 +241,8 @@ std::optional<Response> Connection::receive(ClientError& error, int timeoutMs, i
                                             IoResult* io) {
     std::string payload;
     std::uint32_t length = 0;
-    const IoResult read = readFrame(fd_, kMaxResponseBytes, wakeFd, payload, length, timeoutMs);
+    const IoResult read =
+        readFrame(*stream_, kMaxResponseBytes, wakeFd, payload, length, timeoutMs);
     if (io != nullptr) {
         *io = read;
     }

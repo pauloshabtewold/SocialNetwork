@@ -16,7 +16,9 @@ option(GRAPHSTORE_WERROR "Treat compiler warnings as errors" OFF)
 # what the opt-in target links.
 option(GRAPHSTORE_BASELINES "Build the opt-in baseline bench" OFF)
 
-# OFF by default so the default build stays standard library and OS only.
+# OFF by default so the default build, CI and the engine need no library
+# beyond the C++ standard library and the OS; tools/server/README.md names
+# what the opt-in TLS build of graphstore_server and graphstore_client links.
 option(GRAPHSTORE_TLS "Build TLS into graphstore_server and graphstore_client" OFF)
 if(GRAPHSTORE_TLS)
   find_package(OpenSSL 3.0 REQUIRED)
@@ -63,4 +65,6 @@ add_subdirectory(tests/m9_followup)
 add_subdirectory(tests/m10_followup)
 add_subdirectory(tests/m11_repl)
 add_subdirectory(tests/m11_followup)
+# Holds the TLS library guard in every configure and the TLS tests when
+# GRAPHSTORE_TLS is ON.
 add_subdirectory(tests/m12_auth)

@@ -4,7 +4,8 @@
 //   graphstore_server info
 //   graphstore_server <store> [--host H] [--port P] [--max-connections N]
 //                     [--idle-timeout S] [--leader] [--follow-host H --follow-port P]
-//                     [--checkpoint-records C]
+//                     [--checkpoint-records C] [--token-file F] [--allow-plaintext-auth]
+//                     [--tls-cert F --tls-key F] [--follow-token-file F] [--follow-tls-ca F]
 //
 // H is an IPv4 literal (default the loopback address), P a port from 0 to
 // 65535 (default 0, a port the kernel chooses), N at least 1 (default 64), S
@@ -16,6 +17,11 @@
 // --follow-host and --follow-port make a read-only follower of that leader
 // (replication.h). A follower store is created with graphstore load first;
 // the first subscribe replaces its content with a snapshot of the leader.
+// --token-file makes every client send the token in that file first
+// (auth.h); a token is refused over plaintext unless --allow-plaintext-auth
+// is given. --tls-cert and --tls-key serve TLS, in a build configured with
+// -DGRAPHSTORE_TLS=ON only. --follow-token-file and --follow-tls-ca are the
+// same for a follower's connection to its leader.
 // Once it accepts connections the server prints one line
 // 'listening host=<H> port=<p> max_connections=<N>' with the bound port.
 // SIGINT or SIGTERM stops it: it finishes the requests in flight, prints
@@ -24,13 +30,15 @@
 // A store that has <store>.replica is a follower store: without
 // --follow-host the server refuses to start on it.
 //
-// Exit codes: 0 stopped by a signal, 2 usage or a bad argument or a follower
-// store without --follow-host, 4 a store
+// Exit codes: 0 stopped by a signal, 2 usage or a bad argument, a follower
+// store without --follow-host, a refused token file, a token over plaintext
+// without --allow-plaintext-auth or a TLS flag in a build without TLS, 4 a
+// store
 // error (no store at the path, a lost data file, a store another process
 // holds, a failed close) or a failed poll on the listener, reported as a store
 // error because the store is already open and is closed on that path, 6 the
-// address cannot be bound or listened on, or the stop signals cannot be
-// blocked.
+// address cannot be bound or listened on, TLS refuses the certificate or
+// key file, or the stop signals cannot be blocked.
 
 #include <chrono>
 #include <cstddef>
@@ -42,16 +50,19 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include <signal.h>
 
+#include "auth.h"
 #include "bench_data.h"
 #include "commands.h"
 #include "db/durable_network.h"
 #include "protocol.h"
 #include "server.h"
 #include "storage/status.h"
+#include "tls_stream.h"
 
 namespace {
 
@@ -76,6 +87,10 @@ struct Args {
     ServerOptions server;
     // --checkpoint-records, when given.
     std::optional<std::uint64_t> checkpointRecords;
+    std::string tokenFile;
+    std::string followTokenFile;
+    bool allowPlaintextAuth = false;
+    graphstore::server::FollowerOptions follower;
     // A flag beyond --host, --port, --max-connections and --idle-timeout was
     // given, so the settings line is printed.
     bool roleFlags = false;
@@ -85,14 +100,18 @@ struct Args {
 int usage() {
     std::cerr << "usage: graphstore_server <store> [--host H] [--port P] [--max-connections N]"
                  " [--idle-timeout S] [--leader] [--follow-host H --follow-port P]"
-                 " [--checkpoint-records C] | info\n";
+                 " [--checkpoint-records C] [--token-file F] [--allow-plaintext-auth]"
+                 " [--tls-cert F --tls-key F] [--follow-token-file F] [--follow-tls-ca F]"
+                 " | info\n";
     return kExitUsage;
 }
 
 // post: the store and each flag given at most once with a valid value, the
-//       valueless flags (--leader) on their own and every other flag with
+//       valueless flags (--leader, --allow-plaintext-auth) on their own and every other flag with
 //       the word after it as its value; --follow-host and --follow-port both
-//       or neither, and not with --leader; nothing for any other argv, which
+//       or neither, and not with --leader; --tls-cert and --tls-key both or
+//       neither; --follow-token-file and --follow-tls-ca only with
+//       --follow-host; nothing for any other argv, which
 //       the caller reports as usage
 std::optional<Args> parseArgs(int argc, char** argv) {
     if (argc < 2) {
@@ -106,8 +125,8 @@ std::optional<Args> parseArgs(int argc, char** argv) {
         if (!seen.insert(flag).second) {
             return std::nullopt;
         }
-        if (flag == "--leader") {
-            args.server.leader = true;
+        if (flag == "--leader" || flag == "--allow-plaintext-auth") {
+            (flag == "--leader" ? args.server.leader : args.allowPlaintextAuth) = true;
             args.roleFlags = true;
             i += 1;
             continue;
@@ -136,16 +155,75 @@ std::optional<Args> parseArgs(int argc, char** argv) {
         } else if (flag == "--checkpoint-records" && number && *number >= 1 &&
                    *number <= kMaxCheckpointRecords) {
             args.checkpointRecords = *number;
+        } else if (!value.empty() && (flag == "--token-file" || flag == "--tls-cert" ||
+                                      flag == "--tls-key" || flag == "--follow-token-file" ||
+                                      flag == "--follow-tls-ca")) {
+            (flag == "--token-file"          ? args.tokenFile
+             : flag == "--tls-cert"          ? args.server.tls.certFile
+             : flag == "--tls-key"           ? args.server.tls.keyFile
+             : flag == "--follow-token-file" ? args.followTokenFile
+                                             : args.follower.tls.caFile) = value;
+            args.roleFlags = true;
         } else {
             return std::nullopt;
         }
         i += 2;
     }
     const bool following = seen.contains("--follow-host");
-    if (following != seen.contains("--follow-port") || (following && args.server.leader)) {
+    if (following != seen.contains("--follow-port") || (following && args.server.leader) ||
+        seen.contains("--tls-cert") != seen.contains("--tls-key") ||
+        (!following &&
+         (seen.contains("--follow-token-file") || seen.contains("--follow-tls-ca")))) {
         return std::nullopt;
     }
     return args;
+}
+
+// post: the token of file loaded into token; false after its error line,
+//       which names the file and never its content
+bool loadToken(const std::string& file, std::string& token) {
+    if (file.empty()) {
+        return true;
+    }
+    auto loaded = graphstore::server::loadTokenFile(file);
+    if (loaded.index() == 1) {
+        std::cerr << "graphstore_server: " << std::get<1>(loaded) << "\n";
+        return false;
+    }
+    token = std::move(std::get<0>(loaded));
+    return true;
+}
+
+// A token is refused over plaintext before any socket exists, so no token
+// crosses a plaintext connection by accident; the message names both ways
+// forward.
+// post: kExitOk when the TLS and token flags may run, else kExitUsage after
+//       the line that says why
+int checkSecurityFlags(Args& args) {
+    if ((args.server.tls.serverEnabled() || args.follower.tls.clientEnabled()) &&
+        !graphstore::server::tlsBuilt()) {
+        std::cerr << "graphstore_server: " << graphstore::server::kTlsNotBuilt << "\n";
+        return kExitUsage;
+    }
+    if (!args.allowPlaintextAuth) {
+        if (!args.tokenFile.empty() && !args.server.tls.serverEnabled()) {
+            std::cerr << "graphstore_server: refused: --token-file sends the token in plaintext;"
+                         " use TLS (--tls-cert/--tls-key, built with -DGRAPHSTORE_TLS=ON) or"
+                         " pass --allow-plaintext-auth\n";
+            return kExitUsage;
+        }
+        if (!args.followTokenFile.empty() && !args.follower.tls.clientEnabled()) {
+            std::cerr << "graphstore_server: refused: --follow-token-file sends the token in"
+                         " plaintext; use TLS (--follow-tls-ca, built with -DGRAPHSTORE_TLS=ON)"
+                         " or pass --allow-plaintext-auth\n";
+            return kExitUsage;
+        }
+    }
+    if (!loadToken(args.tokenFile, args.server.token) ||
+        !loadToken(args.followTokenFile, args.follower.token)) {
+        return kExitUsage;
+    }
+    return kExitOk;
 }
 
 // An asynchronous signal handler may call almost nothing, so the signals are
@@ -170,7 +248,8 @@ std::string roleName(const ServerOptions& options) {
     return options.followHost.empty() ? "standalone" : "follower";
 }
 
-int serve(Session& session, const ServerOptions& options, bool settingsLine,
+int serve(Session& session, const ServerOptions& options,
+          const graphstore::server::FollowerOptions& followerOptions, bool settingsLine,
           const sigset_t& signals) {
     std::variant<std::unique_ptr<Server>, std::string> started = Server::start(session, options);
     if (const std::string* error = std::get_if<std::string>(&started)) {
@@ -186,11 +265,14 @@ int serve(Session& session, const ServerOptions& options, bool settingsLine,
     // the locked server tests match.
     if (settingsLine) {
         std::cout << "settings idle_timeout_s=" << options.idleTimeoutSeconds
-                  << " role=" << roleName(options) << " auth=off tls=off" << std::endl;
+                  << " role=" << roleName(options)
+                  << " auth=" << (options.token.empty() ? "off" : "token")
+                  << " tls=" << (options.tls.serverEnabled() ? "on" : "off") << std::endl;
     }
     std::optional<graphstore::server::Follower> follower;
     if (!options.followHost.empty()) {
-        follower.emplace(server, session.storePath, options.followHost, options.followPort);
+        follower.emplace(server, session.storePath, options.followHost, options.followPort,
+                         followerOptions);
         server.attachFollower(&*follower);
         try {
             follower->start();
@@ -224,9 +306,13 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "info") {
         return graphstore::benchdata::printInfo();
     }
-    const std::optional<Args> args = parseArgs(argc, argv);
+    std::optional<Args> args = parseArgs(argc, argv);
     if (!args) {
         return usage();
+    }
+    const int security = checkSecurityFlags(*args);
+    if (security != kExitOk) {
+        return security;
     }
     // A client that leaves mid-response must not kill the server; the sockets
     // also suppress SIGPIPE themselves where the OS allows, because the
@@ -288,7 +374,7 @@ int main(int argc, char** argv) {
     Session session{args->store, net, openUs};
     // The store is closed on every path, so its flock is released before the
     // process exits.
-    const int code = serve(session, args->server, args->roleFlags, stopSignals);
+    const int code = serve(session, args->server, args->follower, args->roleFlags, stopSignals);
     const graphstore::storage::Status closed = net.close();
     if (!closed.ok()) {
         std::cerr << closed.message() << "\n";

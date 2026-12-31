@@ -33,12 +33,6 @@ namespace graphstore::server {
 
 namespace {
 
-#if defined(MSG_NOSIGNAL)
-constexpr int kSendFlags = MSG_NOSIGNAL;
-#else
-constexpr int kSendFlags = 0;
-#endif
-
 using Clock = std::chrono::steady_clock;
 
 void putU32(std::string& to, std::uint32_t value) {
@@ -68,53 +62,6 @@ std::optional<std::uint64_t> parseNumber(std::string_view text, int base) {
         return std::nullopt;
     }
     return value;
-}
-
-// A follower that stops reading without closing would block a plain send
-// forever and hold its slot and stop(), so every leader send is
-// non-blocking, waits for room in poll beside the wake pipe and gives up when
-// no byte has gone out for timeoutMs. MSG_DONTWAIT alone still blocked a
-// large send on macOS, so the stream also sets O_NONBLOCK on the socket.
-// post: Ok once every byte is sent; Woken when wakeFd is readable; TimedOut
-//       after timeoutMs with no progress; Closed when the peer is gone; Error
-//       with errno set otherwise
-IoResult sendBounded(int fd, const std::string& bytes, int wakeFd, int timeoutMs) {
-    std::size_t sent = 0;
-    auto progress = Clock::now();
-    while (sent < bytes.size()) {
-        const ssize_t n =
-            ::send(fd, bytes.data() + sent, bytes.size() - sent, MSG_DONTWAIT | kSendFlags);
-        if (n > 0) {
-            sent += static_cast<std::size_t>(n);
-            progress = Clock::now();
-            continue;
-        }
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            return errno == EPIPE || errno == ECONNRESET ? IoResult::Closed : IoResult::Error;
-        }
-        const auto waited =
-            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - progress).count();
-        if (waited >= timeoutMs) {
-            return IoResult::TimedOut;
-        }
-        std::array<pollfd, 2> fds{};
-        fds[0].fd = fd;
-        fds[0].events = POLLOUT;
-        fds[1].fd = wakeFd;
-        fds[1].events = POLLIN;
-        const int ready = ::poll(fds.data(), wakeFd >= 0 ? 2 : 1,
-                                 static_cast<int>(timeoutMs - waited));
-        if (ready < 0 && errno != EINTR) {
-            return IoResult::Error;
-        }
-        if (ready > 0 && wakeFd >= 0 && (fds[1].revents & POLLIN) != 0) {
-            return IoResult::Woken;
-        }
-    }
-    return IoResult::Ok;
 }
 
 // post: Ok when wakeFd is readable or the follower closed, which ends the
@@ -230,15 +177,16 @@ std::string epochText(std::uint64_t epoch) {
     return std::string(text.data());
 }
 
-void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
+void streamToFollower(Stream& stream, cli::Session& session, std::uint64_t epoch,
                       std::string_view request, int wakeFd, int sendTimeoutMs,
                       std::mutex& snapshotSlot) {
+    const int fd = stream.fd();
     const auto send = [&](const std::string& message) {
-        return sendBounded(fd, encodeResponse({cli::kExitOk, message, ""}), wakeFd,
-                           sendTimeoutMs) == IoResult::Ok;
+        return stream.sendAll(encodeResponse({cli::kExitOk, message, ""}), wakeFd,
+                              sendTimeoutMs) == IoResult::Ok;
     };
     const auto refuse = [&](int code, const std::string& line) {
-        sendBounded(fd, encodeResponse({code, "", line + "\n"}), wakeFd, sendTimeoutMs);
+        stream.sendAll(encodeResponse({code, "", line + "\n"}), wakeFd, sendTimeoutMs);
     };
     const std::vector<std::string> words = cli::splitWords(std::string(request));
     const std::optional<std::uint64_t> from =
@@ -334,8 +282,13 @@ void streamToFollower(int fd, cli::Session& session, std::uint64_t epoch,
     }
 }
 
-Follower::Follower(Server& server, std::string store, std::string host, std::uint16_t port)
-    : server_(server), store_(std::move(store)), host_(std::move(host)), port_(port) {
+Follower::Follower(Server& server, std::string store, std::string host, std::uint16_t port,
+                   FollowerOptions options)
+    : server_(server),
+      store_(std::move(store)),
+      host_(std::move(host)),
+      port_(port),
+      options_(std::move(options)) {
     status_.leader = host_ + ":" + std::to_string(port_);
 }
 
@@ -449,8 +402,16 @@ bool Follower::writeMarker(std::uint64_t epoch) const {
 }
 
 void Follower::follow() {
-    std::variant<Connection, ClientError> opened =
-        Connection::open(host_, port_, kReplReadTimeoutMs, wakeRead_);
+    // The TLS handshake obeys the same stop and silence rules as the stream
+    // after it, so a leader that accepts but never answers cannot hold
+    // stop() or the reconnect.
+    ClientOptions client;
+    client.token = options_.token;
+    client.tls = options_.tls;
+    client.timeoutMs = kReplReadTimeoutMs;
+    client.wakeFd = wakeRead_;
+    client.handshakeTimeoutMs = kReplReadTimeoutMs;
+    std::variant<Connection, ClientError> opened = Connection::open(host_, port_, client);
     if (std::holds_alternative<ClientError>(opened)) {
         return;
     }

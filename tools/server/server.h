@@ -55,6 +55,8 @@
 #include "commands.h"
 #include "protocol.h"
 #include "replication.h"
+#include "stream.h"
+#include "tls_stream.h"
 #include "txn_shell.h"
 #include "storage/shared_latch.h"
 
@@ -64,7 +66,7 @@ using Runner = int (*)(cli::Session&, const std::vector<std::string>&, std::ostr
                        std::ostream&);
 
 struct ServerOptions {
-    // Loopback by default: the server has no authentication or TLS, so it
+    // Loopback by default: authentication and TLS are opt-in, so the server
     // stays off the network unless the operator names an address.
     std::string host = "127.0.0.1";
     // 0 lets the kernel choose, so parallel tests and scripts never collide;
@@ -88,6 +90,12 @@ struct ServerOptions {
     // How long a send to a follower may make no progress before the stream
     // is dropped; no program flag sets it, tests lower it.
     int replSendTimeoutMs = kReplSendTimeoutMs;
+    // When set, the greeting says auth=token and the first request of every
+    // connection must be 'auth <token>' (auth.h); the programs load it from
+    // a file only.
+    std::string token;
+    // With certFile and keyFile, every connection is TLS (tls_stream.h).
+    TlsConfig tls;
 };
 
 // One day: idleTimeoutSeconds * 1000 must fit the int poll timeout, which a
@@ -98,7 +106,8 @@ inline constexpr std::uint32_t kMaxIdleTimeoutSeconds = 86400;
 class Server {
 public:
     // post: a server bound and listening on options.host and options.port,
-    //       or a line naming host, port and the system error
+    //       or a line naming host, port and the system error, or naming the
+    //       certificate or key file TLS refused
     static std::variant<std::unique_ptr<Server>, std::string> start(cli::Session& session,
                                                                      const ServerOptions& options);
 
@@ -151,13 +160,19 @@ private:
     };
 
     Server(cli::Session& session, const ServerOptions& options, int listenFd, int wakeRead,
-           int wakeWrite, std::uint16_t port);
+           int wakeWrite, std::uint16_t port, std::shared_ptr<TlsContext> tls);
 
     bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
-    std::optional<int> converse(int fd);
+    std::optional<int> converse(Stream& stream);
+    // post: whether the first request on stream was 'auth <token>' with the
+    //       server's token, after the auth answer was sent; on false the
+    //       refusal was sent and the caller lingers before the close
+    bool authenticate(Stream& stream, int idleMs);
     Response answer(const std::string& line, cli::TxnState& txn);
     std::string roleLine() const;
+    // post: the idle timeout in ms for one wait, -1 when it is off
+    int idleMs() const;
     int runGuarded(const std::vector<std::string>& words, cli::TxnState& txn, std::ostream& out,
                    std::ostream& err);
     void joinWorkers(bool all);
@@ -169,6 +184,7 @@ private:
     const int wakeWrite_;
     const std::uint16_t port_;
     const std::uint64_t epoch_;
+    const std::shared_ptr<TlsContext> tls_;
     const Follower* follower_ = nullptr;
 
     // storage::SharedLatch, not std::shared_mutex: glibc's rwlock prefers
