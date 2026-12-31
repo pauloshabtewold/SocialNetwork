@@ -373,8 +373,8 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
         lingerMs = kErrorLingerMs;
     } else if (tls_) {
         // The handshake gets only what is left of the idle timeout, so a
-        // peer that never speaks TLS holds the thread no longer than an idle
-        // one; none left closes the connection at once.
+        // peer that never speaks TLS holds the thread at most as long as an
+        // idle one; none left closes the connection at once.
         const int handshakeMs = left();
         if (handshakeMs != 0) {
             auto wrapped = wrapServer(fd, *tls_, wakeRead_, handshakeMs);
@@ -409,7 +409,7 @@ int Server::idleMs() const {
     return seconds == 0 ? -1 : static_cast<int>(seconds) * 1000;
 }
 
-// The client is told why its next call fails instead of seeing a bare reset,
+// The client is told why its next call fails, so it does not see a bare reset,
 // and the close lingers 0 ms so the slot is free at once.
 std::optional<int> Server::idleClose(Stream& stream) const {
     stream.sendAll(encodeResponse({kExitProtocol, "",

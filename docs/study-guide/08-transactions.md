@@ -70,7 +70,7 @@ refuses the log instead.
    A record without the flag closes its group, so a single change is a closed group of one, the
    same bytes it always had apart from the version.
 4. **What happens to an old binary that opens a new log?**
-   It reads format version 2 in the header and refuses the log, instead of misreading a group.
+   It reads format version 2 in the header and refuses the log, so it never misreads a group.
 
 ### Exercises
 
@@ -103,11 +103,11 @@ them to the in-memory `Network` in order once the store returned Ok, and bumps t
 `rollback`, or dropping an open transaction, discards the queue.
 
 `applyBatch` checks every change against the state the earlier ones leave before it touches a
-page, then builds them all in one exclusive hold of the store latch. New pages are deferred: the
-op hands out a scratch page with the id the file's next allocation will give and takes the pool
-frame only after the closing record is synced. A transaction that fails before it writes, for a
-bad change or for touching more pages than its pools can pin, gets the in-memory index copy taken
-at its start back and leaves the store usable.
+page, then builds them all in one exclusive hold of the store latch. Page allocation is deferred:
+the op hands out a scratch page with the id the file's next allocation will give and takes the pool
+frame only after the closing record is synced. A transaction that fails before it writes, for a bad
+change or for touching more pages than its pools can pin, gets the in-memory index copy taken at
+its start back and leaves the store usable.
 
 ### Why this way
 
@@ -125,7 +125,7 @@ before the first log write has to poison the store.
 
 - Pessimistic transactions holding the write latch across requests, with an undo log. Rejected:
   one idle client blocks every reader and writer, and undo needs a larger format change.
-- Per-user or per-page versions instead of one store-wide version. Rejected for now: finer
+- Per-user or per-page versions in place of one store-wide version. Rejected: finer
   conflicts need a read set and its checks, while one writer at a time already serializes commits.
 - Poisoning the store when a transaction fails before writing, as a failed single change does.
   Rejected: a too-large transaction from one client must not stop the server for everyone.
@@ -189,8 +189,8 @@ transaction behind, and since a transaction holds no latch, dropping it needs no
 
 ### Alternatives considered
 
-- Transaction state in `cli::Session`. Rejected: shared by every connection, and the locked server
-  test would no longer compile with `-Werror`.
+- Transaction state in `cli::Session`. Rejected: shared by every connection, and a field there
+  breaks the locked server test's `-Werror` build.
 - A transaction that survives a reconnect, named by an id. Rejected: it would need a timeout and a
   table of open transactions for clients that never return.
 - Taking the gate alone for queued changes too. Rejected: they read only committed state, and

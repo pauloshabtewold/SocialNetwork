@@ -1,7 +1,7 @@
 #include "tls_stream.h"
 
 // The build without TLS: every call refuses with kTlsNotBuilt, so the
-// programs can report the missing option instead of failing to link.
+// programs link and report the missing option.
 
 namespace graphstore::server {
 

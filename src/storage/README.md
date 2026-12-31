@@ -114,12 +114,21 @@ Page store, built as `graphstore_storage`. Layers, bottom up:
   write, not after the snapshot has replaced the data file.
 - A missing index, or one bound to other records, is rebuilt at open. A damaged one is an error,
   because rebuilding over it would hide disk damage.
-- The WAL format version did not change: a flagged page id is a new use of the existing id field.
+- Index pages did not change the WAL format version: a flagged page id is a new use of the existing
+  id field. Transaction groups did, to version 2.
 - `kMaxDataImages`, `kMaxIndexImages`, `kMaxIndexHeight` and `indexCacheBytes` are design
   defaults, not measured optima.
 - Full page images, not byte deltas or logical operations: redo is idempotent and repairs torn
   pages. Deltas would make the log smaller at the price of more recovery rules.
-- No undo and no commit record: there are no multi-step transactions.
+- No undo and no commit record. A transaction buffers its changes until commit, its records are
+  marked as one group by the flags field, and no page of an unclosed group reaches the data file.
+  A group of records, not one larger record, keeps the one-record torn-tail rule, at the cost of one
+  sync per record of a multi-record commit.
+- Replication ships closed log groups by LSN. A follower removes its index, appends the shipped
+  records and replays them through the recovery path, then reopens its pools and rebuilds the
+  index: the crash-safe path open already runs, at the cost of re-reading the follower store on
+  every applied batch. A follower whose next LSN precedes the start of
+  the leader log gets a copy of the data file.
 - LSNs are a record counter carried in the log header, so they keep growing when the log is
   replaced.
 - The log header and each record header are 32 bytes (`wal.h`).

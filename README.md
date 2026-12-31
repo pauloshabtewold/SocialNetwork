@@ -7,10 +7,12 @@ storage engine with checksummed pages and a buffer pool. Adding a user and addin
 friendship are made durable through a write-ahead log that survives `kill -9`; `load` replaces the
 whole store with an atomic snapshot, a synced temporary file renamed over the old one. It finds
 users and friendships through an on-disk B+ tree index, and several threads can share one store:
-reads run in parallel with each other, while a change holds the store alone. Posts are not stored.
+reads run in parallel with each other, while a change holds the store alone. Several changes can be
+committed as one transaction. Posts are not stored.
 A command-line tool, `graphstore`, loads data and runs graph queries, one command at a time or in
 an interactive shell. A small TCP server, `graphstore_server`, serves a store to other processes
-with its own length-prefixed protocol. The engine uses only the C++ standard library and the
+with its own length-prefixed protocol; it can feed read-only followers, require a token and, in an
+opt-in build, serve TLS. The engine uses only the C++ standard library and the
 operating system. The project and its GitHub repo are named graphstore
 ([github.com/pauloshabtewold/graphstore](https://github.com/pauloshabtewold/graphstore)).
 
@@ -42,8 +44,8 @@ operating system. The project and its GitHub repo are named graphstore
                                          <store>   <store>.wal  <store>.idx
 ```
 
-A change goes to the store first and is synced there, as one log record or, for `load`, as a
-snapshot, and only then reaches the in-memory `Network`, so a confirmed change is on disk. Graph queries run on the `Network`; lookups by id read
+A change goes to the store first and is synced there, as one log record (a group of records for a
+transaction) or, for `load`, as a snapshot, and only then reaches the in-memory `Network`, so a confirmed change is on disk. Graph queries run on the `Network`; lookups by id read
 the store's pages through the index or by scanning the records.
 
 ## Quickstart
@@ -205,6 +207,8 @@ tests/m9_hardening/   no-create open and server idle timeout tests and program s
 tests/m12_auth/       token, TLS and TLS library guard tests and program smokes
 tests/m11_repl/       log shipping, follower apply and leader-follower server tests and smokes
 tests/m10_txn/        log group, transaction, shell and server transaction tests and smokes
+tests/m9_followup/    tests added after milestone review, with tests/m10_followup/,
+                      tests/m11_followup/ and tests/m12_followup/
 tests/docs_m9_m12/    README checks and the trace of docs/measurements-m9-m12.md to its raw files
 tools/ci/             check_std_only.sh, which fails on includes outside the standard library
                       and its POSIX allow-list; tsan_suite.sh, which runs the tests under
@@ -554,8 +558,8 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
   client that can reach a leader can start such a stream
 - a follower whose store fails after an apply or install began to change it stops replicating
   until it is restarted, and answers every read and `checkpoint` with the store error; writes,
-  `load` and `repl-follow` keep their usual refusals. A batch or snapshot refused before the store
-  changed leaves it replicating
+  `load` and `repl-follow` keep their usual refusals. A batch or snapshot refused while the store
+  is still untouched leaves it replicating
 - no multi-step transactions commit side by side: each commit runs alone and fails with
   `Conflict` when another change committed after its `begin`
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their

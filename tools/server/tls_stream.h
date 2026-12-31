@@ -39,7 +39,7 @@ struct TlsContext;
 
 // graphstore_client has no wake pipe, and a TLS handshake against a wrong
 // port is a likely operator mistake, so its handshake is bounded: 10 s turns
-// it into exit 6 naming the server instead of a hang.
+// it into exit 6 naming the server, not a hang.
 inline constexpr int kClientHandshakeTimeoutMs = 10000;
 
 // The refusal every TLS call returns in a build without TLS.

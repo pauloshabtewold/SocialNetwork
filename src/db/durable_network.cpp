@@ -74,8 +74,8 @@ storage::Status DurableNetwork::brokenStatus() const {
 }
 
 storage::Status DurableNetwork::markBroken(const storage::Status& cause) {
-    // The store may hold rows the old graph does not, so the old graph would
-    // answer for a state the store no longer has.
+    // The store may hold rows the graph does not, so the graph is emptied
+    // rather than left to answer for a state that differs from the store's.
     network_ = Network();
     ++version_;
     broken_ = store_->path() + ": the graph no longer matches the store after a " +

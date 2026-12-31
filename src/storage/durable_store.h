@@ -129,7 +129,7 @@ struct DurableOptions {
     // true lets open create a store on a path with no data file, which only
     // a load wants; the graphstore CLI (except load) and graphstore_server
     // pass false so a store removed between their own check and the open is
-    // reported missing instead of being recreated empty.
+    // reported missing, never recreated empty.
     bool createIfMissing = true;
     // Test seam: when set, open calls it after it opens <path>.lock and before
     // it takes the flock, once per attempt, so a test can change the files in

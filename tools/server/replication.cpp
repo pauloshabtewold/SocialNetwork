@@ -211,8 +211,10 @@ public:
             refuse(cli::kExitUsage, "usage: repl-follow <epoch|-> <next-lsn>");
             return std::nullopt;
         }
-        // The connection's own thread owns fd and closes it after the stream
-        // ends, so the flag needs no restoring.
+        // sendBounded needs O_NONBLOCK as well as MSG_DONTWAIT (stream.h: on
+        // macOS a large send blocks with the flag alone). The connection's own
+        // thread owns fd and closes it after the stream ends, so the flag needs
+        // no restoring.
         const int fd = stream_.fd();
         const int flags = ::fcntl(fd, F_GETFL);
         if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
@@ -482,7 +484,8 @@ void Follower::reportFailure(const std::string& why) const {
 
 // A follower retries every kReplReconnectMs, so a cause is written once when
 // it first appears, not on every retry. The connection error names the server
-// and the reason; a leader that echoed the token back is not repeated.
+// and the reason. For a message that holds the token, a fixed line is written,
+// so the token never reaches stderr.
 void Follower::reportOpenError(const std::string& message) {
     if (message == lastOpenError_) {
         return;
