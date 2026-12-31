@@ -1,0 +1,12 @@
+args build-tls build-tls/m12meas
+info build_type=Release
+info tls=on
+check plaintext_refused server_exit=2 client_exit=2 bound=no PASS
+check no_auth_first client_exit=6 refused_line=yes PASS
+check wrong_token client_exit=6 refused_line=yes PASS
+check right_token stats_exit=0 PASS
+check tls_round_trip add_user_exit=0 query_exit=0 PASS
+check bad_ca client_exit=6 PASS
+check plaintext_client_vs_tls client_exit=6 PASS
+check token_not_logged files=22 matches=0 PASS
+SUMMARY checks=8 pass=8 fail=0

@@ -5,7 +5,8 @@ sends it commands, one at a time or as a stdin session, and `graphstore_loadgen`
 many connections for the load test and the network `kill -9` loop. All three are built on the
 `graphstore_server_core` library (`protocol.h`, `server.h`, `client.h`), which serves a
 `DurableNetwork` through the command code of `graphstore_cli_core` and uses only the C++ standard
-library and POSIX sockets.
+library and POSIX sockets, plus the system TLS library in the opt-in TLS build (see
+[Authentication and TLS](#authentication-and-tls)).
 
 ## Protocol
 
@@ -14,7 +15,8 @@ GSP1, every integer unsigned and big-endian:
 - The client opens with the four bytes `G` `S` `P` `1`.
 - Every later message, in either direction, is a frame: a u32 payload length, then the payload.
 - The server answers the magic with a greeting response: code 0, stdout
-  `graphstore_server protocol=1` and a line end, empty stderr.
+  `graphstore_server protocol=1` and a line end (`graphstore_server protocol=1 auth=token` when it
+  takes a token), empty stderr.
 - A request payload is one command line as `graphstore shell` reads it, without the store word.
   The server splits it with `splitWords`, as the shell does: on spaces, tabs and carriage
   returns, with no quoting or escapes.
@@ -85,8 +87,8 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   slot for its whole transfer, however slowly its follower reads: `kReplSendTimeoutMs` drops only
   a follower that stops reading altogether. Waiting streams are not queued: a waiting follower
   hears nothing, drops the subscription after `kReplReadTimeoutMs`, resubscribes after
-  `kReplReconnectMs`, and whichever stream finds the slot free next takes it. Until milestone 12
-  any client that can reach a leader can take the slot with `repl-follow`.
+  `kReplReconnectMs`, and whichever stream finds the slot free next takes it. Without
+  `--token-file` any client that can reach a leader can take the slot with `repl-follow`.
 - A new follower store is made with `graphstore load <store> <users-file>`, with any valid users
   file: the follower opens its store without create like every server, so a missing store exits 4
   with the no-store line, and a store with no marker gets a snapshot on its first subscribe that
@@ -105,11 +107,52 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   heartbeats by a `static_assert`), 1000 ms between connection attempts (`kReplReconnectMs`), and a
   follower that takes no bytes for 30000 ms (`kReplSendTimeoutMs`, `ServerOptions::replSendTimeoutMs`)
   is dropped, which frees its slot.
-- With any of these flags the server prints one more line after the listening line:
-  `settings idle_timeout_s=<S> role=<standalone|leader|follower> auth=off tls=off`.
-- Until milestone 12 a leader serves its whole store, and every other command, to anyone who can
-  reach its address, with no authentication; it listens on the loopback address unless `--host`
-  says otherwise. Milestone 12 adds `--token-file`.
+- With any of these flags, or the authentication and TLS flags below, the server prints one more
+  line after the listening line:
+  `settings idle_timeout_s=<S> role=<standalone|leader|follower> auth=<off|token> tls=<off|on>`.
+- Without `--token-file` a leader serves its whole store, and every other command, to anyone who
+  can reach its address; it listens on the loopback address unless `--host` says otherwise. With
+  one, `repl-follow` is served only after the auth line, so a follower needs
+  `--follow-token-file`, and `--follow-tls-ca` when the leader serves TLS.
+
+## Authentication and TLS
+
+- `--token-file F` reads a pre-shared token from the first line of F: a regular file with no
+  permission bit for group or others (`chmod 600`), opened without following a final symlink,
+  whose first line holds 16 to 1024 printable non-space ASCII bytes. Any other file exits 2 with a
+  line naming the file and the rule, never its content. The token never comes from argv and is
+  never printed.
+- With a token the greeting ends `auth=token` and the first request of every connection must be
+  `auth <token>`, compared in constant time over the token's length. A match answers code 0
+  `auth ok`; a wrong token or any other first request gets one code 6 `auth: refused` frame and a
+  close. A server without a token answers an `auth` line with code 2
+  `auth: the server takes no token`. Failed attempts are not rate limited, which is why the token
+  has a minimum length.
+- A token over plaintext is refused before any socket exists: `graphstore_server` with
+  `--token-file` and no `--tls-cert`, `graphstore_client` with `--token-file` and no `--tls-ca`
+  and a follower with `--follow-token-file` and no `--follow-tls-ca` each exit 2 with a line
+  `refused: --token-file sends the token in plaintext; use TLS (...) or pass --allow-plaintext-auth`
+  (naming `--follow-token-file` for a follower), unless `--allow-plaintext-auth` is given.
+- TLS is in the build only with `-DGRAPHSTORE_TLS=ON`, which links the system's TLS library
+  (OpenSSL 3) into `graphstore_server_core` and nothing else; the default build compiles
+  `tls_stub.cpp`, so every TLS flag there exits 2 with
+  `built without TLS (configure with -DGRAPHSTORE_TLS=ON)`. The library code is
+  `tls/tls_stream.cpp`, behind the `Stream` of `stream.h`, so no other file names a TLS type.
+- The system TLS library is used because a hand-written TLS would be new, unreviewed
+  cryptographic code, and a TLS sidecar (a proxy in front of a plaintext server) would leave the
+  token in plaintext on the hop between proxy and server and would need a second program to run
+  and configure. The library keeps the handshake, the certificate checks and the record layer in
+  code with years of review, and the opt-in option keeps it out of the default build and the
+  engine.
+- `--tls-cert F --tls-key F` (both or neither) serve TLS 1.3 only. `graphstore_client --tls-ca F`
+  and a follower's `--follow-tls-ca F` verify the server's certificate against that CA and the
+  IPv4 address they dialed. A plaintext client that reaches a TLS server gets one plaintext code 6
+  frame, `protocol: this server takes TLS connections only`. A certificate or key that the library
+  refuses exits 6 with a line naming the file.
+- Every TLS handshake, read and write runs on a non-blocking socket in a `poll` loop with the wake
+  pipe and a timeout: the server's handshake gets the idle timeout, a follower's gets its own wake
+  pipe and `kReplReadTimeoutMs`, and `graphstore_client`'s gets `kClientHandshakeTimeoutMs`
+  (10000 ms), after which it exits 6 naming the server.
 
 `load` is refused with code 2 and
 `load: not served over the network; load the store with graphstore load before starting the server`.
@@ -165,7 +208,7 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   which can call `stop()` like any other code.
 - `load` is refused: it reads any path on the server's machine and echoes that file's diagnostics,
   and its holds-users check and replace are two steps a concurrent write can split.
-- Loopback and a kernel-chosen port by default: there is no authentication or TLS, and port 0
+- Loopback and a kernel-chosen port by default: authentication and TLS are opt-in, and port 0
   lets parallel tests and scripts never collide. Scripts read the port from the `listening` line.
   Hosts are IPv4 literals parsed with `inet_pton`, so no name resolver is needed.
 - `TCP_NODELAY` on every connection: each request and response is one small write, and with
@@ -216,6 +259,12 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   follower's `applied_lsn` is the leader's `next_lsn` minus 1, and compares every acknowledged
   write with the leader store and every `user` and `friends` answer of the follower store with the
   leader store. It prints one `round` line per round and a `SUMMARY` line.
+- `sh tools/server/m12_check.sh <build-dir> <workdir>`, on a build configured with
+  `-DGRAPHSTORE_TLS=ON` and with relative paths, runs the plaintext refusal and a TLS server with
+  a token against clients with no token, the wrong token, the right token, a CA that did not sign
+  the server and no TLS, then scans every captured output for the tokens. It prints one
+  `check <name> ... PASS|FAIL` line per check and a `SUMMARY` line, and removes the token, key and
+  certificate files on exit.
 - `sh tools/server/net_kill9_verify.sh <graphstore> <store> <ack-file>...` checks a store against
   writer ack logs through one `graphstore shell` session and prints
   `acked_users= acked_friendships= missing= users= index=`; it exits 0 only when nothing is

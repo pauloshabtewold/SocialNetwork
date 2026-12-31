@@ -94,3 +94,24 @@ SUMMARY rounds=20 missing=0 diverged=0 snapshots=20
 ```text
 SUMMARY rounds=20 missing=0 diverged=0 snapshots=0
 ```
+
+## Auth and TLS (milestone 12)
+
+Raw file: `docs/measurements/m12-auth-tls.txt`, written from a Release build configured with
+`-DGRAPHSTORE_TLS=ON` by
+
+```sh
+cmake -S . -B build-tls -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHSTORE_TLS=ON
+cmake --build build-tls -j2
+sh tools/server/m12_check.sh build-tls build-tls/m12meas > docs/measurements/m12-auth-tls.txt
+```
+
+The eight checks, each one `check` line ending `PASS` or `FAIL`: `plaintext_refused`,
+`no_auth_first`, `wrong_token`, `right_token`, `tls_round_trip`, `bad_ca`,
+`plaintext_client_vs_tls` and `token_not_logged`. The tokens are drawn from `/dev/urandom` for the
+run and the certificates are made for it, and all of them are removed when it ends. The `SUMMARY`
+line of the raw file, copied whole:
+
+```text
+SUMMARY checks=8 pass=8 fail=0
+```
