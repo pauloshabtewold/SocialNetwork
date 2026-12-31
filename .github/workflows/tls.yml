@@ -1,8 +1,11 @@
-# One Linux job: tls (gcc, Release) builds the opt-in TLS build
+# Two Linux jobs: tls (gcc, Release) builds the opt-in TLS build
 # (-DGRAPHSTORE_TLS=ON, graphstore_server and graphstore_client with TLS)
 # against the runner's libssl-dev, checks that the ON-only M12_TLS_ tests are
 # registered, and runs the M12_ tests and the M8_ server tests, which prove
-# that a TLS build serves plaintext exactly as the default build does. It
+# that a TLS build serves plaintext exactly as the default build does;
+# tls-asan-ubsan (clang, Debug) runs the same tests under AddressSanitizer,
+# UndefinedBehaviorSanitizer and LeakSanitizer, so tls/tls_stream.cpp is
+# sanitized too. It
 # lives in its own file because M12_opensslGuard fails when ci.yml or
 # baseline.yml name the TLS option or its library, which keeps the default
 # jobs free of it.
@@ -41,5 +44,25 @@ jobs:
             echo "no M12_TLS_ test is registered with GRAPHSTORE_TLS=ON" >&2
             exit 1
           fi
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -R '^(M12_|M8_)'
+
+  tls-asan-ubsan:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install ninja and the TLS library
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+      - name: Configure (Debug, TLS on, address;undefined)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGRAPHSTORE_TLS=ON "-DGRAPHSTORE_SANITIZE=address;undefined"
+      - name: Build
+        run: cmake --build build -j2
       - name: Test
         run: ctest --test-dir build --output-on-failure -R '^(M12_|M8_)'
