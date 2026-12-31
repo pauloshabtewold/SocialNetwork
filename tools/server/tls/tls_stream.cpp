@@ -275,24 +275,14 @@ public:
         return IoResult::Ok;
     }
 
-    // The library may hold decrypted bytes already, so a read is tried
-    // before any wait, and the wait is per read as on the plain path.
+    // The wait is per read as on the plain path.
     IoResult readExact(std::size_t n, int wakeFd, std::string& out, int timeoutMs) override {
-        out.assign(n, '\0');
-        std::size_t got = 0;
-        while (got < n) {
-            std::size_t read = 0;
-            if (SSL_read_ex(ssl_, out.data() + got, n - got, &read) == 1) {
-                got += read;
-                continue;
-            }
-            const int error = SSL_get_error(ssl_, 0);
-            const IoResult waited = retryOrFail(ssl_, fd_, error, wakeFd, timeoutMs);
-            if (waited != IoResult::Ok) {
-                return waited;
-            }
-        }
-        return IoResult::Ok;
+        return readLoop(n, wakeFd, out, [timeoutMs] { return timeoutMs; });
+    }
+
+    IoResult readExactWithin(std::size_t n, int wakeFd, std::string& out, Clock::time_point start,
+                             int timeoutMs) override {
+        return readLoop(n, wakeFd, out, [start, timeoutMs] { return remaining(start, timeoutMs); });
     }
 
     int fd() const override { return fd_; }
@@ -306,6 +296,27 @@ public:
     }
 
 private:
+    // The library may hold decrypted bytes already, so a read is tried
+    // before any wait; each wait gets waitMs() milliseconds.
+    template <typename WaitMs>
+    IoResult readLoop(std::size_t n, int wakeFd, std::string& out, WaitMs waitMs) {
+        out.assign(n, '\0');
+        std::size_t got = 0;
+        while (got < n) {
+            std::size_t read = 0;
+            if (SSL_read_ex(ssl_, out.data() + got, n - got, &read) == 1) {
+                got += read;
+                continue;
+            }
+            const int error = SSL_get_error(ssl_, 0);
+            const IoResult waited = retryOrFail(ssl_, fd_, error, wakeFd, waitMs());
+            if (waited != IoResult::Ok) {
+                return waited;
+            }
+        }
+        return IoResult::Ok;
+    }
+
     SSL* ssl_;
     int fd_;
     bool closed_ = false;

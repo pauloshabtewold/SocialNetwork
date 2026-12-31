@@ -8,7 +8,8 @@
 //                     [--tls-cert F --tls-key F] [--follow-token-file F] [--follow-tls-ca F]
 //
 // H is an IPv4 literal (default the loopback address), P a port from 0 to
-// 65535 (default 0, a port the kernel chooses), N at least 1 (default 64), S
+// 65535 (default 0, a port the kernel chooses), N from 1 to
+// kMaxConnectionsFlag (default 64), S
 // whole seconds from 0 to 86400 a connection may wait between requests
 // (default 300, 0 for no limit). C, from 1 to kMaxCheckpointRecords, is the
 // log record count at which a write first checkpoints the store (default
@@ -82,6 +83,11 @@ using graphstore::server::ServerOptions;
 // larger value buys nothing.
 constexpr std::uint64_t kMaxCheckpointRecords = 1ULL << 32;
 
+// The server starts one thread per connection, so the largest
+// --max-connections bounds the threads and stacks a connection flood can make;
+// 4096 is far above what the load test needs.
+constexpr std::uint64_t kMaxConnectionsFlag = 4096;
+
 struct Args {
     std::string store;
     ServerOptions server;
@@ -102,7 +108,8 @@ int usage() {
                  " [--idle-timeout S] [--leader] [--follow-host H --follow-port P]"
                  " [--checkpoint-records C] [--token-file F] [--allow-plaintext-auth]"
                  " [--tls-cert F --tls-key F] [--follow-token-file F] [--follow-tls-ca F]"
-                 " | info\n";
+                 " | info\n"
+                 "  N is 1 to " << kMaxConnectionsFlag << " (default 64)\n";
     return kExitUsage;
 }
 
@@ -113,7 +120,8 @@ bool applyValueFlag(Args& args, const std::string& flag, const std::string& valu
         args.server.host = value;
     } else if (flag == "--port" && number && *number <= kMaxPort) {
         args.server.port = static_cast<std::uint16_t>(*number);
-    } else if (flag == "--max-connections" && number && *number >= 1) {
+    } else if (flag == "--max-connections" && number && *number >= 1 &&
+               *number <= kMaxConnectionsFlag) {
         args.server.maxConnections = static_cast<std::size_t>(*number);
     } else if (flag == "--idle-timeout" && number && *number <= kMaxIdleTimeoutSeconds) {
         // Bounded here, before any port is bound, so S * 1000 always fits
