@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -93,6 +94,7 @@ std::string encodeRequest(const std::string& line) {
 
 std::string encodeResponse(const Response& response) {
     const std::size_t payload = 1 + 4 + response.out.size() + response.err.size();
+    assert(payload <= std::numeric_limits<std::uint32_t>::max());
     std::string frame;
     frame.reserve(4 + payload);
     putU32(frame, static_cast<std::uint32_t>(payload));
@@ -133,11 +135,15 @@ IoResult sendAll(int fd, const std::string& bytes) {
     return IoResult::Ok;
 }
 
-IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int timeoutMs) {
+namespace {
+
+// post: readExact with each wait given waitMs() milliseconds
+template <typename WaitMs>
+IoResult readLoop(int fd, std::size_t n, int wakeFd, std::string& out, WaitMs waitMs) {
     out.assign(n, '\0');
     std::size_t got = 0;
     while (got < n) {
-        const IoResult ready = waitReadable(fd, wakeFd, timeoutMs);
+        const IoResult ready = waitReadable(fd, wakeFd, waitMs());
         if (ready != IoResult::Ok) {
             return ready;
         }
@@ -151,6 +157,27 @@ IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int time
         }
     }
     return IoResult::Ok;
+}
+
+}  // namespace
+
+int msLeft(std::chrono::steady_clock::time_point start, int timeoutMs) {
+    if (timeoutMs < 0) {
+        return -1;
+    }
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+    return spent >= timeoutMs ? 0 : static_cast<int>(timeoutMs - spent);
+}
+
+IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int timeoutMs) {
+    return readLoop(fd, n, wakeFd, out, [timeoutMs] { return timeoutMs; });
+}
+
+IoResult readExactWithin(int fd, std::size_t n, int wakeFd, std::string& out,
+                         std::chrono::steady_clock::time_point start, int timeoutMs) {
+    return readLoop(fd, n, wakeFd, out, [start, timeoutMs] { return msLeft(start, timeoutMs); });
 }
 
 IoResult readFrame(int fd, std::uint32_t maxBytes, int wakeFd, std::string& payload,

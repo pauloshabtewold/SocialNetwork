@@ -18,12 +18,18 @@ hold production or sensitive data. The parts most worth a report are the file lo
 protocol, its token authentication and its TLS transport.
 
 - `graphstore_server` listens on the loopback address unless `--host` names another. Without
-  `--token-file` it serves its whole store, every command and, with `--leader`, the replication
-  stream to every client that can connect.
+  `--token-file` it serves its whole store, every command except `load` and, with `--leader`, the
+  replication stream to every client that can connect.
 - With `--token-file`, the first request of every connection must be `auth <token>`, compared in
   constant time; a wrong or missing token gets one `auth: refused` frame and a close. A leader
   started with a token serves `repl-follow` only after that auth line. Failed attempts are not
   rate limited.
+- Connection slots (`--max-connections`, default 64, at most 4096) are not reserved for clients
+  that hold the token. A peer without it holds a slot until the TLS handshake, magic, greeting and
+  auth line are done or one `--idle-timeout` from the accept has passed, however it spaces its
+  bytes; a client that stops reading a response holds its slot until it has taken no byte for one
+  idle timeout. Enough peers that keep reconnecting can still fill every slot, so other clients get
+  the busy answer; with `--idle-timeout 0` none of these waits is bounded.
 - The token is read from a file only, never from the command line, and is never printed. The
   file must be a regular file with no permission bit for group or others (`chmod 600`), and its
   first line must hold 16 to 1024 printable non-space ASCII bytes.

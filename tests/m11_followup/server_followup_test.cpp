@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -440,6 +441,43 @@ TEST_F(FollowerEdges, BrokenFollowerAnswersCauseAndStopsSubscribing) {
     EXPECT_EQ(field(role, "broken"), std::optional<std::string>("yes")) << role;
     node.stop();
     leader.stop();
+}
+
+// post: how many times part occurs in text
+std::size_t countOf(const std::string& text, const std::string& part) {
+    std::size_t count = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos;
+         at = text.find(part, at + part.size())) {
+        ++count;
+    }
+    return count;
+}
+
+// T4: a follower whose snapshot file cannot be opened (a directory stands at
+// <store>.repl-snapshot) says so once on stderr, naming the file, and waits
+// 1, 2, then 4 s between the subscriptions that fail, so a leader sees about
+// four subscriptions in 8 s, not one a second.
+TEST_F(FollowerEdges, UnopenableSnapshotBacksOffAndReportsOnce) {
+    const std::string snapshot = path_ + ".repl-snapshot";
+    ASSERT_TRUE(std::filesystem::create_directory(snapshot));
+    FakeLeader leader([&](int fd, const std::string&) {
+        sendMessage(fd, graphstore::server::encodeSnapshotBegin(5, 4096, kFakeEpoch));
+        sendMessage(fd, graphstore::server::encodeSnapshotChunk(std::string(4096, 'x')));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+    ::testing::internal::CaptureStderr();
+    auto node = std::make_unique<FollowerNode>(path_, leader.port());
+    std::this_thread::sleep_for(std::chrono::milliseconds(8000));
+    const int subscriptions = leader.subscriptions();
+    const std::string role = node->role();
+    node->stop();
+    leader.stop();
+    const std::string err = ::testing::internal::GetCapturedStderr();
+    EXPECT_GE(subscriptions, 3) << err;
+    EXPECT_LE(subscriptions, 5) << err;
+    EXPECT_EQ(countOf(err, "cannot open " + snapshot + " for the snapshot"), 1u) << err;
+    EXPECT_EQ(countOf(err, "outside a snapshot"), 0u) << err;
+    EXPECT_EQ(field(role, "broken"), std::optional<std::string>("no")) << role;
 }
 
 // One leader server over a store whose data file is above 4 MiB.

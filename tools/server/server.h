@@ -11,12 +11,18 @@
 // thread as it exits, so a closed slot is reusable at once. A connection that
 // sends no bytes for idleTimeoutSeconds while the server waits for its next
 // request gets one code 6 frame 'idle: no request for <S> seconds;
-// connection closed' and is closed, which frees its slot, so abandoned
-// clients cannot hold every slot. stop() writes one
+// connection closed' and is closed, which frees its slot. Before that, the
+// TLS handshake, the magic, the greeting and the auth line together get one
+// idleTimeoutSeconds from accept, however the peer spaces its bytes, and a
+// response the peer takes no byte of for idleTimeoutSeconds is abandoned and
+// the connection closed. So with the timeout on, an abandoned, trickling or
+// stalled client holds a slot for a bounded time, though enough of them can
+// still fill every slot. stop() writes one
 // byte to a wake pipe that is never drained; the acceptor and every
 // connection thread poll it beside their socket, so one write wakes all of
 // them, while a request already inside the runner finishes and its response
-// is sent whole. Each socket is closed only by the thread that owns it.
+// is sent whole to a peer that reads it. Each socket is closed only by the
+// thread that owns it.
 //
 // Each connection has its own transaction state (cli::TxnState), kept by its
 // thread and not in the shared Session: begin, the queued changes and
@@ -40,6 +46,7 @@
 // Not copyable or movable: connection threads point at it.
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -132,8 +139,9 @@ public:
 
     // post: run and every connection wake up and end; safe from any thread
     //       and more than once. It does not interrupt a send, so run returns
-    //       only after a peer that stopped reading a large response reads on
-    //       or goes away
+    //       only after a peer that stopped reading a large response reads on,
+    //       goes away or, with the idle timeout on, takes no byte for one
+    //       idle timeout
     void stop();
 
     // The request gate, for the Follower thread: it holds the gate alone
@@ -164,19 +172,23 @@ private:
 
     bool acceptOne();
     void serveConnection(int fd, std::atomic<bool>* done);
-    std::optional<int> converse(Stream& stream);
+    std::optional<int> converse(Stream& stream, std::chrono::steady_clock::time_point accepted);
     // post: true once the magic was read, the greeting sent and, with a
-    //       server token, the auth line accepted; on false linger holds what
-    //       converse returns
-    bool greet(Stream& stream, std::optional<int>& linger);
+    //       server token, the auth line accepted, all within one idle
+    //       timeout of accepted; on false linger holds what converse returns
+    bool greet(Stream& stream, std::optional<int>& linger,
+               std::chrono::steady_clock::time_point accepted);
     // post: the requests after the greeting served; what converse returns
     std::optional<int> serveRequests(Stream& stream);
     // post: the idle close frame sent; the linger converse returns for it
     std::optional<int> idleClose(Stream& stream) const;
+    // post: what Stream::sendAll returns for the frame of response, TimedOut
+    //       once the peer took no byte for one idle timeout
+    IoResult sendResponse(Stream& stream, const Response& response) const;
     // post: whether the first request on stream was 'auth <token>' with the
     //       server's token, after the auth answer was sent; on false the
     //       refusal was sent and the caller lingers before the close
-    bool authenticate(Stream& stream, int idleMs);
+    bool authenticate(Stream& stream, std::chrono::steady_clock::time_point accepted, int idleMs);
     Response answer(const std::string& line, cli::TxnState& txn);
     // post: the response to words that is answered first in any state (load,
     //       auth, repl-follow, role and the follower write refusals); nothing

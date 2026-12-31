@@ -17,6 +17,7 @@
 // CLI prints for the same line.
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -51,7 +52,7 @@ struct Response {
 // post: the frame of a request holding line
 std::string encodeRequest(const std::string& line);
 
-// pre: 0 <= response.code <= 255
+// pre: 0 <= response.code <= 255 and the payload fits a u32 length
 // post: the frame of response
 std::string encodeResponse(const Response& response);
 
@@ -77,6 +78,16 @@ IoResult sendAll(int fd, const std::string& bytes);
 //       milliseconds (-1 waits without limit); Error with errno set on a
 //       socket error
 IoResult readExact(int fd, std::size_t n, int wakeFd, std::string& out, int timeoutMs = -1);
+
+// post: the milliseconds left of timeoutMs since start: -1 when timeoutMs is
+//       -1 (no limit), 0 when none is left
+int msLeft(std::chrono::steady_clock::time_point start, int timeoutMs);
+
+// post: what readExact returns, except that timeoutMs (-1 for no limit)
+//       bounds the whole read counted from start, not each wait, so a peer
+//       that trickles one byte at a time cannot stretch it
+IoResult readExactWithin(int fd, std::size_t n, int wakeFd, std::string& out,
+                         std::chrono::steady_clock::time_point start, int timeoutMs);
 
 // post: Ok with one frame's payload in payload; TooLarge with the frame's
 //       length in length and its payload left unread when length is above

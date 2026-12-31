@@ -24,12 +24,18 @@ GSP1, every integer unsigned and big-endian:
   bytes, which fill the rest of the payload.
 - Caps: a request payload of up to 65536 bytes is served; a longer length is answered with code 6
   before its payload is read, and the connection is closed. A client refuses a response payload
-  above 268435456 bytes.
+  above 268435456 bytes, so a command whose answer would be larger gets code 6
+  `protocol: response of <N> bytes is above the cap of 268435456` instead.
 - Idle timeout: a connection that sends no bytes for `--idle-timeout S` seconds (default 300, 0
   for no limit, at most 86400) while the server waits for its magic or its next request gets one
   code 6 frame `idle: no request for <S> seconds; connection closed` and is closed, which frees its
-  slot at once. A request that arrives in time resets the wait. The wait restarts on every byte
-  received, inside a frame too, so a client that keeps sending a byte now and then keeps its slot.
+  slot at once. A request that arrives in time resets the wait. Before the greeting and the auth
+  line are done, one deadline counts from the accept: the TLS handshake, the magic, the greeting
+  and the auth frame together get `S` seconds, however the peer spaces its bytes, so a peer without
+  the token holds a slot for at most `S` seconds. After that the wait restarts on every byte
+  received, inside a frame too, so an authenticated client that keeps sending a byte now and then
+  keeps its slot. A response the client takes no byte of for `S` seconds is abandoned and the
+  connection closed, which frees the slot. With `S` 0 none of these waits is bounded.
 - Codes: 0 to 4 are the exit codes of the `graphstore` CLI (0 done, 2 usage, 3 users file, 4 store
   error); a stdin session of `graphstore_client` exits 1 when a command failed. 5 means busy: the
   server is at its connection cap, sends one code 5 frame naming the cap, with no greeting, and
@@ -61,7 +67,13 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   subscribes to the leader, applies each batch and installs each snapshot under the gate held
   alone, and reconnects after a failure or after `kReplReadTimeoutMs` of silence. The connect and
   the greeting wait at most `kReplReadTimeoutMs` each and watch the wake pipe, so stopping a
-  follower is prompt while its leader is stopped or hung.
+  follower is prompt while its leader is stopped or hung. The wait before the next subscribe is
+  `kReplReconnectMs` after a subscription that applied a batch, installed a snapshot or took a
+  heartbeat, and doubles after each one that did not, up to `kReplMaxReconnectMs`, so a fault that
+  lasts (a full disk, a refused token, a leader that is down) costs the leader at most one
+  subscription, and possibly one snapshot, a minute. A cause that repeats is written to stderr
+  once until a subscription makes progress, and a snapshot file the follower cannot open is named
+  with the reason when its `SnapshotBegin` arrives.
 - An apply or install that fails after the store began to change leaves the follower's graph
   handle broken: the thread stops subscribing until the server is restarted, the role line shows
   `broken=yes`, and every read and `checkpoint` gets code 4 with the cause, ending in `reopen the
@@ -79,15 +91,16 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - A leader sends a snapshot of its data file, read through its buffer pool, when the follower
   names no epoch, another epoch or an LSN that precedes its log's start. The epoch is drawn at
   random when the leader starts, so every leader restart costs each follower one snapshot. After a
-  snapshot the follower writes `<store>.replica` with that epoch; the CLI refuses writes and `load`
+  snapshot the follower writes `<store>.replica` with that epoch, through a temp file synced
+  before the rename and a directory sync after it; the CLI refuses writes and `load`
   on a store that has it, and the server refuses to start on it without `--follow-host`.
 - A leader holds at most one snapshot copy in memory: a stream builds and sends a snapshot only
   while it holds the leader's snapshot slot, and a stream that needs one while another is in
   flight waits, watching the wake pipe and its socket every `kReplPollMs`. The holder keeps the
   slot for its whole transfer, however slowly its follower reads: `kReplSendTimeoutMs` drops only
   a follower that stops reading altogether. Waiting streams are not queued: a waiting follower
-  hears nothing, drops the subscription after `kReplReadTimeoutMs`, resubscribes after
-  `kReplReconnectMs`, and whichever stream finds the slot free next takes it. Without
+  hears nothing, drops the subscription after `kReplReadTimeoutMs`, resubscribes after its
+  reconnect wait, and whichever stream finds the slot free next takes it. Without
   `--token-file` any client that can reach a leader can take the slot with `repl-follow`.
 - A new follower store is made with `graphstore load <store> <users-file>`, with any valid users
   file: the follower opens its store without create like every server, so a missing store exits 4
@@ -104,7 +117,8 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - Design defaults: snapshot chunks of 1 MiB (`kReplChunkBytes`), record batches of up to 4 MiB
   (`kReplBatchBytes`), a log check every 50 ms when idle (`kReplPollMs`), a heartbeat every 1000 ms
   (`kReplHeartbeatMs`), a reconnect after 5000 ms of silence (`kReplReadTimeoutMs`, at least four
-  heartbeats by a `static_assert`), 1000 ms between connection attempts (`kReplReconnectMs`), and a
+  heartbeats by a `static_assert`), 1000 ms before the next subscribe (`kReplReconnectMs`),
+  doubling after each subscription that made no progress up to 60000 ms (`kReplMaxReconnectMs`), and a
   follower that takes no bytes for 30000 ms (`kReplSendTimeoutMs`, `ServerOptions::replSendTimeoutMs`)
   is dropped, which frees its slot.
 - With any of these flags, or the authentication and TLS flags below, the server prints one more
@@ -156,10 +170,13 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   error (such as a connection reset by the peer). A certificate or key that the library
   refuses exits 6 with a line naming the file.
 - Every TLS handshake, read and write runs on a non-blocking socket in a `poll` loop with the wake
-  pipe and a timeout: the server's first-byte check and handshake share one idle timeout from the
-  accept, so a peer that never finishes a handshake holds its slot for at most that long, a follower's gets its own wake
+  pipe and a timeout: the server's first-byte check, handshake, magic, greeting and auth line
+  share one idle timeout from the accept, so a peer that never finishes them holds its slot for at
+  most that long, a follower's gets its own wake
   pipe and `kReplReadTimeoutMs`, and `graphstore_client`'s gets `kClientHandshakeTimeoutMs`
-  (10000 ms), after which it exits 6 naming the server.
+  (10000 ms), after which it exits 6 naming the server. `graphstore_client` bounds its connect,
+  its greeting read and its auth answer by the same 10000 ms on plaintext too; the answers to its
+  commands wait without limit.
 
 `load` is refused with code 2 and
 `load: not served over the network; load the store with graphstore load before starting the server`.
@@ -188,10 +205,11 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   because it also runs inside the gtest process, which must not set process-wide signal state; the
   three programs ignore SIGPIPE as well.
 - A response is built in full before it is sent, and stopping the server never interrupts a send,
-  so a stop leaves no truncated frame. The stop therefore waits for a peer that has stopped
-  reading a large response until that peer reads on or goes away, and SIGTERM can then leave the
-  process waiting; an operator who cannot wait sends SIGKILL, which the durability invariant
-  above makes safe.
+  so a stop leaves no truncated frame for a peer that keeps reading. The stop therefore waits for
+  a peer that has stopped reading a large response until that peer reads on, goes away or takes no
+  byte for one idle timeout, when its connection is closed mid-frame; with `--idle-timeout 0`
+  SIGTERM can leave the process waiting, and an operator who cannot wait sends SIGKILL, which the
+  durability invariant above makes safe.
 - `graphstore_client` joins its argument words with spaces and the server splits the line again,
   so an argument that holds whitespace arrives as several words. A name in `add-user` still gets
   the CLI's answer, because `add-user` joins its name words with single spaces either way, but an
@@ -201,7 +219,8 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 ## Decisions
 
 - One thread per connection under a cap (`--max-connections`, default 64, room for the load test's
-  clients and control connections with a bounded number of thread stacks), not an event loop:
+  clients and control connections with a bounded number of thread stacks, at most 4096 so a
+  connection flood cannot make threads without limit), not an event loop:
   blocking reads and writes keep each request path straight and checkable under ThreadSanitizer, and
   a `poll` reactor or `epoll`/`kqueue` would need two backends or a hand-off queue for a handful of
   load clients. Over the cap a client gets a busy frame at once and does not wait.
@@ -224,8 +243,9 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - `TCP_NODELAY` on every connection: each request and response is one small write, and with
   Nagle's algorithm and delayed acknowledgements the load test would time TCP timers.
 - An idle timeout of 300 seconds by default: it outlasts every server test and an interactive
-  client session while still reclaiming the slots of abandoned clients. It is measured per wait
-  for request bytes in the same `poll` that watches the stop pipe, so it adds no clock of its own.
+  client session while still reclaiming the slots of abandoned clients. After auth it is measured
+  per wait for request bytes, and per wait for room to send, in the same `poll` that watches the
+  stop pipe; before auth it is one deadline from the accept, so trickled bytes cannot stretch it.
   The cap of 86400 keeps `S * 1000` inside the `int` timeout `poll` takes, and a longer limit frees
   nothing an operator would wait for. The code 6 frame tells a client why its next call fails,
   which a bare reset does not.

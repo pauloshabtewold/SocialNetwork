@@ -6,6 +6,7 @@
 // so none of them names a TLS type and the default build needs no TLS
 // library.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -31,6 +32,12 @@ public:
     virtual IoResult readExact(std::size_t n, int wakeFd, std::string& out,
                                int timeoutMs = -1) = 0;
 
+    // post: what protocol.h readExactWithin returns for n bytes of this
+    //       stream: timeoutMs bounds the whole read from start
+    virtual IoResult readExactWithin(std::size_t n, int wakeFd, std::string& out,
+                                     std::chrono::steady_clock::time_point start,
+                                     int timeoutMs) = 0;
+
     // post: the socket under the stream; the stream never closes it
     virtual int fd() const = 0;
 
@@ -46,6 +53,9 @@ public:
 
     IoResult sendAll(const std::string& bytes, int wakeFd = -1, int timeoutMs = -1) override;
     IoResult readExact(std::size_t n, int wakeFd, std::string& out, int timeoutMs = -1) override;
+    IoResult readExactWithin(std::size_t n, int wakeFd, std::string& out,
+                             std::chrono::steady_clock::time_point start,
+                             int timeoutMs) override;
     int fd() const override { return fd_; }
     void close() override {}
 
@@ -66,6 +76,12 @@ IoResult sendBounded(int fd, const std::string& bytes, int wakeFd, int timeoutMs
 // post: readFrame of protocol.h over stream
 IoResult readFrame(Stream& stream, std::uint32_t maxBytes, int wakeFd, std::string& payload,
                    std::uint32_t& length, int timeoutMs = -1);
+
+// post: readFrame over stream with timeoutMs (-1 for no limit) bounding the
+//       whole frame, length prefix and payload, counted from start
+IoResult readFrameWithin(Stream& stream, std::uint32_t maxBytes, int wakeFd,
+                         std::string& payload, std::uint32_t& length,
+                         std::chrono::steady_clock::time_point start, int timeoutMs);
 
 }  // namespace graphstore::server
 

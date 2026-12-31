@@ -25,7 +25,8 @@
 // plaintext without --allow-plaintext-auth or --tls-ca in a build without
 // TLS; 5 the server is at its connection cap, over TLS too, where the
 // server's plaintext busy frame comes before any handshake; 6 a connection,
-// TLS or protocol failure.
+// TLS or protocol failure, a server that does not answer the connect, the
+// greeting or the auth line within 10 s included.
 
 #include <cstdint>
 #include <iostream>
@@ -56,6 +57,9 @@ using graphstore::server::Connection;
 using graphstore::server::kExitProtocol;
 using graphstore::server::kMaxPort;
 using graphstore::server::Response;
+
+// The same bound as the TLS handshake (kClientHandshakeTimeoutMs).
+constexpr int kOpenTimeoutMs = graphstore::server::kClientHandshakeTimeoutMs;
 
 struct Args {
     std::string host = "127.0.0.1";
@@ -202,6 +206,10 @@ int main(int argc, char** argv) {
     // A server that closes mid-request must not kill the client; the socket
     // also suppresses SIGPIPE itself where the OS allows.
     signal(SIGPIPE, SIG_IGN);
+    // The connect, the greeting and the auth answer are bounded like the TLS
+    // handshake, so a wrong port whose peer never answers exits 6 instead of
+    // hanging; the command answers themselves wait without limit.
+    args->options.timeoutMs = kOpenTimeoutMs;
     std::variant<Connection, ClientError> opened =
         Connection::open(args->host, args->port, args->options);
     if (const ClientError* error = std::get_if<ClientError>(&opened)) {

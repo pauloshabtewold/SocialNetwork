@@ -53,8 +53,12 @@ inline constexpr int kReplHeartbeatMs = 1000;
 // A follower reconnects after this much silence: five missed heartbeats, so
 // one late heartbeat under load never forces a reconnect and a snapshot.
 inline constexpr int kReplReadTimeoutMs = 5000;
-// The wait between connection attempts to a leader that is down.
+// The first wait between subscriptions; it doubles after each one that made
+// no progress, up to kReplMaxReconnectMs.
 inline constexpr int kReplReconnectMs = 1000;
+// A fault that lasts costs the leader at most one subscription, and possibly
+// one snapshot, a minute.
+inline constexpr int kReplMaxReconnectMs = 60000;
 // A follower that stops reading without closing is dropped after this long
 // with no byte sent, which frees its connection slot.
 inline constexpr int kReplSendTimeoutMs = 30000;
@@ -144,7 +148,11 @@ struct FollowerStatus {
 // The follower side: one thread that subscribes to the leader, applies each
 // Records message and installs each snapshot under the server gate held
 // alone, and after a failure or kReplReadTimeoutMs of silence, the connect
-// and the greeting included, waits kReplReconnectMs and subscribes again. An
+// and the greeting included, waits and subscribes again: kReplReconnectMs
+// after a subscription that applied a batch, installed a snapshot or took a
+// heartbeat, else twice the last wait, at most kReplMaxReconnectMs. A cause
+// that repeats is written to stderr once until a subscription makes
+// progress. An
 // apply or install that leaves the graph handle broken (DurableNetwork's
 // "reopen the store" Corruption) ends the thread instead: every later
 // subscribe would fail the same way, and each could cost the leader a whole
@@ -195,6 +203,12 @@ private:
                                  std::uint64_t& held);
     // post: '<host>:<port>: replication: <why>' on stderr
     void reportFailure(const std::string& why) const;
+    // post: reportFailure(why) unless why equals the last cause written since
+    //       the last progress
+    void reportFailureOnce(const std::string& why);
+    // post: this subscription counts as progress: the next wait is
+    //       kReplReconnectMs and the next cause is written
+    void madeProgress();
     // post: the connection error on stderr unless it equals the last one
     //       written since the last successful connect
     void reportOpenError(const std::string& message);
@@ -218,6 +232,8 @@ private:
     std::atomic<bool> stopping_{false};
     // Touched only by the follower thread.
     std::string lastOpenError_;
+    std::string lastFailure_;
+    bool progressed_ = false;
     mutable std::mutex statusMutex_;
     FollowerStatus status_;
 };

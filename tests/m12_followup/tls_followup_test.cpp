@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -46,6 +47,7 @@ constexpr const char* kServer = GRAPHSTORE_M12_SERVER;
 constexpr const char* kClient = GRAPHSTORE_M12_CLIENT;
 constexpr const char* kCli = GRAPHSTORE_M12_CLI;
 constexpr const char* kCerts = GRAPHSTORE_M12_CERTS;
+constexpr const char* kSiblingCerts = GRAPHSTORE_M12_SIBLING_CERTS;
 
 // post: a loopback TCP socket connected to port that has sent nothing; -1
 //       on failure
@@ -194,11 +196,18 @@ protected:
 
     // post: a TLS server with the token and extra flags, listening; its port
     std::optional<std::uint16_t> startTlsServer(const std::vector<std::string>& extra) {
+        return startTlsServerWith(at("server.pem"), at("server.key"), extra);
+    }
+
+    // post: a TLS server presenting cert and key with the token and extra
+    //       flags, listening; its port
+    std::optional<std::uint16_t> startTlsServerWith(const path& cert, const path& key,
+                                                    const std::vector<std::string>& extra) {
         std::vector<std::string> argv = {kServer,      store_,
                                          "--port",     "0",
                                          "--token-file", at("server.token").string(),
-                                         "--tls-cert", at("server.pem").string(),
-                                         "--tls-key",  at("server.key").string()};
+                                         "--tls-cert", cert.string(),
+                                         "--tls-key",  key.string()};
         argv.insert(argv.end(), extra.begin(), extra.end());
         children_.push_back(spawnChild(argv, at("server.out"), at("server.err")));
         Child& child = children_.back();
@@ -244,6 +253,46 @@ TEST_F(TlsFollowup, SilentPeerHeldAtMostOneIdleTimeout) {
     ::close(partial);
     ASSERT_TRUE(partialMs.has_value()) << "a stalled handshake was still open after 10 s";
     EXPECT_LT(*partialMs, 3000) << "a stalled handshake held its slot for " << *partialMs << " ms";
+}
+
+// T6: a certificate the client's CA signed for another address is refused:
+// a client dialing 127.0.0.1 with that CA exits 6 against a server whose
+// certificate names only 10.0.0.1, with the verify reason on stderr, while a
+// sibling certificate naming 127.0.0.1 from the same CA is accepted. A CA
+// that signed neither is refused with the same verify-failure text.
+TEST_F(TlsFollowup, CertificateForAnotherAddressIsRefused) {
+    const path sibling = at("sibling");
+    ASSERT_TRUE(std::filesystem::create_directory(sibling));
+    const int made = runToEnd({kSiblingCerts, sibling.string()}, at("sibling.out"),
+                              at("sibling.err"));
+    ASSERT_EQ(made, 0) << "graphstore_make_sibling_certs: " << fileText(at("sibling.err"));
+    const auto ask = [&](std::uint16_t port, const path& ca, const std::string& name,
+                         std::string& err) {
+        const int rc = runToEnd({kClient, "--port", std::to_string(port), "--tls-ca", ca.string(),
+                                 "--token-file", at("server.token").string(), "stats"},
+                                at(name + ".out"), at(name + ".err"));
+        err = fileText(at(name + ".err"));
+        EXPECT_FALSE(contains(err + fileText(at(name + ".out")), token_)) << name;
+        return rc;
+    };
+    std::string err;
+
+    const std::optional<std::uint16_t> right =
+        startTlsServerWith(sibling / "right-ip.pem", sibling / "right-ip.key", {});
+    ASSERT_TRUE(right.has_value());
+    EXPECT_EQ(ask(*right, sibling / "ca.pem", "right", err), 0) << err;
+    stopChild(children_.back());
+
+    const std::optional<std::uint16_t> wrong =
+        startTlsServerWith(sibling / "wrong-ip.pem", sibling / "wrong-ip.key", {});
+    ASSERT_TRUE(wrong.has_value());
+    EXPECT_EQ(ask(*wrong, sibling / "ca.pem", "wrong", err), server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "127.0.0.1:" + std::to_string(*wrong))) << err;
+    EXPECT_TRUE(contains(err, "certificate verify failed")) << err;
+    EXPECT_TRUE(contains(err, "IP address mismatch")) << err;
+
+    EXPECT_EQ(ask(*wrong, at("other-ca.pem"), "otherCa", err), server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "certificate verify failed")) << err;
 }
 
 // A TLS client that reaches a server at its connection cap gets the
