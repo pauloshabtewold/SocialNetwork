@@ -33,8 +33,10 @@ constexpr int kLockAttempts = 100;
 
 // post: an open descriptor for lockPath and created set when this call made
 //       the file; O_EXCL makes created exact even when another open creates
-//       the file at the same moment
-Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created) {
+//       the file at the same moment. betweenOpens, when set, runs after each
+//       O_EXCL attempt that found the file and before the reopen
+Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created,
+                              const std::function<void()>& betweenOpens) {
     // Another open can unlink an unused lock file between the O_EXCL attempt
     // and the reopen, so a reopen that finds no file starts over; a few
     // attempts bound the loop against a path that keeps changing.
@@ -44,6 +46,9 @@ Result<UniqueFd> openLockFile(const std::string& lockPath, bool& created) {
         created = made.ok();
         if (created) {
             return made;
+        }
+        if (betweenOpens) {
+            betweenOpens();
         }
         Result<UniqueFd> reopened = openRegularFile(lockPath, O_RDWR);
         struct stat info {};
@@ -425,7 +430,8 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
                           lockPath + ": the lock file was replaced during every one of " +
                               std::to_string(kLockAttempts) + " attempts to lock it");
         }
-        Result<UniqueFd> lock = openLockFile(lockPath, lockCreated);
+        Result<UniqueFd> lock =
+            openLockFile(lockPath, lockCreated, options_.betweenLockFileOpens);
         if (!lock.ok()) {
             return lock.status();
         }

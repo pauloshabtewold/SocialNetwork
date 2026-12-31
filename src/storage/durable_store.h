@@ -135,6 +135,10 @@ struct DurableOptions {
     // it takes the flock, once per attempt, so a test can change the files in
     // that window.
     std::function<void()> afterLockFileOpen;
+    // Test seam: when set, open calls it when its O_CREAT | O_EXCL open of
+    // <path>.lock found the file, before it reopens the file without
+    // O_CREAT, so a test can unlink the lock file in that window.
+    std::function<void()> betweenLockFileOpens;
 };
 
 // A store file whose every change is durable when the call returns Ok: each
