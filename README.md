@@ -226,7 +226,7 @@ tools/lookup/         graphstore_lookup, which times lookups with and without th
 .github/              GitHub Actions workflows: ci.yml with the ASan and UBSan job, gcc
                       Release job and ThreadSanitizer job; baseline.yml, which builds and
                       tests the opt-in SQLite and map baseline; tls.yml, which builds and
-                      tests the opt-in TLS build
+                      tests the opt-in TLS build, plain and under ASan and UBSan
 docs/study-guide/     study guide, one file per part
 docs/measurements.md  measured results, with the raw output in docs/measurements/
 docs/measurements-m9-m12.md  measured results of the hardening, transaction, replication
@@ -550,9 +550,11 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - no networking beyond `graphstore_server`: one TCP listener with its own protocol; TLS only in
   the opt-in `-DGRAPHSTORE_TLS=ON` build, no authentication unless a token file is given, and no
   remote load
-- the server closes a connection that sends no request for its idle timeout (`--idle-timeout`,
+- the server closes a connection that sends no bytes for its idle timeout (`--idle-timeout`,
   default in `tools/server/README.md`), so a client that waits longer between requests must
-  reconnect
+  reconnect; before auth the whole handshake, greeting and auth line must finish within one
+  idle timeout from accept, and a response the client stops reading is dropped after one
+  idle timeout with no progress
 - the server and its clients take IPv4 addresses written as numbers only; names are not resolved
 - stopping the server waits for a client that has stopped reading a large response, because a
   send in progress is never interrupted; an operator who cannot wait sends SIGKILL, which loses
