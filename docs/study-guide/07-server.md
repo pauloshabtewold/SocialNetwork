@@ -104,8 +104,9 @@ slot.
 
 Each request runs `cli::runCommand`, the same function the CLI and the shell run, with two
 `std::ostringstream`s for stdout and stderr. Around that call the server takes its gate, a
-`storage::SharedLatch`: alone for `add-user`, `add-friend`, `remove-friend` and `checkpoint`,
-shared for everything else. The gate is released before the response is sent.
+`storage::SharedLatch`: alone for `add-user`, `add-friend`, `remove-friend`, `checkpoint`,
+`commit` and `rollback` (inside an open transaction the first three only queue a change and take
+it shared, see [part 8](08-transactions.md)), shared for everything else. The gate is released before the response is sent.
 
 To stop, the program blocks SIGINT and SIGTERM in every thread and a dedicated thread waits for
 them with `sigwait`, then calls `stop()`. `stop()` writes one byte to the wake pipe and never reads

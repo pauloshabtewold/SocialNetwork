@@ -7,7 +7,8 @@ its section names, never rounded. They live in this file, not in `docs/measureme
 the milestone 8 trace check reads that file to its end against the milestone 8 raw files only;
 `tests/docs_m9_m12/docs_test.cmake` traces every number here to a raw file named here instead.
 
-Each run used a Release build, from the repository root:
+The M10, M11 and M12 raw files record a Release build in their `info build_type=` lines;
+`m9-hardening.txt` records no build lines. The build, from the repository root:
 
 ```sh
 cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release

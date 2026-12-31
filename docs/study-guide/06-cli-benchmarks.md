@@ -227,7 +227,8 @@ is still in the log for the reopen to replay.
 
 ### How it works here
 
-The summary table at the end of [docs/measurements.md](../measurements.md) lists each headline
+The milestone 6 summary table in [docs/measurements.md](../measurements.md)
+(`## Summary, milestone 6`) lists each headline
 value with the raw file, the line and the key it is copied from. The sections above it hold the
 full tables.
 
