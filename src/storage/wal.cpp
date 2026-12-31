@@ -101,11 +101,6 @@ std::uint32_t recordFlags(std::span<const std::byte> record, std::uint32_t versi
 // scanned; a caller replaying records appended after open must use Verify.
 enum class ImageCheck { Verify, Skip };
 
-// post: the record at offset when it is valid and has LSN expected; nothing
-//       when it ends the log; IoError on a failed read; with Verify,
-//       Corruption naming the LSN and page when the CRC32 matches but an
-//       image is inconsistent, which only a writer bug or tampering can
-//       produce
 // post: Corruption naming the LSN and offset when a record whose CRC32
 //       matches carries a flag no writer sets
 Status checkFlags(std::span<const std::byte> record, std::uint32_t version,
@@ -136,6 +131,11 @@ Status checkImages(std::span<const std::byte> record, const std::string& path, L
     return Status::okStatus();
 }
 
+// post: the record at offset when it is valid and has LSN expected; nothing
+//       when it ends the log; IoError on a failed read; with Verify,
+//       Corruption naming the LSN and page when the CRC32 matches but an
+//       image is inconsistent, which only a writer bug or tampering can
+//       produce
 Result<RecordBytes> readRecordAt(int fd, const std::string& path, std::uint64_t offset,
                                  Lsn expected, ImageCheck check, std::uint32_t version) {
     std::array<std::byte, kWalRecordHeaderSize> header{};

@@ -59,8 +59,10 @@ public:
     // post: the number of changes, once all of them are durable and in the
     //       Network; Conflict "<path>: another change committed after begin"
     //       with nothing written when the network's write version moved since
-    //       begin; any DurableStore::applyBatch error. The transaction is
-    //       closed afterwards either way
+    //       begin; any DurableStore::applyBatch error. An IoError can still
+    //       mean committed: once the closing record of the group is written,
+    //       a reopen of the store may find every change applied, so read
+    //       before retrying. The transaction is closed afterwards either way
     storage::Result<std::size_t> commit();
 
     // post: the queued changes dropped (changeCount() before the call says
