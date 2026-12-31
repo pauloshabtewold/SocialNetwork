@@ -19,7 +19,9 @@ the latch. `lock_shared` waits until there is no active writer and no waiting wr
 
 `DurableStore` owns one. Lookups, `readAll`, `verifyIndex` and the counters take it shared.
 `addUser`, `addFriendship`, `removeFriendship`, `replaceAll`, `checkpoint` and `close` take it
-alone for the whole call, including the log sync. A reader therefore sees the store before or
+alone for the whole call, including the log sync. Milestones 10 and 11 add `applyBatch`,
+`applyShipped` and `installSnapshot`, which take it alone, and `snapshotData`, which takes it
+shared. A reader therefore sees the store before or
 after a mutation, never in the middle. The latch is not reentrant, so no method that holds it
 calls another that takes it; `close` calls `checkpointUnlocked`.
 
