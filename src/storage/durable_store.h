@@ -61,6 +61,9 @@ enum class CrashPoint {
     ReplAfterReplay,
     SnapshotAfterWalUnlink,
     SnapshotAfterRename,
+    // applyShipped: the first record of a batch of two or more synced and the
+    // second not yet written.
+    ReplAfterFirstRecordSync,
 };
 
 // post: the enumerator spelling of point, such as "OpAfterWalSync"
@@ -194,8 +197,9 @@ public:
     //       this call created is left there (a <path>.lock that existed
     //       before the call stays). A missing data file with a log that holds
     //       records is Corruption either way. A store written by saveUsers
-    //       gets a log starting after its largest page LSN; log records are
-    //       replayed and the log reset.
+    //       gets a log starting after its largest page LSN, and a <path>.idx
+    //       found beside a data file with no log is removed and rebuilt from
+    //       the records; log records are replayed and the log reset.
     //       Errors: InvalidArgument for a cache below kMaxDataImages pages,
     //       InvalidArgument for indexCacheBytes below kMaxIndexImages pages,
     //       for indexMaxHeight outside 1 to kMaxIndexHeight, or for a tree in
@@ -268,7 +272,11 @@ public:
     //       the pool frames of new pages are claimed, or after the first
     //       record is written and before the closing one is synced, poisons
     //       the store, as for a single change; nothing fails once the closing
-    //       record is synced.
+    //       record is synced. An IoError once the closing record is written
+    //       (a failed sync of it, or a crash point after it) can still mean
+    //       committed: the record may be durable, and the next open then
+    //       replays the whole group, so a caller must reopen and read before
+    //       retrying the ops.
     Status applyBatch(std::span<const BatchOp> ops);
 
     // post: what the last applyBatch that returned Ok wrote; all zero before
@@ -296,7 +304,9 @@ public:
     Result<DataSnapshot> snapshotData();
 
     // post: the records of bytes, whole closed groups from shipRecords
-    //       starting at nextLsn(), are in this store's log, synced, replayed
+    //       starting at nextLsn(), are in this store's log, each record
+    //       synced before the next is written so a crash leaves at most the
+    //       last written one torn, replayed
     //       into the data file and the log reset, the pools and the
     //       in-memory index reopened as open does and rowsOut, when set,
     //       holding every row; <path>.idx is removed first and rebuilt at the

@@ -158,6 +158,7 @@ std::string_view crashPointName(CrashPoint point) {
         case CrashPoint::ReplAfterReplay: return "ReplAfterReplay";
         case CrashPoint::SnapshotAfterWalUnlink: return "SnapshotAfterWalUnlink";
         case CrashPoint::SnapshotAfterRename: return "SnapshotAfterRename";
+        case CrashPoint::ReplAfterFirstRecordSync: return "ReplAfterFirstRecordSync";
     }
     return "Unknown";
 }
@@ -614,6 +615,25 @@ Status DurableStore::prepareFiles(bool lockCreated) {
     const Result<bool> walExists = pathExists(walPath_);
     if (!walExists.ok() || walExists.value()) {
         return walExists.status();
+    }
+    // saveUsers removes <path>.idx, so an index here outlived a lost log: its
+    // pages may carry LSNs above every data page, which the new log would
+    // issue again, or describe changes the data file never got. It is
+    // removed and rebuilt from the records at open; a non-regular path is
+    // left for openIndexFile to refuse.
+    Status status = refuseNonRegularPath(indexPath_);
+    if (status.ok()) {
+        const Result<bool> indexExists = pathExists(indexPath_);
+        status = indexExists.status();
+        if (status.ok() && indexExists.value()) {
+            status = removeFileIfExists(indexPath_);
+            if (status.ok()) {
+                status = syncParentDirectory(indexPath_);
+            }
+        }
+    }
+    if (!status.ok()) {
+        return status;
     }
     // A store written by saveUsers: its log starts after the largest page LSN
     // in the file, so no later record can be skipped as already applied.
@@ -1672,8 +1692,9 @@ Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* 
 
 // The recover-and-reopen path of open, so a follower applies shipped records
 // exactly as it would replay them after a crash, and is crash-safe at every
-// step: a crash leaves either no shipped record or synced closed groups that
-// the next open replays.
+// step: a crash leaves either no shipped record or synced records whose
+// closed groups the next open replays and whose trailing open group, if any,
+// it cuts.
 Status DurableStore::applyShippedUnlocked(std::string_view bytes,
                                           const std::vector<ShippedRecord>& records,
                                           std::vector<UserRow>* rowsOut) {
@@ -1704,19 +1725,29 @@ Status DurableStore::applyShippedUnlocked(std::string_view bytes,
     return reopenAfterApply(rowsOut);
 }
 
+// Each record is synced before the next is written, as commitGroup does, so
+// a crash anywhere in a batch leaves at most its last written record torn and
+// WriteAheadLog::open never finds a hole before a later record; a batch
+// written whole and synced once could persist later records without earlier
+// ones after a power loss, which open refuses as Corruption.
 // post: the shipped records appended to the log and synced
 Status DurableStore::appendShipped(std::string_view bytes,
                                    const std::vector<ShippedRecord>& records) {
-    Lsn last = 0;
-    for (const ShippedRecord& record : records) {
+    for (std::size_t r = 0; r < records.size(); ++r) {
+        const ShippedRecord& record = records[r];
         Result<Lsn> appended = log_->appendRaw(bytes.substr(record.offset, record.length));
         if (!appended.ok()) {
             return appended.status();
         }
-        last = appended.value();
+        Status status = log_->flushTo(appended.value());
+        if (status.ok() && r == 0 && records.size() > 1) {
+            status = crashAt(CrashPoint::ReplAfterFirstRecordSync);
+        }
+        if (!status.ok()) {
+            return status;
+        }
     }
-    const Status status = log_->flushTo(last);
-    return status.ok() ? crashAt(CrashPoint::ReplAfterLogSync) : status;
+    return crashAt(CrashPoint::ReplAfterLogSync);
 }
 
 // post: the data file reopened and the log replayed into it, then reset

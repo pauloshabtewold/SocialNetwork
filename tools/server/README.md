@@ -285,7 +285,8 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - `sh tools/server/repl_kill9_loop.sh <build-dir> <workdir> --kill leader|follower --rounds R
   --seed S --writers W --users U --friendships F` runs a leader and a follower, writes through the
   leader with `graphstore_loadgen writer`, kills the chosen server with `kill -9` at a seeded moment
-  in each round and restarts it, stops the leader gracefully to end the writer, waits until the
+  in each round and restarts it, ends the writer (with `kill -9` in follower rounds and even
+  leader rounds; in odd leader rounds the writer ends with the killed leader), waits until the
   follower's `applied_lsn` is the leader's `next_lsn` minus 1, and compares every acknowledged
   write with the leader store and every `user` and `friends` answer of the follower store with the
   leader store. It prints one `round` line per round and a `SUMMARY` line.
