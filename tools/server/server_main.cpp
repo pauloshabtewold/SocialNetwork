@@ -4,11 +4,15 @@
 //   graphstore_server info
 //   graphstore_server <store> [--host H] [--port P] [--max-connections N]
 //                     [--idle-timeout S] [--leader] [--follow-host H --follow-port P]
+//                     [--checkpoint-records C]
 //
 // H is an IPv4 literal (default the loopback address), P a port from 0 to
 // 65535 (default 0, a port the kernel chooses), N at least 1 (default 64), S
 // whole seconds from 0 to 86400 a connection may wait between requests
-// (default 300, 0 for no limit). --leader serves repl-follow to followers;
+// (default 300, 0 for no limit). C, from 1 to kMaxCheckpointRecords, is the
+// log record count at which a write first checkpoints the store (default
+// DurableOptions::checkpointRecords); a checkpoint resets the log, so a
+// follower behind it needs a snapshot. --leader serves repl-follow to followers;
 // --follow-host and --follow-port make a read-only follower of that leader
 // (replication.h). A follower store is created with graphstore load first;
 // the first subscribe replaces its content with a snapshot of the leader.
@@ -62,9 +66,16 @@ using graphstore::server::kMaxPort;
 using graphstore::server::Server;
 using graphstore::server::ServerOptions;
 
+// The largest --checkpoint-records: a log of that many records of full page
+// images is already far larger than any store this program serves, so a
+// larger value buys nothing.
+constexpr std::uint64_t kMaxCheckpointRecords = 1ULL << 32;
+
 struct Args {
     std::string store;
     ServerOptions server;
+    // --checkpoint-records, when given.
+    std::optional<std::uint64_t> checkpointRecords;
     // A flag beyond --host, --port, --max-connections and --idle-timeout was
     // given, so the settings line is printed.
     bool roleFlags = false;
@@ -73,7 +84,8 @@ struct Args {
 // post: the usage line on stderr and kExitUsage
 int usage() {
     std::cerr << "usage: graphstore_server <store> [--host H] [--port P] [--max-connections N]"
-                 " [--idle-timeout S] [--leader] [--follow-host H --follow-port P] | info\n";
+                 " [--idle-timeout S] [--leader] [--follow-host H --follow-port P]"
+                 " [--checkpoint-records C] | info\n";
     return kExitUsage;
 }
 
@@ -121,6 +133,9 @@ std::optional<Args> parseArgs(int argc, char** argv) {
         } else if (flag == "--follow-port" && number && *number >= 1 && *number <= kMaxPort) {
             args.server.followPort = static_cast<std::uint16_t>(*number);
             args.roleFlags = true;
+        } else if (flag == "--checkpoint-records" && number && *number >= 1 &&
+                   *number <= kMaxCheckpointRecords) {
+            args.checkpointRecords = *number;
         } else {
             return std::nullopt;
         }
@@ -255,6 +270,9 @@ int main(int argc, char** argv) {
     }
     graphstore::storage::DurableOptions storeOptions;
     storeOptions.createIfMissing = false;
+    if (args->checkpointRecords) {
+        storeOptions.checkpointRecords = *args->checkpointRecords;
+    }
     const auto started = std::chrono::steady_clock::now();
     auto opened = DurableNetwork::open(args->store, storeOptions);
     const std::uint64_t openUs = graphstore::benchdata::microsSince(started);

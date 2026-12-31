@@ -14,9 +14,12 @@
 # Each round both servers start (the leader on the port it got in round 1)
 # and the writer starts; the chosen server is killed after the seeded delay.
 #
-# --kill follower: the killed follower is started again against the same,
-# still running leader, the writer runs on for the same delay and is then
-# killed with kill -9 (it writes each ack line with one write, so no line is
+# --kill follower: the leader runs with --checkpoint-records 1000000
+# (printed as an info line), far more records than one round writes, so it
+# never checkpoints during a round and its log still holds every record a
+# killed follower missed. The killed follower is started again against the
+# same, still running leader, the writer runs on for the same delay and is
+# then killed with kill -9 (it writes each ack line with one write, so no line is
 # cut). The loop waits until the follower is level with that leader run:
 # connected, its epoch equal to the leader's and its applied_lsn equal to the
 # leader's next_lsn minus 1, on two reads in a row with the leader's next_lsn
@@ -49,7 +52,8 @@
 #
 # Every round then checks that every write the writer saw acknowledged, in
 # any round so far, is in the leader store. Prints an args line, the program
-# info lines, one 'round <r>/<R> killed=<role> delay=<d>s acked=<a>
+# info lines (with --kill follower also 'info leader_checkpoint_records=<n>'),
+# one 'round <r>/<R> killed=<role> delay=<d>s acked=<a>
 # missing=<m> diverged=<v> snapshots=<s>' line per round, followed for
 # --kill leader by ' follower_lsn=<f> leader_lsn=<l> not_in_leader=<n>
 # check=<full|containment>', with acked and missing counted over every round
@@ -115,11 +119,21 @@ server=$build/tools/server/graphstore_server
 client=$build/tools/server/graphstore_client
 loadgen=$build/tools/server/graphstore_loadgen
 verify=$(dirname -- "$0")/net_kill9_verify.sh
+# The leader's checkpoint threshold in follower mode: a checkpoint resets the
+# log, and a follower whose LSN it cut off rightly installs a snapshot, which
+# would hide whether the restart caught up by streaming. Fast machines write
+# several thousand records a round, above the store's default.
+follower_ckpt=1000000
 leader=$workdir/leader.gsdb
 follower=$workdir/follower.gsdb
 
 echo "$echo_args"
 "$server" info || exit 1
+leader_flags=
+if [ "$target" = follower ]; then
+  echo "info leader_checkpoint_records=$follower_ckpt"
+  leader_flags="--checkpoint-records $follower_ckpt"
+fi
 "$gs" generate "$workdir/users.txt" --users "$users" --friendships "$friendships" \
   --seed "$seed" > "$workdir/generate.out" || exit 1
 "$gs" load "$leader" "$workdir/users.txt" > "$workdir/load-leader.out" || exit 1
@@ -303,7 +317,9 @@ last=
 r=1
 while [ "$r" -le "$rounds" ]; do
   delay=$(awk -v s="$seed" -v r="$r" 'BEGIN { srand(s + r); printf "%.3f", 0.2 + rand() * 0.8 }')
-  start_server "$workdir/leader-$r" "$leader" --leader --port "$lport"
+  # leader_flags is empty or two words, so it is left unquoted on purpose.
+  # shellcheck disable=SC2086
+  start_server "$workdir/leader-$r" "$leader" --leader --port "$lport" $leader_flags
   lpid=$spid
   lport=$sport
   start_server "$workdir/follower-$r" "$follower" --follow-host 127.0.0.1 --follow-port "$lport"

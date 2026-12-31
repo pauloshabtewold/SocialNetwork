@@ -99,6 +99,55 @@ set_tests_properties(M11F_serverRefusesReplicaStore PROPERTIES
   PASS_REGULAR_EXPRESSION "M11F-serverRefusesReplicaStore PASS"
   FAIL_REGULAR_EXPRESSION "FAIL")
 
+# graphstore_server --checkpoint-records C sets the store's checkpoint
+# threshold: with C=2 the third write checkpoints first, so the running
+# leader's log holds fewer bytes than without the flag after the same three
+# writes; 0, a value above 2^32 and a non-number exit 2. Runs sh -c
+# '<script>' sh G V C D R with C the graphstore_client binary.
+add_test(NAME M11F_serverCheckpointRecordsFlag
+  COMMAND sh -c [=[
+G=$1; V=$2; C=$3; D=$4; R=$5
+rm -rf -- "$D" && mkdir -p -- "$D" || { echo "FAIL setup"; exit 1; }
+for bad in 0 4294967297 x; do
+  "$V" "$D/none.gsdb" --checkpoint-records "$bad" > "$D/out" 2> "$D/err" < /dev/null; rc=$?
+  [ "$rc" -eq 2 ] || { cat "$D/err"; echo "FAIL --checkpoint-records $bad: exit $rc, want 2"; exit 1; }
+done
+# post: the log size of store $1 after three add-user writes through a
+#       server started on it with the remaining arguments, in size
+three_writes() {
+  S=$1; shift
+  "$G" load "$S" "$R/tests/data/small_users.txt" > "$D/out" 2> "$D/err" < /dev/null ||
+    { cat "$D/err"; echo "FAIL load"; exit 1; }
+  "$V" "$S" --port 0 "$@" > "$D/sout" 2> "$D/serr" < /dev/null &
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ] && ! grep -q '^listening' "$D/sout"; do sleep 0.1; i=$((i + 1)); done
+  port=$(sed -n 's/^listening host=[0-9.]* port=\([0-9][0-9]*\) .*/\1/p' "$D/sout")
+  [ -n "$port" ] || { kill -TERM "$pid"; wait "$pid"; cat "$D/serr"; echo "FAIL no listening line"; exit 1; }
+  for n in 1 2 3; do
+    "$C" --port "$port" add-user Ck "$n" 1990 90210 > "$D/out" 2> "$D/err" ||
+      { kill -TERM "$pid"; wait "$pid"; cat "$D/err"; echo "FAIL add-user $n"; exit 1; }
+  done
+  size=$(wc -c < "$S.wal" | tr -d ' ')
+  kill -TERM "$pid"
+  wait "$pid" || { cat "$D/serr"; echo "FAIL server exit"; exit 1; }
+}
+three_writes "$D/default.gsdb"
+plain=$size
+three_writes "$D/two.gsdb" --checkpoint-records 2
+small=$size
+echo "wal bytes default=$plain checkpoint_records_2=$small"
+[ "$small" -lt "$plain" ] || { echo "FAIL --checkpoint-records 2 did not checkpoint"; exit 1; }
+echo "M11F-checkpointRecordsFlag PASS"
+]=] sh $<TARGET_FILE:graphstore> $<TARGET_FILE:graphstore_server>
+    $<TARGET_FILE:graphstore_client> ${CMAKE_CURRENT_BINARY_DIR}/M11F_serverCheckpointRecordsFlag
+    ${PROJECT_SOURCE_DIR}
+)
+set_tests_properties(M11F_serverCheckpointRecordsFlag PROPERTIES
+  TIMEOUT 120
+  PASS_REGULAR_EXPRESSION "M11F-checkpointRecordsFlag PASS"
+  FAIL_REGULAR_EXPRESSION "FAIL")
+
 # Short repl_kill9_loop.sh runs that check what each round proves: with
 # --kill follower the restarted follower caught up against the running
 # leader with snapshots=0; with --kill leader every round line shows
@@ -116,6 +165,10 @@ sh "$R/tools/server/repl_kill9_loop.sh" "$B" "$D" --kill "$K" --rounds 2 --seed 
 cat "$D.out"
 [ "$rc" -eq 0 ] || { cat "$D.err"; echo "FAIL repl_kill9_loop.sh exit $rc, want 0"; exit 1; }
 if [ "$C" = streams ]; then
+  # The leader must run with a checkpoint threshold no round reaches, so
+  # snapshots=0 does not depend on how fast the machine writes.
+  grep -q '^info leader_checkpoint_records=1000000$' "$D.out" ||
+    { echo "FAIL no info leader_checkpoint_records=1000000 line"; exit 1; }
   n=$(grep -c "^round [0-9]*/2 killed=follower .* missing=0 diverged=0 snapshots=0$" "$D.out")
 else
   n=$(awk '/^round [0-9]*\/2 killed=leader .* missing=0 diverged=0 / {
