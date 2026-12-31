@@ -257,18 +257,12 @@ std::string roleName(const ServerOptions& options) {
     return options.followHost.empty() ? "standalone" : "follower";
 }
 
-int serve(Session& session, const ServerOptions& options,
-          const graphstore::server::FollowerOptions& followerOptions, bool settingsLine,
-          const sigset_t& signals) {
-    std::variant<std::unique_ptr<Server>, std::string> started = Server::start(session, options);
-    if (const std::string* error = std::get_if<std::string>(&started)) {
-        std::cerr << *error << "\n";
-        return kExitProtocol;
-    }
-    Server& server = *std::get<std::unique_ptr<Server>>(started);
+// post: the listening line and, with settingsLine, the settings line on
+//       stdout, each flushed
+void printStartLines(std::uint16_t port, const ServerOptions& options, bool settingsLine) {
     // Scripts and tests read the port from this line, so it is flushed
     // before the first connection can be answered.
-    std::cout << "listening host=" << options.host << " port=" << server.port()
+    std::cout << "listening host=" << options.host << " port=" << port
               << " max_connections=" << options.maxConnections << std::endl;
     // Only for the role flags, so a default run prints exactly the one line
     // the locked server tests match.
@@ -278,6 +272,18 @@ int serve(Session& session, const ServerOptions& options,
                   << " auth=" << (options.token.empty() ? "off" : "token")
                   << " tls=" << (options.tls.serverEnabled() ? "on" : "off") << std::endl;
     }
+}
+
+int serve(Session& session, const ServerOptions& options,
+          const graphstore::server::FollowerOptions& followerOptions, bool settingsLine,
+          const sigset_t& signals) {
+    std::variant<std::unique_ptr<Server>, std::string> started = Server::start(session, options);
+    if (const std::string* error = std::get_if<std::string>(&started)) {
+        std::cerr << *error << "\n";
+        return kExitProtocol;
+    }
+    Server& server = *std::get<std::unique_ptr<Server>>(started);
+    printStartLines(server.port(), options, settingsLine);
     std::optional<graphstore::server::Follower> follower;
     if (!options.followHost.empty()) {
         follower.emplace(server, session.storePath, options.followHost, options.followPort,

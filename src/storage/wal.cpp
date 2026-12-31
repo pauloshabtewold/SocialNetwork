@@ -398,6 +398,10 @@ Status WriteAheadLog::scanRecords() {
         ++nextLsn_;
     }
     durableLsn_ = nextLsn_ - 1;
+    return checkTail();
+}
+
+Status WriteAheadLog::checkTail() {
     struct stat info {};
     if (::fstat(fd_.get(), &info) != 0) {
         const int err = errno;
@@ -619,6 +623,22 @@ Result<Lsn> WriteAheadLog::appendRaw(std::string_view raw) {
     return lsn;
 }
 
+Status WriteAheadLog::appendRecordLocked(Lsn lsn, std::string& bytes) const {
+    const std::uint64_t offset = offsets_[lsn - startLsn_];
+    const std::uint64_t end = lsn + 1 < nextLsn_ ? offsets_[lsn + 1 - startLsn_] : endOffset_;
+    const std::size_t at = bytes.size();
+    bytes.resize(at + (end - offset));
+    const std::int64_t got =
+        readFully(fd_.get(), reinterpret_cast<std::byte*>(bytes.data() + at), end - offset,
+                  static_cast<off_t>(offset));
+    if (got < 0 || static_cast<std::uint64_t>(got) != end - offset) {
+        const int err = got < 0 ? errno : EIO;
+        return Status(StatusCode::IoError, path_ + ": cannot read log record " +
+                                               std::to_string(lsn) + ": " + errnoText(err));
+    }
+    return Status::okStatus();
+}
+
 Result<Shippable> WriteAheadLog::readShippable(Lsn from, std::size_t maxBytes) const {
     const std::lock_guard<std::mutex> lock(mutex_);
     Shippable shipped;
@@ -638,18 +658,10 @@ Result<Shippable> WriteAheadLog::readShippable(Lsn from, std::size_t maxBytes) c
     const Lsn limit = std::min(durableLsn_, lastClosedLsn_);
     Lsn lsn = from;
     while (lsn <= limit) {
-        const std::uint64_t offset = offsets_[lsn - startLsn_];
-        const std::uint64_t end =
-            lsn + 1 < nextLsn_ ? offsets_[lsn + 1 - startLsn_] : endOffset_;
         const std::size_t at = shipped.bytes.size();
-        shipped.bytes.resize(at + (end - offset));
-        const std::int64_t got = readFully(
-            fd_.get(), reinterpret_cast<std::byte*>(shipped.bytes.data() + at), end - offset,
-            static_cast<off_t>(offset));
-        if (got < 0 || static_cast<std::uint64_t>(got) != end - offset) {
-            const int err = got < 0 ? errno : EIO;
-            return Status(StatusCode::IoError, path_ + ": cannot read log record " +
-                                                   std::to_string(lsn) + ": " + errnoText(err));
+        const Status read = appendRecordLocked(lsn, shipped.bytes);
+        if (!read.ok()) {
+            return read;
         }
         const std::span<const std::byte> record =
             std::as_bytes(std::span(shipped.bytes)).subspan(at);

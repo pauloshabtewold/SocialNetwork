@@ -420,6 +420,9 @@ private:
     // pre: lock_ holds the flock on the file <path>.lock named when it was
     //      taken; lockCreated says this open created that file
     Status prepareFiles(bool lockCreated);
+    // pre: lock_ holds the flock on the <path>.lock this open created
+    // post: that file unlinked when the path still names it, lock_ released
+    Status dropCreatedLock();
     Status openIndexFile();
     Status recoverIfNeeded();
     // post: the data pool and the in-memory map are built; with withIndex the

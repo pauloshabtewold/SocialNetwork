@@ -642,6 +642,47 @@ int runCommand(Session& session, const std::vector<std::string>& words, std::ost
     return command->run(call);
 }
 
+namespace {
+
+// post: the exit code of one shell line: a transaction line, or any other
+//       command; an exception becomes kExitStore with its text in err
+int runShellLine(Session& session, TxnState& txn, const std::vector<std::string>& words,
+                 std::ostream& out, std::ostream& err) {
+    int code = kExitStore;
+    try {
+        bool handled = false;
+        // A transaction on a follower store could only end in writes, so it
+        // is refused at begin, like the writes themselves.
+        if (words[0] == "begin" && !txn.txn) {
+            code = refuseOnReplica(session.storePath, "begin", err);
+            handled = code != kExitOk;
+        }
+        if (!handled) {
+            code = runTxnLine(txn, session, words, out, err, handled);
+        }
+        if (!handled) {
+            code = runCommand(session, words, out, err);
+        }
+    } catch (const std::exception& e) {
+        err << e.what() << "\n";
+    }
+    return code;
+}
+
+// Changes never committed are not kept, and the session says how many it
+// dropped so the end of input never hides lost work.
+void rollBackAtEnd(TxnState& txn, std::ostream& err) {
+    const std::size_t dropped = txn.txn->changeCount();
+    const storage::Status rolled = txn.txn->rollback();
+    err << "rolled back changes=" << dropped << "\n";
+    if (!rolled.ok()) {
+        err << rolled.message() << "\n";
+    }
+    err.flush();
+}
+
+}  // namespace
+
 int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream& err,
              bool prompt) {
     bool failed = false;
@@ -662,24 +703,7 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
             break;
         }
         std::ostringstream lineErr;
-        int code = kExitStore;
-        try {
-            bool handled = false;
-            // A transaction on a follower store could only end in writes, so
-            // it is refused at begin, like the writes themselves.
-            if (words[0] == "begin" && !txn.txn) {
-                code = refuseOnReplica(session.storePath, "begin", lineErr);
-                handled = code != kExitOk;
-            }
-            if (!handled) {
-                code = runTxnLine(txn, session, words, out, lineErr, handled);
-            }
-            if (!handled) {
-                code = runCommand(session, words, out, lineErr);
-            }
-        } catch (const std::exception& e) {
-            lineErr << e.what() << "\n";
-        }
+        const int code = runShellLine(session, txn, words, out, lineErr);
         // Flushed per command so a line the shell printed is never lost in a
         // buffer when the process is killed.
         out.flush();
@@ -689,16 +713,8 @@ int runShell(Session& session, std::istream& in, std::ostream& out, std::ostream
             failed = true;
         }
     }
-    // Changes never committed are not kept, and the session says how many it
-    // dropped so the end of input never hides lost work.
     if (txn.txn) {
-        const std::size_t dropped = txn.txn->changeCount();
-        const storage::Status rolled = txn.txn->rollback();
-        err << "rolled back changes=" << dropped << "\n";
-        if (!rolled.ok()) {
-            err << rolled.message() << "\n";
-        }
-        err.flush();
+        rollBackAtEnd(txn, err);
     }
     return failed ? kExitShellFailed : kExitOk;
 }

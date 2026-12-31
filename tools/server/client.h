@@ -98,6 +98,13 @@ private:
     //       otherwise, and in io what the frame read returned
     std::optional<Response> receive(ClientError& error, int timeoutMs = -1, int wakeFd = -1,
                                     IoResult* io = nullptr);
+    // post: stream_ is TLS over fd_ after the handshake with host; the error
+    //       otherwise, the server's plaintext reply included
+    std::optional<ClientError> startTls(const std::string& host, const ClientOptions& options);
+    // post: kMagic sent and a code 0 greeting read; the error otherwise
+    std::optional<ClientError> greet(int timeoutMs, int wakeFd);
+    // post: 'auth <token>' sent and a code 0 answer read; the error otherwise
+    std::optional<ClientError> sendAuth(const std::string& token, int timeoutMs, int wakeFd);
 
     int fd_ = -1;
     // The stream over fd_: plain, or TLS once the handshake is done.

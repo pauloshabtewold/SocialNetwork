@@ -573,6 +573,22 @@ Status DurableStore::refuseMissingStore() const {
     return Status(StatusCode::NotFound, path_ + ": no store at this path");
 }
 
+// Only a lock file this open created is removed: one that was there before
+// may guard another process's store. It is unlinked while the flock is held
+// and only while the path still names the locked file, so an open that has
+// the same file open finds the path changed after its flock and starts over
+// on a new lock file.
+Status DurableStore::dropCreatedLock() {
+    const std::string lockPath = path_ + ".lock";
+    const Result<bool> current = isFileAtPath(lock_.get(), lockPath);
+    Status removed = current.status();
+    if (current.ok() && current.value()) {
+        removed = removeFileIfExists(lockPath);
+    }
+    lock_.reset();
+    return removed;
+}
+
 Status DurableStore::prepareFiles(bool lockCreated) {
     const Status regular = refuseNonRegularPath(path_);
     if (!regular.ok()) {
@@ -582,25 +598,9 @@ Status DurableStore::prepareFiles(bool lockCreated) {
     if (missing.code() == StatusCode::NotFound) {
         if (!options_.createIfMissing) {
             // The open reports the store as this check found it; a store
-            // that appears later is seen by the next open. Only a lock file
-            // this call created is removed: one that was there before may
-            // guard another process's store. It is unlinked while the flock
-            // is held and only while the path still names the locked file,
-            // so an open that has the same file open finds the path changed
-            // after its flock and starts over on a new lock file.
-            if (lockCreated) {
-                const std::string lockPath = path_ + ".lock";
-                const Result<bool> current = isFileAtPath(lock_.get(), lockPath);
-                Status removed = current.status();
-                if (current.ok() && current.value()) {
-                    removed = removeFileIfExists(lockPath);
-                }
-                lock_.reset();
-                if (!removed.ok()) {
-                    return removed;
-                }
-            }
-            return missing;
+            // that appears later is seen by the next open.
+            const Status dropped = lockCreated ? dropCreatedLock() : Status::okStatus();
+            return dropped.ok() ? missing : dropped;
         }
         const Status created = writeSnapshotAtomically(path_, {}, options_.cacheBytes);
         if (!created.ok()) {
