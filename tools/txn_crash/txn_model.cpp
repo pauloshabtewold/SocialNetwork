@@ -16,7 +16,7 @@ namespace graphstore::txncrash {
 namespace {
 
 // Tries per friendship before the draw gives up, so a plan asking for more
-// distinct pairs than exist ends instead of looping.
+// distinct pairs than exist ends rather than loops.
 constexpr std::uint64_t kTriesPerFriendship = 1000;
 
 std::pair<std::uint64_t, std::uint64_t> ordered(std::uint64_t a, std::uint64_t b) {

@@ -100,7 +100,7 @@ while [ "$r" -le "$rounds" ]; do
   # awk srand gives the same seeded delays under dash and macOS sh, which
   # have no common $RANDOM.
   delay=$(awk -v s="$seed" -v r="$r" 'BEGIN { srand(s + r); printf "%.3f", 0.2 + rand() * 0.8 }')
-  # shape is split into words on purpose: it holds flags and whole numbers only.
+  # shape is left unquoted to split into words: it holds flags and whole numbers only.
   # shellcheck disable=SC2086
   "$crash" run "$store" $shape > "$workdir/run-$r.out" 2> "$workdir/run-$r.err" &
   pid=$!

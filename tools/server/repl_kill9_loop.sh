@@ -317,7 +317,7 @@ last=
 r=1
 while [ "$r" -le "$rounds" ]; do
   delay=$(awk -v s="$seed" -v r="$r" 'BEGIN { srand(s + r); printf "%.3f", 0.2 + rand() * 0.8 }')
-  # leader_flags is empty or two words, so it is left unquoted on purpose.
+  # leader_flags is empty or two words, so it is left unquoted to split.
   # shellcheck disable=SC2086
   start_server "$workdir/leader-$r" "$leader" --leader --port "$lport" $leader_flags
   lpid=$spid

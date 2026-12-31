@@ -175,7 +175,7 @@ int runOnStore(const std::string& store, const std::vector<std::string>& words, 
 // a new empty data file and hide the loss.
 int runLoad(const std::string& store, const std::vector<std::string>& words) {
     // A follower store takes changes from its leader only, so a load, which
-    // replaces it whole, is refused before anything is opened.
+    // overwrites it whole, is refused before anything is opened.
     const int replica = graphstore::cli::refuseOnReplica(store, "load", std::cerr);
     if (replica != kExitOk) {
         return replica;

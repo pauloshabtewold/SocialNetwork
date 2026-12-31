@@ -88,8 +88,8 @@ struct PageImage {
 
 // Closed groups of raw log records read for a follower (readShippable).
 struct Shippable {
-    // The records from the requested LSN are no longer in this log: a log
-    // reset dropped them, so the reader needs a snapshot.
+    // The requested LSN precedes this log's records, which a log reset
+    // drops, so the reader needs a snapshot.
     bool needSnapshot = false;
     // Whole records, exactly as written, CRC32 included.
     std::string bytes;

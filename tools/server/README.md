@@ -77,10 +77,10 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   leader's `next_lsn` minus 1 mean caught up with that leader run. `epoch` is the epoch that
   subscription confirmed, `-` while not connected. A leader sends its first heartbeat at once.
 - A leader sends a snapshot of its data file, read through its buffer pool, when the follower
-  names no epoch, another epoch or an LSN its log no longer holds. The epoch is drawn at random
-  when the leader starts, so every leader restart costs each follower one snapshot. After a
-  snapshot the follower writes `<store>.replica` with that epoch; the CLI refuses writes and
-  `load` on a store that has it, and the server refuses to start on it without `--follow-host`.
+  names no epoch, another epoch or an LSN that precedes its log's start. The epoch is drawn at
+  random when the leader starts, so every leader restart costs each follower one snapshot. After a
+  snapshot the follower writes `<store>.replica` with that epoch; the CLI refuses writes and `load`
+  on a store that has it, and the server refuses to start on it without `--follow-host`.
 - A leader holds at most one snapshot copy in memory: a stream builds and sends a snapshot only
   while it holds the leader's snapshot slot, and a stream that needs one while another is in
   flight waits, watching the wake pipe and its socket every `kReplPollMs`. The holder keeps the
@@ -92,7 +92,7 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - A new follower store is made with `graphstore load <store> <users-file>`, with any valid users
   file: the follower opens its store without create like every server, so a missing store exits 4
   with the no-store line, and a store with no marker gets a snapshot on its first subscribe that
-  replaces what the load wrote.
+  overwrites what the load wrote.
 - Each follower stream holds one connection slot of `--max-connections` on the leader and is not
   covered by the idle timeout, which applies only to waits for requests.
 - `--checkpoint-records C`, a whole number from 1 to 4294967296, sets the log record count at
@@ -227,8 +227,8 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   client session while still reclaiming the slots of abandoned clients. It is measured per wait
   for request bytes in the same `poll` that watches the stop pipe, so it adds no clock of its own.
   The cap of 86400 keeps `S * 1000` inside the `int` timeout `poll` takes, and a longer limit frees
-  nothing an operator would wait for. The code 6 frame tells a client why its next call fails
-  instead of leaving it a bare reset.
+  nothing an operator would wait for. The code 6 frame tells a client why its next call fails,
+  which a bare reset does not.
 - `graphstore_loadgen` and the load scripts live here, not in `tools/bench`, because they need
   this directory's socket client and its socket include allow-list.
 - The store checks of the CLI (`storeExists`, `checkStoreForOpen` in `tools/cli/commands.h`) run

@@ -476,7 +476,7 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
 // A flock guards the file it was taken on, not the path. The lock file can be
 // unlinked while this open waits between its open and its flock (prepareFiles
 // and graphstore load remove an unused one), and a later open then locks a
-// new file at the path. So a flock counts only once the path still names the
+// different file at the path. So a flock counts only once the path still names the
 // locked file; otherwise the open starts over.
 Status DurableStore::lockStore(const std::string& lockPath, bool& lockCreated) {
     for (int attempt = 0; lock_.get() < 0; ++attempt) {

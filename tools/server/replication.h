@@ -13,7 +13,7 @@
 //   SnapshotEnd    u8 4, u32 CRC32 of the whole snapshot
 //   Heartbeat      u8 5, u64 the leader's next LSN, u64 epoch
 // The leader sends a snapshot first when the follower names no epoch, another
-// epoch, or an LSN its log no longer holds. The epoch is a random number drawn
+// epoch, or an LSN that precedes its log's start. The epoch is a random number drawn
 // once per leader run: within one run the store's flock keeps the leader's
 // history linear, so an equal epoch proves the follower holds a prefix of it.
 //

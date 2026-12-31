@@ -34,7 +34,7 @@ request, and its log is the record of what it applied.
 ### Why this way
 
 Shipping raw records means the follower verifies exactly the bytes the leader logged, and applies
-page images instead of running commands again, so it cannot diverge on a validation that a
+page images without running commands again, so it cannot diverge on a validation that a
 command re-run would decide differently. Response frames already carry arbitrary bytes, so the
 protocol needed no new frame type. Reusing the recovery path for every batch costs a pass over the
 whole store per batch, but that path is the one every open already tests and it is crash-safe at
@@ -56,12 +56,12 @@ records at the reopen, so an index image of the leader never lands in the follow
 ### Interview questions
 
 1. **Why may a leader ship only closed groups?**
-   A group that is not closed can still be cut by the leader's next open after a crash. A
-   follower that held it would have a change the leader no longer has.
+   A group that is not closed can still be cut by the leader's next open after a crash. A follower
+   that held it would have a change the leader lacks.
 2. **What does the follower check before it appends a shipped record?**
    Its length and image count, its CRC32, its flags, the checksum and page id of every image, and
    that its LSN is the follower log's next LSN.
-3. **Why does the follower rebuild its index instead of replaying the leader's index pages?**
+3. **Why does the follower rebuild its index and not replay the leader's index pages?**
    The leader's index pages belong to the leader's index file. The follower's index, rebuilt from
    its own records, can have other page ids, and mixing the two would corrupt it.
 4. **What state does the leader keep per follower?**
@@ -86,11 +86,11 @@ records at the reopen, so an index image of the leader never lands in the follow
 
 Every leader run draws a random 64-bit epoch. A follower that installs a snapshot writes
 `<store>.replica` with that epoch, by a temp file and a rename, and sends it in every later
-`repl-follow`. The leader sends a snapshot instead of records when the follower sends `-`,
+`repl-follow`. The leader sends a snapshot, not records, when the follower sends `-`,
 another epoch, or an LSN below the start of the leader's log, which a checkpoint resets.
 A leader that checkpoints while a follower is down (by default after `checkpointRecords` log
 records, `--checkpoint-records` on the server) is normal, and that follower's restart then costs
-one snapshot instead of a short stream.
+one snapshot, not a short stream.
 
 `DurableStore::snapshotData` reads every data page through the buffer pool under the store's
 shared latch and records the log's next LSN; the leader streams the copy in `kReplChunkBytes`
@@ -150,9 +150,9 @@ recreated at open after the largest page LSN, so the follower can subscribe agai
 
 ### Interview questions
 
-1. **When does a follower get a snapshot instead of records?**
-   When it has no replica marker, its marker names another epoch, or the LSN it asks for is no
-   longer in the leader's log because a checkpoint reset it.
+1. **When does a follower get a snapshot rather than records?**
+   When it has no replica marker, its marker names another epoch, or the LSN it asks for precedes
+   the start of the leader's log, which a checkpoint resets.
 2. **Why is the epoch random and per run, not stored?**
    It needs no format and changes whenever the leader's history might have changed outside the
    stream, which is exactly when a follower must start over.
