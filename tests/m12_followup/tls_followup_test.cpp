@@ -88,6 +88,85 @@ std::optional<long long> msUntilClosed(int fd, int limitMs) {
     }
 }
 
+// A loopback listener on a kernel-chosen port whose one connection runs
+// script on its own thread; the connection is held open until the peer
+// closes or the listener is destroyed.
+class FakeServer {
+public:
+    using Script = void (*)(int fd);
+
+    explicit FakeServer(Script script) {
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof addr;
+        if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 ||
+            ::listen(listener_, 1) != 0 ||
+            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &size) != 0) {
+            return;
+        }
+        port_ = ntohs(addr.sin_port);
+        if (::pipe(stop_.data()) != 0) {
+            port_ = 0;
+            return;
+        }
+        thread_ = std::thread([this, script] {
+            std::array<pollfd, 2> wait{};
+            wait[0] = {listener_, POLLIN, 0};
+            wait[1] = {stop_[0], POLLIN, 0};
+            if (::poll(wait.data(), wait.size(), 90000) <= 0 || (wait[1].revents & POLLIN) != 0) {
+                return;
+            }
+            const int fd = ::accept(listener_, nullptr, nullptr);
+            if (fd < 0) {
+                return;
+            }
+            script(fd);
+            // Held until the peer closes or the test ends; bytes it sends
+            // are dropped.
+            std::array<pollfd, 2> hold{};
+            hold[0] = {fd, POLLIN, 0};
+            hold[1] = {stop_[0], POLLIN, 0};
+            std::array<char, 4096> sink{};
+            while (::poll(hold.data(), hold.size(), 90000) > 0 && (hold[1].revents & POLLIN) == 0) {
+                if (::recv(fd, sink.data(), sink.size(), 0) <= 0) {
+                    break;
+                }
+            }
+            ::close(fd);
+        });
+    }
+
+    FakeServer(const FakeServer&) = delete;
+    FakeServer& operator=(const FakeServer&) = delete;
+
+    ~FakeServer() {
+        if (stop_[1] >= 0) {
+            const char byte = 's';
+            if (::write(stop_[1], &byte, 1) != 1) {
+                ADD_FAILURE() << "cannot wake the fake server";
+            }
+        }
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        for (const int fd : {listener_, stop_[0], stop_[1]}) {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    }
+
+    std::uint16_t port() const { return port_; }
+
+private:
+    int listener_ = -1;
+    std::uint16_t port_ = 0;
+    std::array<int, 2> stop_{-1, -1};
+    std::thread thread_;
+};
+
 class TlsFollowup : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -245,6 +324,74 @@ TEST_F(TlsFollowup, TlsWriteToGonePeerRaisesNoSigpipe) {
         << "every write to a closed peer succeeded";
     std::get<std::unique_ptr<server::Stream>>(clientSide).reset();
     ::close(clientFd);
+}
+
+// A peer that answers the ClientHello with the four bytes of a GSP1 length
+// and then stalls makes graphstore_client exit 6 naming it within the
+// client's handshake bound (kClientHandshakeTimeoutMs), not wait forever.
+TEST_F(TlsFollowup, StalledPlaintextReplyIsBounded) {
+    FakeServer fake([](int fd) {
+        const std::array<char, 4> length = {0, 0, 0, 0x40};
+        if (::send(fd, length.data(), length.size(), 0) != 4) {
+            ADD_FAILURE() << "fake server send failed";
+        }
+    });
+    ASSERT_NE(fake.port(), 0);
+    const auto start = Clock::now();
+    const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
+                             at("ca.pem").string(), "stats"},
+                            at("stalled.out"), at("stalled.err"));
+    const auto spentMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    const std::string err = fileText(at("stalled.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "127.0.0.1:" + std::to_string(fake.port()))) << err;
+    EXPECT_LT(spentMs, server::kClientHandshakeTimeoutMs + 5000) << "client ran " << spentMs << " ms";
+}
+
+// A plaintext reply whose length is above the small cap is refused at once
+// with exit 6 naming the server, never sized as a buffer.
+TEST_F(TlsFollowup, OversizedPlaintextReplyIsRefused) {
+    FakeServer fake([](int fd) {
+        const std::array<char, 4> length = {0x0F, static_cast<char>(0xFF), static_cast<char>(0xFF),
+                                            static_cast<char>(0xFF)};
+        if (::send(fd, length.data(), length.size(), 0) != 4) {
+            ADD_FAILURE() << "fake server send failed";
+        }
+    });
+    ASSERT_NE(fake.port(), 0);
+    const auto start = Clock::now();
+    const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
+                             at("ca.pem").string(), "stats"},
+                            at("big.out"), at("big.err"));
+    const auto spentMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    const std::string err = fileText(at("big.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "127.0.0.1:" + std::to_string(fake.port()))) << err;
+    EXPECT_TRUE(contains(err, "above the cap")) << err;
+    EXPECT_LT(spentMs, 5000) << "client ran " << spentMs << " ms";
+}
+
+// A peer that hangs up mid-handshake is reported with the library's reason
+// (an unexpected end of stream), not "unknown TLS error".
+TEST_F(TlsFollowup, HangupMidHandshakeNamesEof) {
+    FakeServer fake([](int fd) {
+        std::array<char, 16> part{};
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 10000) > 0 && ::recv(fd, part.data(), part.size(), 0) < 0) {
+            ADD_FAILURE() << "fake server recv failed";
+        }
+        ::shutdown(fd, SHUT_RDWR);
+    });
+    ASSERT_NE(fake.port(), 0);
+    const int rc = runToEnd({kClient, "--port", std::to_string(fake.port()), "--tls-ca",
+                             at("ca.pem").string(), "stats"},
+                            at("eof.out"), at("eof.err"));
+    const std::string err = fileText(at("eof.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "unexpected eof")) << err;
+    EXPECT_FALSE(contains(err, "unknown TLS error")) << err;
 }
 
 }  // namespace

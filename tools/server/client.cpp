@@ -32,6 +32,11 @@ std::string oneLine(std::string text) {
     return text;
 }
 
+// A busy or error frame is one short line, so a plaintext reply to a TLS
+// client larger than this is no GSP1 answer worth reading; the cap keeps a
+// peer from sizing a large buffer with four bytes.
+constexpr std::uint32_t kMaxPlainReplyBytes = 4096;
+
 // A plain connect blocks until the kernel gives up, so a bounded one sets
 // O_NONBLOCK, waits for the socket to turn writable in poll beside wakeFd and
 // reads the result from SO_ERROR, then clears O_NONBLOCK again for the
@@ -142,9 +147,25 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
             // The server answered in plaintext GSP1 before any handshake:
             // a busy frame at its connection cap, or an error frame from a
             // server without TLS. It is read and reported as a plaintext
-            // client would report it.
-            ClientError error;
-            const std::optional<Response> plain = connection.receive(error, timeoutMs, wakeFd);
+            // client would report it. Each wait for it is bounded like the
+            // handshake, and its size by kMaxPlainReplyBytes.
+            std::string payload;
+            std::uint32_t length = 0;
+            const IoResult read = readFrame(*connection.stream_, kMaxPlainReplyBytes, wakeFd,
+                                            payload, length, options.handshakeTimeoutMs);
+            if (read == IoResult::TooLarge) {
+                return ClientError{kExitProtocol,
+                                   where + ": " + *refused + ": a reply of " +
+                                       std::to_string(length) + " bytes is above the cap of " +
+                                       std::to_string(kMaxPlainReplyBytes)};
+            }
+            if (read == IoResult::TimedOut) {
+                return ClientError{kExitProtocol,
+                                   where + ": " + *refused + ": no whole reply for " +
+                                       std::to_string(options.handshakeTimeoutMs) + " ms"};
+            }
+            const std::optional<Response> plain =
+                read == IoResult::Ok ? decodeResponse(payload) : std::nullopt;
             if (!plain) {
                 return ClientError{kExitProtocol, where + ": " + *refused};
             }

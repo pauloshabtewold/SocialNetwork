@@ -149,7 +149,9 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   IPv4 address they dialed. A plaintext client that reaches a TLS server gets one plaintext code 6
   frame, `protocol: this server takes TLS connections only`. A TLS client that reaches a server at
   its connection cap reads the plaintext busy frame the server sends before any handshake and exits
-  5 with the busy line, as a plaintext client does. A certificate or key that the library
+  5 with the busy line, as a plaintext client does. That plaintext reply is read under the same
+  wait bound as the handshake and capped at 4096 bytes (`kMaxPlainReplyBytes`); a larger or
+  stalled one exits 6 naming the server. A certificate or key that the library
   refuses exits 6 with a line naming the file.
 - Every TLS handshake, read and write runs on a non-blocking socket in a `poll` loop with the wake
   pipe and a timeout: the server's first-byte check and handshake share one idle timeout from the

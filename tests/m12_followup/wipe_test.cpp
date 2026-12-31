@@ -6,7 +6,7 @@
 
 #include "auth.h"
 
-// wipeSecret (auth.h) zeroes every byte it is given and empties a string.
+// wipeSecret (auth.h) zeroes every byte of a buffer and empties a string.
 namespace {
 
 using graphstore::server::wipeSecret;
@@ -22,7 +22,10 @@ TEST(TokenWipe, BytesAreZeroed) {
     }
 }
 
-TEST(TokenWipe, StringIsZeroedAndEmptied) {
+// The bytes of the string overload are zeroed by the raw-buffer overload,
+// checked above; reading a std::string's buffer past its size after the
+// clear would not be defined, so this checks only the emptying.
+TEST(TokenWipe, StringIsEmptied) {
     std::string token(1024, 'k');
     wipeSecret(token);
     EXPECT_TRUE(token.empty());

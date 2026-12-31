@@ -1,8 +1,9 @@
 include(GoogleTest)
 
-# Follow-up tests for M12 (review and live-verify fix round 1). ctest names
-# carry the M12F_ prefix; the tests that need TLS are built only with
-# -DGRAPHSTORE_TLS=ON. They use the program helpers of tests/m12_auth.
+# Follow-up tests for M12 (review and live-verify fix rounds). ctest names
+# carry the M12F_ prefix; the tests that need TLS, built only with
+# -DGRAPHSTORE_TLS=ON, carry M12_TLSF_ so tls.yml's '^(M12_|M8_)' runs them.
+# They use the program helpers of tests/m12_auth.
 
 # The token wipe helper of auth.h, in every build.
 add_executable(m12_followup_tests wipe_test.cpp)
@@ -30,5 +31,5 @@ target_compile_definitions(m12_followup_tls_tests PRIVATE
 add_dependencies(m12_followup_tls_tests graphstore_server graphstore_client graphstore
   graphstore_make_test_certs)
 graphstore_target_warnings(m12_followup_tls_tests)
-gtest_discover_tests(m12_followup_tls_tests TEST_PREFIX M12F_TLS_ DISCOVERY_TIMEOUT 60
+gtest_discover_tests(m12_followup_tls_tests TEST_PREFIX M12_TLSF_ DISCOVERY_TIMEOUT 60
   PROPERTIES TIMEOUT 300)

@@ -54,6 +54,10 @@ struct BioState {
     // Set when that byte opens no TLS record: the server answered in
     // plaintext GSP1, and the byte is left unread on fd.
     bool plaintext = false;
+    // Set once recv returned 0: the library asks BIO_CTRL_EOF to tell a
+    // peer that hung up from a failed read, and reports it as an
+    // unexpected end of stream.
+    bool eof = false;
 };
 
 BioState& bioState(BIO* bio) {
@@ -104,13 +108,22 @@ int bioRead(BIO* bio, char* data, int size) {
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         BIO_set_retry_read(bio);
     }
+    if (n == 0) {
+        state.eof = true;
+    }
     return static_cast<int>(n);
 }
 
-// The library asks only for a flush on this BIO type; every other control
-// is unsupported, which it treats as absent.
-long bioCtrl(BIO*, int cmd, long, void*) {
-    return cmd == BIO_CTRL_FLUSH ? 1 : 0;
+// The library asks this BIO type for a flush and for end of stream; every
+// other control answers 0, which it treats as unsupported.
+long bioCtrl(BIO* bio, int cmd, long, void*) {
+    if (cmd == BIO_CTRL_FLUSH) {
+        return 1;
+    }
+    if (cmd == BIO_CTRL_EOF) {
+        return bioState(bio).eof ? 1 : 0;
+    }
+    return 0;
 }
 
 int bioDestroy(BIO* bio) {
