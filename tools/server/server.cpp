@@ -306,7 +306,8 @@ bool Server::acceptOne() {
     }
     lastAcceptErrno_ = 0;
     // BSD kernels give the accepted socket the listener's O_NONBLOCK; the
-    // connection threads rely on blocking sends.
+    // busy frame below is a blocking send, and serveConnection sets the mode
+    // its stream needs.
     if (!setNonBlocking(fd, false) || !configureSocket(fd)) {
         const int failure = errno;
         std::cerr << options_.host << ":" << port_
@@ -352,20 +353,12 @@ bool Server::acceptOne() {
 void Server::serveConnection(int fd, std::atomic<bool>* done) {
     std::unique_ptr<Stream> stream;
     std::optional<int> lingerMs;
-    // The plaintext check and the handshake share one deadline set at
-    // accept, so a peer that never completes a handshake holds the slot for
-    // at most one idle timeout.
+    // The plaintext check, the handshake, the magic, the greeting and the
+    // auth line share one deadline set at accept, so a peer that never
+    // finishes them holds the slot for at most one idle timeout, however it
+    // spaces its bytes.
     const int idle = idleMs();
     const auto accepted = std::chrono::steady_clock::now();
-    const auto left = [&]() -> int {
-        if (idle < 0) {
-            return -1;
-        }
-        const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - accepted)
-                               .count();
-        return spent >= idle ? 0 : static_cast<int>(idle - spent);
-    };
     if (tls_ && plaintextPeer(fd, wakeRead_, idle)) {
         // A plaintext client reads this frame as its greeting and reports it.
         sendAll(fd, encodeResponse({kExitProtocol, "",
@@ -375,18 +368,24 @@ void Server::serveConnection(int fd, std::atomic<bool>* done) {
         // The handshake gets only what is left of the idle timeout, so a
         // peer that never speaks TLS holds the thread at most as long as an
         // idle one; none left closes the connection at once.
-        const int handshakeMs = left();
+        const int handshakeMs = msLeft(accepted, idle);
         if (handshakeMs != 0) {
             auto wrapped = wrapServer(fd, *tls_, wakeRead_, handshakeMs);
             if (auto* tlsStream = std::get_if<std::unique_ptr<Stream>>(&wrapped)) {
                 stream = std::move(*tlsStream);
             }
         }
+    } else if (idle >= 0 && !setNonBlocking(fd, true)) {
+        // A bounded send needs O_NONBLOCK (stream.h), and an unbounded one
+        // would let a peer that stops reading hold the slot.
+        std::cerr << options_.host << ":" << port_
+                  << ": cannot make an accepted socket non-blocking: " << std::strerror(errno)
+                  << "\n";
     } else {
         stream = std::make_unique<PlainStream>(fd);
     }
     if (stream) {
-        lingerMs = converse(*stream);
+        lingerMs = converse(*stream, accepted);
         stream->close();
         stream.reset();
     }
@@ -412,28 +411,37 @@ int Server::idleMs() const {
 // The client is told why its next call fails, so it does not see a bare reset,
 // and the close lingers 0 ms so the slot is free at once.
 std::optional<int> Server::idleClose(Stream& stream) const {
-    stream.sendAll(encodeResponse({kExitProtocol, "",
-                                   "idle: no request for " + std::to_string(idleSeconds()) +
-                                       " seconds; connection closed\n"}));
+    sendResponse(stream, {kExitProtocol, "",
+                          "idle: no request for " + std::to_string(idleSeconds()) +
+                              " seconds; connection closed\n"});
     return 0;
+}
+
+// The send gives up when the peer takes no byte for one idle timeout, and
+// passes no wake fd, so stop() never cuts a frame a reading peer is taking.
+IoResult Server::sendResponse(Stream& stream, const Response& response) const {
+    return stream.sendAll(encodeResponse(response), -1, idleMs());
 }
 
 // post: the connection served until its peer leaves, stop(), the idle
 //       timeout or a protocol error; the linger in milliseconds when an error
 //       frame was sent, so the caller lets the peer read it before the socket
 //       closes, nothing when the socket can close at once
-std::optional<int> Server::converse(Stream& stream) {
+std::optional<int> Server::converse(Stream& stream,
+                                    std::chrono::steady_clock::time_point accepted) {
     std::optional<int> refused;
-    if (!greet(stream, refused)) {
+    if (!greet(stream, refused, accepted)) {
         return refused;
     }
     return serveRequests(stream);
 }
 
-bool Server::greet(Stream& stream, std::optional<int>& linger) {
+bool Server::greet(Stream& stream, std::optional<int>& linger,
+                   std::chrono::steady_clock::time_point accepted) {
     const int idleMs = this->idleMs();
     std::string magic;
-    const IoResult opened = stream.readExact(kMagic.size(), wakeRead_, magic, idleMs);
+    const IoResult opened =
+        stream.readExactWithin(kMagic.size(), wakeRead_, magic, accepted, idleMs);
     if (opened == IoResult::TimedOut) {
         linger = idleClose(stream);
         return false;
@@ -442,7 +450,7 @@ bool Server::greet(Stream& stream, std::optional<int>& linger) {
         return false;
     }
     if (magic != std::string(kMagic.begin(), kMagic.end())) {
-        stream.sendAll(encodeResponse({kExitProtocol, "", "protocol: bad magic\n"}));
+        sendResponse(stream, {kExitProtocol, "", "protocol: bad magic\n"});
         linger = kErrorLingerMs;
         return false;
     }
@@ -451,10 +459,10 @@ bool Server::greet(Stream& stream, std::optional<int>& linger) {
     const std::string greeting = options_.token.empty()
                                      ? "graphstore_server protocol=1\n"
                                      : "graphstore_server protocol=1 auth=token\n";
-    if (stream.sendAll(encodeResponse({cli::kExitOk, greeting, ""})) != IoResult::Ok) {
+    if (sendResponse(stream, {cli::kExitOk, greeting, ""}) != IoResult::Ok) {
         return false;
     }
-    if (!options_.token.empty() && !authenticate(stream, idleMs)) {
+    if (!options_.token.empty() && !authenticate(stream, accepted, idleMs)) {
         linger = kErrorLingerMs;
         return false;
     }
@@ -475,10 +483,10 @@ std::optional<int> Server::serveRequests(Stream& stream) {
             return idleClose(stream);
         }
         if (read == IoResult::TooLarge) {
-            stream.sendAll(encodeResponse({kExitProtocol, "",
-                                           "protocol: request of " + std::to_string(length) +
-                                            " bytes is above the cap of " +
-                                            std::to_string(kMaxRequestBytes) + "\n"}));
+            sendResponse(stream, {kExitProtocol, "",
+                                  "protocol: request of " + std::to_string(length) +
+                                      " bytes is above the cap of " +
+                                      std::to_string(kMaxRequestBytes) + "\n"});
             return kErrorLingerMs;
         }
         if (read != IoResult::Ok) {
@@ -495,8 +503,10 @@ std::optional<int> Server::serveRequests(Stream& stream) {
             return std::nullopt;
         }
         // The response is built in full before it is sent and the send is
-        // not interrupted by stop(), so no peer ever reads half a frame.
-        if (stream.sendAll(encodeResponse(answer(payload, txn))) != IoResult::Ok) {
+        // not interrupted by stop(), so no peer that keeps reading ever reads
+        // half a frame; a peer that takes no byte for one idle timeout is
+        // closed mid-frame, which frees its slot.
+        if (sendResponse(stream, answer(payload, txn)) != IoResult::Ok) {
             return std::nullopt;
         }
         ++requestsServed_;
@@ -506,10 +516,12 @@ std::optional<int> Server::serveRequests(Stream& stream) {
 // A refused or missing token gets the same frame, so a client learns
 // nothing about how close its guess was; the request text, the token
 // included, is never written to stdout or stderr.
-bool Server::authenticate(Stream& stream, int idleMs) {
+bool Server::authenticate(Stream& stream, std::chrono::steady_clock::time_point accepted,
+                          int idleMs) {
     std::string payload;
     std::uint32_t length = 0;
-    const IoResult read = readFrame(stream, kMaxRequestBytes, wakeRead_, payload, length, idleMs);
+    const IoResult read =
+        readFrameWithin(stream, kMaxRequestBytes, wakeRead_, payload, length, accepted, idleMs);
     std::vector<std::string> words =
         read == IoResult::Ok ? cli::splitWords(payload) : std::vector<std::string>{};
     const bool ok =
@@ -522,11 +534,11 @@ bool Server::authenticate(Stream& stream, int idleMs) {
         return false;
     }
     if (!ok) {
-        stream.sendAll(encodeResponse({kExitProtocol, "", "auth: refused\n"}));
+        sendResponse(stream, {kExitProtocol, "", "auth: refused\n"});
         return false;
     }
     ++requestsServed_;
-    return stream.sendAll(encodeResponse({cli::kExitOk, "auth ok\n", ""})) == IoResult::Ok;
+    return sendResponse(stream, {cli::kExitOk, "auth ok\n", ""}) == IoResult::Ok;
 }
 
 // post: the response to one request line: the load, repl-follow and
@@ -565,6 +577,16 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     }
     response.out = out.str();
     response.err = err.str();
+    // Every client refuses a frame above kMaxResponseBytes, and a payload
+    // above 4 GiB would wrap the u32 length, so the cause is answered instead.
+    const std::uint64_t payloadBytes = 5 + static_cast<std::uint64_t>(response.out.size()) +
+                                       response.err.size();
+    if (payloadBytes > kMaxResponseBytes) {
+        return Response{kExitProtocol, "",
+                        "protocol: response of " + std::to_string(payloadBytes) +
+                            " bytes is above the cap of " + std::to_string(kMaxResponseBytes) +
+                            "\n"};
+    }
     return response;
 }
 

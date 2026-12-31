@@ -90,6 +90,11 @@ IoResult PlainStream::readExact(std::size_t n, int wakeFd, std::string& out, int
     return server::readExact(fd_, n, wakeFd, out, timeoutMs);
 }
 
+IoResult PlainStream::readExactWithin(std::size_t n, int wakeFd, std::string& out,
+                                      Clock::time_point start, int timeoutMs) {
+    return server::readExactWithin(fd_, n, wakeFd, out, start, timeoutMs);
+}
+
 IoResult readFrame(Stream& stream, std::uint32_t maxBytes, int wakeFd, std::string& payload,
                    std::uint32_t& length, int timeoutMs) {
     std::string prefix;
@@ -102,6 +107,21 @@ IoResult readFrame(Stream& stream, std::uint32_t maxBytes, int wakeFd, std::stri
         return IoResult::TooLarge;
     }
     return stream.readExact(length, wakeFd, payload, timeoutMs);
+}
+
+IoResult readFrameWithin(Stream& stream, std::uint32_t maxBytes, int wakeFd,
+                         std::string& payload, std::uint32_t& length, Clock::time_point start,
+                         int timeoutMs) {
+    std::string prefix;
+    const IoResult read = stream.readExactWithin(4, wakeFd, prefix, start, timeoutMs);
+    if (read != IoResult::Ok) {
+        return read;
+    }
+    length = getU32(prefix.data());
+    if (length > maxBytes) {
+        return IoResult::TooLarge;
+    }
+    return stream.readExactWithin(length, wakeFd, payload, start, timeoutMs);
 }
 
 }  // namespace graphstore::server

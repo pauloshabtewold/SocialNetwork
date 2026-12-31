@@ -3,11 +3,13 @@
 
 #include "replication.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -428,18 +430,35 @@ void Follower::setApplied(bool snapshot) {
     }
 }
 
+// A fault that outlasts one subscription (a full disk, a refused token, a
+// leader that is down) would otherwise cost a reconnect, and possibly a whole
+// snapshot from the leader, every kReplReconnectMs, so the wait doubles after
+// each subscription that made no progress, up to kReplMaxReconnectMs.
 void Follower::run() {
+    int delayMs = kReplReconnectMs;
     while (!stopping_.load()) {
+        progressed_ = false;
         follow();
         setConnected(false);
         if (status().broken) {
             break;
         }
+        if (progressed_) {
+            delayMs = kReplReconnectMs;
+        }
         pollfd wake{wakeRead_, POLLIN, 0};
-        if (::poll(&wake, 1, kReplReconnectMs) > 0 && (wake.revents & POLLIN) != 0) {
+        if (::poll(&wake, 1, delayMs) > 0 && (wake.revents & POLLIN) != 0) {
             break;
         }
+        if (!progressed_) {
+            delayMs = std::min(delayMs * 2, kReplMaxReconnectMs);
+        }
     }
+}
+
+void Follower::madeProgress() {
+    progressed_ = true;
+    lastFailure_.clear();
 }
 
 std::optional<std::uint64_t> Follower::markerEpoch() const {
@@ -452,20 +471,53 @@ std::optional<std::uint64_t> Follower::markerEpoch() const {
 }
 
 // The marker goes in by rename, so it names a whole epoch or is absent; an
-// absent marker only costs one more snapshot.
+// absent marker only costs one more snapshot. The temp file is synced before
+// the rename and the directory after it, so after a power loss the marker is
+// the old one or the new one, never empty: without it the store would lose
+// its read-only guard.
 bool Follower::writeMarker(std::uint64_t epoch) const {
     const std::string path = cli::replicaPathFor(store_);
     const std::string temp = path + ".tmp";
-    {
-        std::ofstream out(temp, std::ios::trunc);
-        out << "epoch=" << epochText(epoch) << " leader=" << host_ << ":" << port_ << "\n";
-        if (!out.flush()) {
+    const std::string text =
+        "epoch=" + epochText(epoch) + " leader=" + host_ + ":" + std::to_string(port_) + "\n";
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    std::size_t written = 0;
+    while (written < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + written, text.size() - written);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            ::close(fd);
             return false;
         }
+        written += static_cast<std::size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        return false;
+    }
+    if (::close(fd) != 0) {
+        return false;
     }
     std::error_code ec;
     std::filesystem::rename(temp, path, ec);
-    return !ec;
+    if (ec) {
+        return false;
+    }
+    std::filesystem::path parent = std::filesystem::path(path).parent_path();
+    if (parent.empty()) {
+        parent = ".";
+    }
+    const int dir = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);
+    if (dir < 0) {
+        return false;
+    }
+    const bool synced = ::fsync(dir) == 0;
+    return ::close(dir) == 0 && synced;
 }
 
 // The snapshot a subscription is receiving: the file its chunks go to, the
@@ -482,7 +534,17 @@ void Follower::reportFailure(const std::string& why) const {
     std::cerr << host_ << ":" << port_ << ": replication: " << why << "\n";
 }
 
-// A follower retries every kReplReconnectMs, so a cause is written once when
+// A fault that ends every subscription the same way is written once, not on
+// every retry, until a subscription makes progress again.
+void Follower::reportFailureOnce(const std::string& why) {
+    if (why == lastFailure_) {
+        return;
+    }
+    lastFailure_ = why;
+    reportFailure(why);
+}
+
+// A follower retries after every failure, so a cause is written once when
 // it first appears, not on every retry. The connection error names the server
 // and the reason. For a message that holds the token, a fixed line is written,
 // so the token never reaches stderr.
@@ -548,12 +610,12 @@ void Follower::follow() {
         }
         const Response& response = std::get<Response>(got);
         if (response.code != cli::kExitOk) {
-            reportFailure("the leader refused: " + response.err);
+            reportFailureOnce("the leader refused: " + response.err);
             return;
         }
         std::optional<ReplMessage> message = decodeReplMessage(response.out);
         if (!message) {
-            reportFailure("a message does not decode");
+            reportFailureOnce("a message does not decode");
             return;
         }
         if (!handleMessage(*message, receipt, held)) {
@@ -568,14 +630,24 @@ bool Follower::handleMessage(const ReplMessage& message, SnapshotReceipt& receip
         case ReplKind::Records:
             return applyRecords(message.bytes, held);
         case ReplKind::Heartbeat:
+            madeProgress();
             setConnected(true, message.epoch);
             return true;
-        case ReplKind::SnapshotBegin:
+        case ReplKind::SnapshotBegin: {
             receipt.begun = message;
             receipt.received = 0;
             receipt.crc = storage::crc32Init();
+            errno = 0;
             receipt.file = std::ofstream(receipt.path, std::ios::binary | std::ios::trunc);
+            if (!receipt.file.is_open()) {
+                const int failure = errno;
+                reportFailureOnce("cannot open " + receipt.path + " for the snapshot" +
+                                  (failure != 0 ? std::string(": ") + std::strerror(failure)
+                                                : std::string()));
+                return false;
+            }
             return true;
+        }
         case ReplKind::SnapshotChunk:
             return receiveSnapshotChunk(receipt, message.bytes);
         case ReplKind::SnapshotEnd:
@@ -591,10 +663,11 @@ bool Follower::applyRecords(const std::string& bytes, std::uint64_t held) {
         applied = server_.session().net.applyShipped(bytes);
     }
     if (!applied.ok()) {
-        reportFailure(applied.message());
+        reportFailureOnce(applied.message());
         stopIfBroken();
         return false;
     }
+    madeProgress();
     setApplied(false);
     setConnected(true, held);
     return true;
@@ -603,7 +676,7 @@ bool Follower::applyRecords(const std::string& bytes, std::uint64_t held) {
 bool Follower::receiveSnapshotChunk(SnapshotReceipt& receipt, const std::string& bytes) {
     receipt.received += bytes.size();
     if (!receipt.file.is_open() || receipt.received > receipt.begun.totalBytes) {
-        reportFailure("a snapshot chunk arrived outside a snapshot");
+        reportFailureOnce("a snapshot chunk arrived outside a snapshot");
         return false;
     }
     receipt.crc =
@@ -617,7 +690,7 @@ bool Follower::installReceivedSnapshot(SnapshotReceipt& receipt, std::uint32_t c
     receipt.file.close();
     if (receipt.received != receipt.begun.totalBytes ||
         storage::crc32Final(receipt.crc) != crc32 || receipt.file.fail()) {
-        reportFailure("the snapshot arrived damaged");
+        reportFailureOnce("the snapshot arrived damaged");
         return false;
     }
     storage::Status installed = storage::Status::okStatus();
@@ -626,10 +699,11 @@ bool Follower::installReceivedSnapshot(SnapshotReceipt& receipt, std::uint32_t c
         installed = server_.session().net.installSnapshot(receipt.path, receipt.begun.nextLsn);
     }
     if (!installed.ok()) {
-        reportFailure(installed.message());
+        reportFailureOnce(installed.message());
         stopIfBroken();
         return false;
     }
+    madeProgress();
     if (!writeMarker(receipt.begun.epoch)) {
         reportFailure("cannot write " + cli::replicaPathFor(store_));
     }
