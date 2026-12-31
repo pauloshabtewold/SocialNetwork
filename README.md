@@ -536,10 +536,14 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - no replication beyond one leader with read-only followers: no replication between leaders and
   no failover
 - a follower rebuilds its in-memory graph and its index after every applied batch, and a snapshot
-  holds the whole data file in the leader's memory while it is sent; a leader builds one snapshot
-  at a time, so followers that need one at the same moment wait their turn
-- a follower whose store fails during an apply or install stops replicating and answers every
-  request but `role` with the store error until it is restarted
+  holds the whole data file in the leader's memory while it is sent; a leader sends one snapshot
+  at a time and a stream holds it for its whole transfer, however slowly its follower reads, so
+  other followers that need one keep resubscribing, in no set order, until it ends, and any
+  client that can reach a leader can start such a stream
+- a follower whose store fails after an apply or install began to change it stops replicating
+  until it is restarted, and answers every read and `checkpoint` with the store error; writes,
+  `load` and `repl-follow` keep their usual refusals. A batch or snapshot refused before the store
+  changed leaves it replicating
 - no multi-step transactions commit side by side: each commit runs alone and fails with
   `Conflict` when another change committed after its `begin`
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their

@@ -62,8 +62,10 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   follower is prompt while its leader is stopped or hung.
 - An apply or install that fails after the store began to change leaves the follower's graph
   handle broken: the thread stops subscribing until the server is restarted, the role line shows
-  `broken=yes`, and every request but `role` gets code 4 with the cause, ending in `reopen the
-  store`, instead of an answer from an emptied graph. A shipped batch is checked record by record
+  `broken=yes`, and every read and `checkpoint` gets code 4 with the cause, ending in `reopen the
+  store`, instead of an answer from an emptied graph; `role` still answers, and the writes,
+  `load` and `repl-follow` keep their code 2 refusals. A failure before the store changed (a
+  batch or snapshot refused by its checks) leaves the handle whole, and the follower reconnects. A shipped batch is checked record by record
   before the store changes, so a damaged batch is refused with the store unchanged.
 - `role` answers `role=standalone`, `role=leader epoch=<hex> next_lsn=<n>` or
   `role=follower leader=<H>:<P> applied_lsn=<n> connected=<yes|no> snapshots=<n> epoch=<hex|->
@@ -79,8 +81,12 @@ shared, since they only read; `commit` and `rollback` hold it alone.
   `load` on a store that has it, and the server refuses to start on it without `--follow-host`.
 - A leader holds at most one snapshot copy in memory: a stream builds and sends a snapshot only
   while it holds the leader's snapshot slot, and a stream that needs one while another is in
-  flight waits, watching the wake pipe and its socket every `kReplPollMs`. A follower that stops
-  reading mid-snapshot holds the slot until `kReplSendTimeoutMs` drops it.
+  flight waits, watching the wake pipe and its socket every `kReplPollMs`. The holder keeps the
+  slot for its whole transfer, however slowly its follower reads: `kReplSendTimeoutMs` drops only
+  a follower that stops reading altogether. Waiting streams are not queued: a waiting follower
+  hears nothing, drops the subscription after `kReplReadTimeoutMs`, resubscribes after
+  `kReplReconnectMs`, and whichever stream finds the slot free next takes it. Until milestone 12
+  any client that can reach a leader can take the slot with `repl-follow`.
 - A new follower store is made with `graphstore load <store> <users-file>`, with any valid users
   file: the follower opens its store without create like every server, so a missing store exits 4
   with the no-store line, and a store with no marker gets a snapshot on its first subscribe that

@@ -105,14 +105,20 @@ subscription has received the leader's first heartbeat or record batch, or insta
 snapshot, and the leader sends that first heartbeat at once.
 
 A leader holds one snapshot copy at a time: a stream builds and sends a snapshot only while it
-holds the leader's snapshot slot, and other streams that need one wait for it.
+holds the leader's snapshot slot, and other streams that need one wait for it. The holder keeps
+the slot for its whole transfer, however slowly its follower reads, and the waiters are not
+queued: a waiting follower drops its silent subscription after `kReplReadTimeoutMs` and
+resubscribes, and whichever stream finds the slot free next takes it.
 
 `applyShipped` checks every record of a batch, its length, image count, CRC32, flags, images and
 an LSN run that starts at the follower's next LSN, before it checkpoints or removes the index, so
-a damaged batch leaves the store unchanged. An apply or install that fails after the store began
-to change leaves the follower's graph handle broken: the follower thread stops subscribing, the
-role line shows `broken=yes`, and every request but `role` gets code 4 with the cause, which ends
-in `reopen the store`, until the server is restarted.
+a damaged batch leaves the store unchanged; it also walks the data page ids against the end of
+the data file, as redo would, so a record naming a page past the end is refused the same way. An
+apply or install that fails after the store began to change leaves the follower's graph handle
+broken: the follower thread stops subscribing, the role line shows `broken=yes`, and every read
+and `checkpoint` gets code 4 with the cause, which ends in `reopen the store`, until the server is
+restarted; `role` still answers, and writes, `load` and `repl-follow` keep their code 2 refusals.
+A failure before the store changed leaves the follower replicating.
 
 ### Why this way
 
@@ -191,11 +197,13 @@ moment. With `--kill follower` it starts the follower again against the same run
 stops the writer without stopping the leader, waits until the follower is level with that leader
 run (`connected=yes`, the leader's epoch and `applied_lsn` equal to the leader's `next_lsn` minus
 1, twice in a row), and records that follower run's `snapshots`, which stays 0 when the leader's
-log still holds what the follower missed. With `--kill leader` it waits until the follower has
-seen the leader go, records its `applied_lsn`, starts the leader on the crashed store to read the
-last LSN it kept, and checks that the follower is not past it and that the follower store holds
-no user or friend the leader store lacks; then a new follower process installs a snapshot of the
-restarted leader. Each round then checks every acknowledged write in the leader store and every
+log still holds what the follower missed. With `--kill leader`, odd rounds kill the leader under
+the running writer and even rounds stop the writer first and wait until the follower is level. It
+then waits until the follower has seen the leader go, records its `applied_lsn`, starts the leader
+on the crashed store to read the last LSN it kept, and checks that the follower is not past it
+and that the follower store holds no user or friend the leader store lacks. When the two LSNs are
+equal, which even rounds require, it also compares the two stores line by line. Then a new
+follower process installs a snapshot of the restarted leader. Each round then checks every acknowledged write in the leader store and every
 `user` and `friends` answer of the follower store against the leader's.
 
 ### Why this way
@@ -236,8 +244,11 @@ which frees the slot and keeps `stop()` prompt.
    leader's log still holds what it missed, and then matches the leader line for line; the
    committed raw file shows `snapshots=0` in every round. For a killed leader, every round of its
    raw file shows the follower no further than the last LSN the restarted leader kept and holding
-   no user or friend the leader store lacks. The loop does not aim its kills at an install; the crash points of the install and of
-   the apply are covered by the `ReplFollower` crash-point tests.
+   no user or friend the leader store lacks. In the 10 even rounds, where the follower was level
+   before the kill, the restarted leader kept exactly the follower's last LSN and the two stores
+   match line by line, so the leader's recovery kept every record it had shipped. The loop does
+   not aim its kills at an install; the crash points of the install and of the apply are covered
+   by the `ReplFollower` crash-point tests.
 4. **Why is the follower's apply done under the server gate held alone?**
    `user` and `stats` read the in-memory `Network` without a latch, and an apply replaces that
    `Network`, so no request may run during it.

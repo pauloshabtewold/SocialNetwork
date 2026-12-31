@@ -70,13 +70,17 @@ every acknowledged write so far (`missing`) and the follower store against the l
   writer is stopped without a leader restart, and once the follower is level with that leader run
   the stores are compared. `snapshots` is the count of the restarted follower process: 0 means it
   caught up by streaming the records it missed, with no snapshot.
-- `--kill leader`: `follower_lsn` is the follower's `applied_lsn` once it has seen the leader go,
-  `leader_lsn` the last LSN the leader kept, read from the leader started on the crashed store,
-  and `not_in_leader` counts users, user lines and friend ids the follower store holds that the
-  leader store lacks. A round fails when `follower_lsn` is above `leader_lsn` or `not_in_leader`
-  is not 0; the line-by-line comparison of that follower store runs only when the two LSNs are
-  equal, which no round of this run shows. A new follower process then installs a snapshot of the
-  restarted leader, and `snapshots` is its count.
+- `--kill leader`: odd rounds kill the leader under the running writer; even rounds stop the
+  writer first and wait until the follower is level, then kill the leader. `follower_lsn` is the
+  follower's `applied_lsn` once it has seen the leader go, `leader_lsn` the last LSN the leader
+  kept, read from the leader started on the crashed store, and `not_in_leader` counts users, user
+  lines and friend ids the follower store holds that the leader store lacks. A round fails when
+  `follower_lsn` is above `leader_lsn`, when `not_in_leader` is not 0, or, in an even round, when
+  the two LSNs differ. With equal LSNs the follower store is also compared line by line with the
+  leader store (`check=full`); otherwise only `not_in_leader` runs (`check=containment`). The raw
+  file shows `check=full` with equal LSNs in the 10 even rounds and `check=containment` with
+  `follower_lsn` below `leader_lsn` in the 10 odd rounds. A new follower process then installs a
+  snapshot of the restarted leader, and `snapshots` is its count.
 
 The `SUMMARY` lines of the raw files, leader first, copied whole:
 
