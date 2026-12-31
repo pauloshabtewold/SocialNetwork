@@ -3,24 +3,24 @@ info compiler=Apple LLVM 15.0.0 (clang-1500.3.9.4)
 info build_type=Release
 info sanitizers=none
 info ndebug=yes
-round 1/20 killed=leader delay=0.791s acked=119 missing=0 diverged=0 snapshots=2
-round 2/20 killed=leader delay=0.679s acked=270 missing=0 diverged=0 snapshots=2
-round 3/20 killed=leader delay=0.565s acked=388 missing=0 diverged=0 snapshots=2
-round 4/20 killed=leader delay=0.854s acked=558 missing=0 diverged=0 snapshots=2
-round 5/20 killed=leader delay=0.340s acked=624 missing=0 diverged=0 snapshots=2
-round 6/20 killed=leader delay=0.233s acked=666 missing=0 diverged=0 snapshots=2
-round 7/20 killed=leader delay=0.513s acked=766 missing=0 diverged=0 snapshots=2
-round 8/20 killed=leader delay=0.802s acked=928 missing=0 diverged=0 snapshots=2
-round 9/20 killed=leader delay=0.687s acked=1075 missing=0 diverged=0 snapshots=2
-round 10/20 killed=leader delay=0.577s acked=1192 missing=0 diverged=0 snapshots=2
-round 11/20 killed=leader delay=0.460s acked=1293 missing=0 diverged=0 snapshots=2
-round 12/20 killed=leader delay=0.748s acked=1441 missing=0 diverged=0 snapshots=2
-round 13/20 killed=leader delay=0.633s acked=1570 missing=0 diverged=0 snapshots=2
-round 14/20 killed=leader delay=0.920s acked=1738 missing=0 diverged=0 snapshots=2
-round 15/20 killed=leader delay=0.406s acked=1809 missing=0 diverged=0 snapshots=2
-round 16/20 killed=leader delay=0.294s acked=1871 missing=0 diverged=0 snapshots=2
-round 17/20 killed=leader delay=0.981s acked=2084 missing=0 diverged=0 snapshots=2
-round 18/20 killed=leader delay=0.471s acked=2181 missing=0 diverged=0 snapshots=2
-round 19/20 killed=leader delay=0.753s acked=2340 missing=0 diverged=0 snapshots=2
-round 20/20 killed=leader delay=0.240s acked=2390 missing=0 diverged=0 snapshots=2
-SUMMARY rounds=20 missing=0 diverged=0 snapshots=40
+round 1/20 killed=leader delay=0.791s acked=129 missing=0 diverged=0 snapshots=1 follower_lsn=91 leader_lsn=129 not_in_leader=0
+round 2/20 killed=leader delay=0.679s acked=274 missing=0 diverged=0 snapshots=1 follower_lsn=230 leader_lsn=275 not_in_leader=0
+round 3/20 killed=leader delay=0.565s acked=379 missing=0 diverged=0 snapshots=1 follower_lsn=371 leader_lsn=381 not_in_leader=0
+round 4/20 killed=leader delay=0.854s acked=554 missing=0 diverged=0 snapshots=1 follower_lsn=489 leader_lsn=557 not_in_leader=0
+round 5/20 killed=leader delay=0.340s acked=624 missing=0 diverged=0 snapshots=1 follower_lsn=627 leader_lsn=628 not_in_leader=0
+round 6/20 killed=leader delay=0.233s acked=669 missing=0 diverged=0 snapshots=1 follower_lsn=666 leader_lsn=674 not_in_leader=0
+round 7/20 killed=leader delay=0.513s acked=777 missing=0 diverged=0 snapshots=1 follower_lsn=781 leader_lsn=783 not_in_leader=0
+round 8/20 killed=leader delay=0.802s acked=932 missing=0 diverged=0 snapshots=1 follower_lsn=919 leader_lsn=939 not_in_leader=0
+round 9/20 killed=leader delay=0.687s acked=1090 missing=0 diverged=0 snapshots=1 follower_lsn=1070 leader_lsn=1097 not_in_leader=0
+round 10/20 killed=leader delay=0.577s acked=1214 missing=0 diverged=0 snapshots=1 follower_lsn=1214 leader_lsn=1222 not_in_leader=0
+round 11/20 killed=leader delay=0.460s acked=1299 missing=0 diverged=0 snapshots=1 follower_lsn=1307 leader_lsn=1308 not_in_leader=0
+round 12/20 killed=leader delay=0.748s acked=1449 missing=0 diverged=0 snapshots=1 follower_lsn=1414 leader_lsn=1459 not_in_leader=0
+round 13/20 killed=leader delay=0.633s acked=1581 missing=0 diverged=0 snapshots=1 follower_lsn=1591 leader_lsn=1592 not_in_leader=0
+round 14/20 killed=leader delay=0.920s acked=1746 missing=0 diverged=0 snapshots=1 follower_lsn=1734 leader_lsn=1758 not_in_leader=0
+round 15/20 killed=leader delay=0.406s acked=1832 missing=0 diverged=0 snapshots=1 follower_lsn=1836 leader_lsn=1845 not_in_leader=0
+round 16/20 killed=leader delay=0.294s acked=1890 missing=0 diverged=0 snapshots=1 follower_lsn=1894 leader_lsn=1904 not_in_leader=0
+round 17/20 killed=leader delay=0.981s acked=2111 missing=0 diverged=0 snapshots=1 follower_lsn=2042 leader_lsn=2125 not_in_leader=0
+round 18/20 killed=leader delay=0.471s acked=2212 missing=0 diverged=0 snapshots=1 follower_lsn=2226 leader_lsn=2227 not_in_leader=0
+round 19/20 killed=leader delay=0.753s acked=2380 missing=0 diverged=0 snapshots=1 follower_lsn=2374 leader_lsn=2396 not_in_leader=0
+round 20/20 killed=leader delay=0.240s acked=2430 missing=0 diverged=0 snapshots=1 follower_lsn=2438 leader_lsn=2447 not_in_leader=0
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=20

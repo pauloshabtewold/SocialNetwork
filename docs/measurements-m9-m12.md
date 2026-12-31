@@ -61,16 +61,29 @@ sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-leader --ki
 sh tools/server/repl_kill9_loop.sh build-release build-release/m11k9-follower --kill follower --rounds 20 --seed 20261229 --writers 4 --users 2000 --friendships 10000 > docs/measurements/m11-kill9-follower.txt
 ```
 
-In each round a leader and a follower start, a writer writes through the leader, the named server
-is killed with `kill -9` after a seeded delay and started again, and once the follower has caught
-up the leader store is checked against every acknowledged write (`missing`) and the follower store
-against the leader store, every `user` and `friends` answer (`diverged`). `snapshots` counts the
-snapshots the follower installed. The `SUMMARY` lines of the raw files, copied whole:
+In each round a leader and a follower start, a writer writes through the leader and the named
+server is killed with `kill -9` after a seeded delay. Every round checks the leader store against
+every acknowledged write so far (`missing`) and the follower store against the leader store, every
+`user` and `friends` answer (`diverged`).
 
-```text
-SUMMARY rounds=20 missing=0 diverged=0 snapshots=40
-```
+- `--kill follower`: the follower is started again against the same, still running leader, the
+  writer is stopped without a leader restart, and once the follower is level with that leader run
+  the stores are compared. `snapshots` is the count of the restarted follower process: 0 means it
+  caught up by streaming the records it missed, with no snapshot.
+- `--kill leader`: `follower_lsn` is the follower's `applied_lsn` once it has seen the leader go,
+  `leader_lsn` the last LSN the leader kept, read from the leader started on the crashed store,
+  and `not_in_leader` counts users, user lines and friend ids the follower store holds that the
+  leader store lacks. A round fails when `follower_lsn` is above `leader_lsn` or `not_in_leader`
+  is not 0; the line-by-line comparison of that follower store runs only when the two LSNs are
+  equal, which no round of this run shows. A new follower process then installs a snapshot of the
+  restarted leader, and `snapshots` is its count.
+
+The `SUMMARY` lines of the raw files, leader first, copied whole:
 
 ```text
 SUMMARY rounds=20 missing=0 diverged=0 snapshots=20
+```
+
+```text
+SUMMARY rounds=20 missing=0 diverged=0 snapshots=0
 ```

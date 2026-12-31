@@ -98,13 +98,30 @@ snapshot over the data file, write a fresh log at the snapshot LSN and reopen wi
 rebuild.
 
 A follower that loses its leader reconnects every `kReplReconnectMs`; one that hears nothing for
-`kReplReadTimeoutMs`, five heartbeats, reconnects too.
+`kReplReadTimeoutMs`, five heartbeats, reconnects too. The connect and the greeting are bounded
+by the same timeout and watch the wake pipe, so a leader that is stopped or hung after the TCP
+handshake never holds the follower's stop. The role line shows `connected=yes` only once the
+subscription has received the leader's first heartbeat or record batch, or installed its
+snapshot, and the leader sends that first heartbeat at once.
+
+A leader holds one snapshot copy at a time: a stream builds and sends a snapshot only while it
+holds the leader's snapshot slot, and other streams that need one wait for it.
+
+`applyShipped` checks every record of a batch, its length, image count, CRC32, flags, images and
+an LSN run that starts at the follower's next LSN, before it checkpoints or removes the index, so
+a damaged batch leaves the store unchanged. An apply or install that fails after the store began
+to change leaves the follower's graph handle broken: the follower thread stops subscribing, the
+role line shows `broken=yes`, and every request but `role` gets code 4 with the cause, which ends
+in `reopen the store`, until the server is restarted.
 
 ### Why this way
 
 No store format holds an identity, so a follower could otherwise stream records onto unrelated
-pages. Within one leader run the store's flock keeps the leader's history linear, so an equal
-epoch proves the follower holds a prefix of it. A leader restart forces one snapshot, which also
+pages. Within one leader run the store's flock keeps the leader's history linear, and nothing but
+the follower thread writes a store that has `<store>.replica`: the CLI refuses its writes and
+`load`, and a server without `--follow-host` refuses to start on it. So an equal epoch shows the
+follower holds a prefix of that history, as long as nobody removes the marker and writes to the
+store by hand. A leader restart forces one snapshot, which also
 covers changes made to the leader store while no server ran.
 
 Dirty pages live only in the pool until a checkpoint, so reading the data file directly would mix
@@ -158,25 +175,35 @@ recreated at open after the largest page LSN, so the follower can subscribe agai
 does and refuses `add-user`, `add-friend`, `remove-friend`, `begin`, `commit` and `rollback` with
 code 2 and `refused: this server is a read-only follower of <host>:<port>`; `checkpoint` changes no
 data and keeps the follower's log short, so it runs. The `graphstore` CLI refuses its writes and
-`load` on a store that has `<store>.replica`. A `role` request answers `role=standalone`,
-`role=leader epoch=<hex> next_lsn=<n>` or
-`role=follower leader=<host>:<port> applied_lsn=<n> connected=<yes|no> snapshots=<n>`.
+`load`, in the argv form and in the shell, on a store that has `<store>.replica`, and
+`graphstore_server` without `--follow-host` refuses to start on it with exit 2. A `role` request
+answers `role=standalone`, `role=leader epoch=<hex> next_lsn=<n>` or
+`role=follower leader=<host>:<port> applied_lsn=<n> connected=<yes|no> snapshots=<n> epoch=<hex|->
+broken=<yes|no>`.
 
 The follower thread applies each batch and each snapshot under the server gate held alone, so no
 request sees the store half applied. A new follower store is made with `graphstore load` and any
 users file; it has no marker, so its first subscribe installs a snapshot over that content.
 
 `tools/server/repl_kill9_loop.sh` runs a leader and a follower, writes through the leader with
-`graphstore_loadgen writer`, kills the leader or the follower with `kill -9` at a seeded moment,
-restarts it, waits until the follower's `applied_lsn` is the leader's `next_lsn` minus 1, and
-then checks every acknowledged write in the leader store and every `user` and `friends` answer of
-the follower store against the leader's.
+`graphstore_loadgen writer` and kills the leader or the follower with `kill -9` at a seeded
+moment. With `--kill follower` it starts the follower again against the same running leader,
+stops the writer without stopping the leader, waits until the follower is level with that leader
+run (`connected=yes`, the leader's epoch and `applied_lsn` equal to the leader's `next_lsn` minus
+1, twice in a row), and records that follower run's `snapshots`, which stays 0 when the leader's
+log still holds what the follower missed. With `--kill leader` it waits until the follower has
+seen the leader go, records its `applied_lsn`, starts the leader on the crashed store to read the
+last LSN it kept, and checks that the follower is not past it and that the follower store holds
+no user or friend the leader store lacks; then a new follower process installs a snapshot of the
+restarted leader. Each round then checks every acknowledged write in the leader store and every
+`user` and `friends` answer of the follower store against the leader's.
 
 ### Why this way
 
 Explicit flags keep a server with neither of them exactly as it was, every locked server test
-included. Refusing writes on the follower, on the server and in the CLI, keeps a follower from
-diverging, which the epoch check could only repair with a snapshot. The role line gives tests and
+included. Refusing writes on a follower store everywhere, on the follower server, in every CLI
+route and by refusing a server start without `--follow-host`, keeps a follower from diverging,
+which the epoch check cannot detect. The role line gives tests and
 the loop a way to wait for catch-up without guessing at timings.
 
 A leader send to a follower that stops reading without closing would block forever, so each one
@@ -195,14 +222,22 @@ which frees the slot and keeps `stop()` prompt.
 ### Interview questions
 
 1. **How does the test know the follower caught up?**
-   It waits until the follower's role line shows `applied_lsn` equal to the leader's `next_lsn`
-   minus 1, with the writer stopped, so both name the same last record.
+   It waits until the follower's role line shows `connected=yes`, the leader's epoch and
+   `applied_lsn` equal to the leader's `next_lsn` minus 1, with the writer stopped, so both name
+   the same last record of the same leader run. `connected=yes` alone is not enough: before the
+   first frame of a subscription, or during a snapshot, the follower may still hold the previous
+   run's state.
 2. **Why is `checkpoint` allowed on a follower?**
    It writes no new data, only flushes pages and resets the log at the same next LSN, and it keeps
    the follower's log from growing.
-3. **What does the kill -9 loop prove for a killed follower?**
-   That a follower killed in the middle of applying or installing comes back to a state of the
-   leader's history and then matches the leader line for line.
+3. **What does the kill -9 loop prove for a killed follower, and for a killed leader?**
+   A follower killed with `kill -9` while it streams comes back, against the same running leader,
+   from a state of that leader's history, catches up by streaming with no snapshot while the
+   leader's log still holds what it missed, and then matches the leader line for line; the
+   committed raw file shows `snapshots=0` in every round. For a killed leader, every round of its
+   raw file shows the follower no further than the last LSN the restarted leader kept and holding
+   no user or friend the leader store lacks. The loop does not aim its kills at an install; the crash points of the install and of
+   the apply are covered by the `ReplFollower` crash-point tests.
 4. **Why is the follower's apply done under the server gate held alone?**
    `user` and `stats` read the in-memory `Network` without a latch, and an apply replaces that
    `Network`, so no request may run during it.

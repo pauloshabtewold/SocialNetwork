@@ -133,7 +133,9 @@ holds exits with 4 and names the store.
 - `graphstore_server <store> --leader` also serves its log to followers, and
   `graphstore_server <store> --follow-host H --follow-port P` runs a read-only follower of that
   leader on a store first made with `graphstore load`; both are described in
-  [tools/server/README.md](tools/server/README.md).
+  [tools/server/README.md](tools/server/README.md). A follower store, one with
+  `<store>.replica` beside it, takes no local write: the CLI refuses its writes and `load`, and
+  the server refuses to start on it without `--follow-host`.
 - `graphstore_loadgen` drives the server from several connections: timed read and mixed runs, and
   a writer for the `kill -9` loop.
 
@@ -534,7 +536,10 @@ Each milestone is built, tested in CI and merged to `main` before the next one s
 - no replication beyond one leader with read-only followers: no replication between leaders and
   no failover
 - a follower rebuilds its in-memory graph and its index after every applied batch, and a snapshot
-  holds the whole data file in the leader's memory while it is sent
+  holds the whole data file in the leader's memory while it is sent; a leader builds one snapshot
+  at a time, so followers that need one at the same moment wait their turn
+- a follower whose store fails during an apply or install stops replicating and answers every
+  request but `role` with the store error until it is restarted
 - no multi-step transactions commit side by side: each commit runs alone and fails with
   `Conflict` when another change committed after its `begin`
 - suggestions (`suggest`) and distance (`distance`) run one breadth-first search per user, so their
