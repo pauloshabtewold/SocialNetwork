@@ -244,6 +244,20 @@ Result<std::vector<ShippedRecord>> splitShipped(std::string_view bytes) {
     return records;
 }
 
+std::vector<PageId> shippedImageIds(std::string_view bytes,
+                                    const std::vector<ShippedRecord>& records) {
+    std::vector<PageId> ids;
+    for (const ShippedRecord& shipped : records) {
+        const auto record =
+            std::as_bytes(std::span(bytes.data() + shipped.offset, shipped.length));
+        const std::size_t count = getU32(record, kRecordCountOffset);
+        for (std::size_t i = 0; i < count; ++i) {
+            ids.push_back(getU64(record, imageOffset(i)));
+        }
+    }
+    return ids;
+}
+
 std::string walPathFor(const std::string& storePath) {
     return storePath + ".wal";
 }

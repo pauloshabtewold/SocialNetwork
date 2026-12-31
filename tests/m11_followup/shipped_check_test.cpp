@@ -4,11 +4,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "m11f_support.h"
+#include "storage/crc32.h"
+#include "storage/page.h"
 #include "storage/durable_store.h"
 #include "storage/status.h"
 #include "storage/user_store.h"
@@ -18,7 +21,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
+using graphstore::storage::crc32;
 using graphstore::storage::DurableStore;
+using graphstore::storage::isIndexPageId;
+using graphstore::storage::kPageSize;
+using graphstore::storage::kWalRecordHeaderSize;
+using graphstore::storage::PageId;
+using graphstore::storage::PageSpan;
+using graphstore::storage::sealChecksum;
+using graphstore::storage::setPageId;
 using graphstore::storage::Lsn;
 using graphstore::storage::ShippedRecord;
 using graphstore::storage::splitShipped;
@@ -90,6 +101,53 @@ protected:
         return bad;
     }
 
+    // post: shipped_ with the first data image of the first record renamed
+    //       to page id, its page header and checksum and the record CRC32
+    //       resealed, so the record passes every appendRaw check
+    std::string withDataPageId(PageId id) const {
+        std::string bad = shipped_;
+        const std::size_t at = records_[0].offset;
+        const std::uint32_t count = readU32(bad, at + 16);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::size_t image = at + kWalRecordHeaderSize + i * (8 + kPageSize);
+            if (isIndexPageId(readU64(bad, image))) {
+                continue;
+            }
+            for (std::size_t b = 0; b < 8; ++b) {
+                bad[image + b] = static_cast<char>((id >> (8 * b)) & 0xFF);
+            }
+            const PageSpan page(reinterpret_cast<std::byte*>(bad.data() + image + 8), kPageSize);
+            setPageId(page, id);
+            sealChecksum(page);
+            const std::uint32_t crc = crc32(std::as_bytes(
+                std::span(bad.data() + at + 4, records_[0].length - 4)));
+            for (std::size_t b = 0; b < 4; ++b) {
+                bad[at + b] = static_cast<char>((crc >> (8 * b)) & 0xFF);
+            }
+            return bad;
+        }
+        ADD_FAILURE() << "the first record holds no data image";
+        return bad;
+    }
+
+    static std::uint32_t readU32(const std::string& bytes, std::size_t at) {
+        std::uint32_t value = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + i]))
+                     << (8 * i);
+        }
+        return value;
+    }
+
+    static std::uint64_t readU64(const std::string& bytes, std::size_t at) {
+        std::uint64_t value = 0;
+        for (std::size_t i = 0; i < 8; ++i) {
+            value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[at + i]))
+                     << (8 * i);
+        }
+        return value;
+    }
+
     ScratchDir dir_;
     std::string followerPath_;
     std::unique_ptr<DurableStore> leader_;
@@ -116,6 +174,12 @@ TEST_F(ShippedCheck, LsnGapLeavesStoreUnchanged) {
 
 TEST_F(ShippedCheck, BatchNotAtNextLsnLeavesStoreUnchanged) {
     expectRefusedUnchanged(shipped_.substr(records_[1].offset));
+}
+
+// A CRC-valid record naming a data page far past the end of the follower's
+// data file, which redo would refuse after the batch is logged.
+TEST_F(ShippedCheck, DataPagePastEndLeavesStoreUnchanged) {
+    expectRefusedUnchanged(withDataPageId(1000));
 }
 
 }  // namespace

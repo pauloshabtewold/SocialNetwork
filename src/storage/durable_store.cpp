@@ -1608,6 +1608,23 @@ Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* 
     if (!checked.ok()) {
         return checked;
     }
+    // Redo refuses a data image more than one page past the end of the file
+    // as it grows (recovery.cpp), so the same walk runs here first; the
+    // index images are skipped there, because the index is rebuilt.
+    PageId end = disk_->pageCount();
+    for (const PageId id : shippedImageIds(bytes, records.value())) {
+        if (isIndexPageId(id)) {
+            continue;
+        }
+        if (id > end) {
+            return Status(StatusCode::Corruption,
+                          path_ + ": a shipped record names data page " + std::to_string(id) +
+                              " past the end of the file (" + std::to_string(end) + " pages)");
+        }
+        if (id == end) {
+            ++end;
+        }
+    }
     const Status applied = applyShippedUnlocked(bytes, records.value(), rowsOut);
     return applied.ok() ? applied : poison(applied);
 }

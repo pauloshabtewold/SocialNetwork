@@ -113,6 +113,12 @@ struct ShippedRecord {
 //       byte offset when bytes do not split into whole records
 Result<std::vector<ShippedRecord>> splitShipped(std::string_view bytes);
 
+// pre: records is what splitShipped returned for bytes, and every record
+//      passed WriteAheadLog::checkShipped
+// post: the page id of every image of bytes, record by record in order
+std::vector<PageId> shippedImageIds(std::string_view bytes,
+                                    const std::vector<ShippedRecord>& records);
+
 // An open write-ahead log of page images. Redo only: a transaction buffers
 // its changes until commit and no page of an unclosed group reaches the data
 // file, so no undo information is kept. Move-only; all state is per instance.

@@ -303,9 +303,11 @@ public:
     //       reopen, so the leader's index images are never replayed over this
     //       store's own index. InvalidArgument with nothing written when the
     //       last record still carries kWalRecordMore; the record errors of
-    //       WriteAheadLog::appendRaw for any record of the batch, checked for
-    //       every record before the store changes, so they too leave the
-    //       store unchanged. Any later error poisons the store
+    //       WriteAheadLog::appendRaw for any record of the batch, and
+    //       Corruption for a data image more than one page past the end of
+    //       the data file as the batch grows it, the error redo would give,
+    //       both checked for every record before the store changes, so they
+    //       too leave the store unchanged. Any later error poisons the store
     Status applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut = nullptr);
 
     // pre: snapshotPath names a file in the store's directory holding a data
