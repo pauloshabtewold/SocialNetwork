@@ -105,6 +105,12 @@ int bioRead(BIO* bio, char* data, int size) {
             return -1;
         }
         state.checkFirst = false;
+        if (peeked < 0) {
+            // Linux hands a pending reset to this peek and clears it, so the
+            // next recv would see a plain end of stream; keep the reason here.
+            state.osError = errno;
+            return -1;
+        }
         if (peeked == 1 && !tlsRecordType(first)) {
             // A failed read with no retry ends the handshake, and the
             // handshake reports kTlsPlaintextReply from this flag.
