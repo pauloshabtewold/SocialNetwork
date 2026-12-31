@@ -195,6 +195,9 @@ private:
     //       for words the runner takes
     std::optional<Response> answerFirst(const std::vector<std::string>& words) const;
     std::string roleLine() const;
+    // post: reason on stderr unless it matches, digits aside, the last one
+    //       reported
+    void reportTlsError(const std::string& reason);
     // post: the idle timeout in seconds, capped at kMaxIdleTimeoutSeconds;
     //       0 when it is off
     std::uint32_t idleSeconds() const;
@@ -229,6 +232,11 @@ private:
     // The errno of the accept failure last reported, 0 after an accept that
     // succeeded, so a failure that repeats is reported once. Run thread only.
     int lastAcceptErrno_ = 0;
+    // The last TLS handshake failure reported, without its digits, cleared by
+    // a handshake that succeeded, so a failure that repeats is reported once.
+    // Connection threads share it.
+    std::mutex tlsErrorMutex_;
+    std::string lastTlsError_;
 
     std::atomic<std::uint64_t> connectionsServed_{0};
     std::atomic<std::uint64_t> requestsServed_{0};

@@ -197,7 +197,7 @@ private:
     //       failure line when the subscription must end
     bool handleMessage(const ReplMessage& message, SnapshotReceipt& receipt,
                        std::uint64_t& held);
-    bool applyRecords(const std::string& bytes, std::uint64_t held);
+    bool applyRecords(std::uint32_t count, const std::string& bytes, std::uint64_t held);
     bool receiveSnapshotChunk(SnapshotReceipt& receipt, const std::string& bytes);
     bool installReceivedSnapshot(SnapshotReceipt& receipt, std::uint32_t crc32,
                                  std::uint64_t& held);

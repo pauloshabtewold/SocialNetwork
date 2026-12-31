@@ -628,7 +628,7 @@ bool Follower::handleMessage(const ReplMessage& message, SnapshotReceipt& receip
                              std::uint64_t& held) {
     switch (message.kind) {
         case ReplKind::Records:
-            return applyRecords(message.bytes, held);
+            return applyRecords(message.count, message.bytes, held);
         case ReplKind::Heartbeat:
             madeProgress();
             setConnected(true, message.epoch);
@@ -656,15 +656,28 @@ bool Follower::handleMessage(const ReplMessage& message, SnapshotReceipt& receip
     return true;
 }
 
-bool Follower::applyRecords(const std::string& bytes, std::uint64_t held) {
+// The leader sets count to the LSNs the batch spans, so a batch that
+// appended another number of records ends the subscription; the records it
+// did append passed the store's own checks and stay.
+bool Follower::applyRecords(std::uint32_t count, const std::string& bytes, std::uint64_t held) {
     storage::Status applied = storage::Status::okStatus();
+    storage::Lsn before = 0;
+    storage::Lsn after = 0;
     {
         const std::unique_lock<storage::SharedLatch> gate(server_.gate());
+        before = server_.session().net.nextLsn();
         applied = server_.session().net.applyShipped(bytes);
+        after = server_.session().net.nextLsn();
     }
     if (!applied.ok()) {
         reportFailureOnce(applied.message());
         stopIfBroken();
+        return false;
+    }
+    if (after - before != count) {
+        setApplied(false);
+        reportFailureOnce("a batch announced " + std::to_string(count) + " records and held " +
+                          std::to_string(after - before));
         return false;
     }
     madeProgress();

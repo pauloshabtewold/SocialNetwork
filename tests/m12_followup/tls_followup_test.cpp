@@ -579,4 +579,30 @@ TEST_F(TlsFollowup, HangupAfterHandshakeWithoutCloseNotifyIsClosed) {
     ::close(clientFd);
 }
 
+// T18: a peer whose bytes start a TLS record but are no ClientHello is
+// refused with the reason on the server's stderr, once for two such peers,
+// and none of the peer's bytes reach stderr.
+TEST_F(TlsFollowup, HandshakeFailureReasonOnServerStderrOnce) {
+    const std::optional<std::uint16_t> port = startTlsServer({});
+    ASSERT_TRUE(port.has_value());
+    const std::string bogus = std::string("\x16\x03\x01\x00\x10", 5) + "QQPEERQQQQPEERQQ";
+    for (int i = 0; i < 2; ++i) {
+        const int fd = silentConnect(*port);
+        ASSERT_GE(fd, 0);
+        ASSERT_EQ(::send(fd, bogus.data(), bogus.size(), 0),
+                  static_cast<ssize_t>(bogus.size()));
+        const std::optional<long long> closedMs = msUntilClosed(fd, 10000);
+        ::close(fd);
+        ASSERT_TRUE(closedMs.has_value()) << "a bogus handshake was still open after 10 s";
+    }
+    const std::string err = fileText(at("server.err"));
+    std::size_t lines = 0;
+    for (std::size_t at = err.find("TLS connection refused: "); at != std::string::npos;
+         at = err.find("TLS connection refused: ", at + 1)) {
+        ++lines;
+    }
+    EXPECT_EQ(lines, 1u) << err;
+    EXPECT_FALSE(contains(err, "QQPEER")) << err;
+}
+
 }  // namespace

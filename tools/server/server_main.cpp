@@ -39,7 +39,8 @@
 // holds, a failed close) or a failed poll on the listener, reported as a store
 // error because the store is already open and is closed on that path, 6 the
 // address cannot be bound or listened on, TLS refuses the certificate or
-// key file, or the stop signals cannot be blocked.
+// key file, the stop signals cannot be blocked, or a follower cannot start
+// its replication thread; that last exit comes after the listening line.
 
 #include <chrono>
 #include <cstddef>
@@ -254,9 +255,6 @@ void waitForStop(sigset_t signals, Server* server) {
     server->stop();
 }
 
-// post: the server run on session until SIGINT or SIGTERM and its stopped
-//       line printed; kExitProtocol when it cannot listen, kExitStore when
-//       run threw
 // post: the role a server with options runs as
 std::string roleName(const ServerOptions& options) {
     if (options.leader) {
@@ -282,6 +280,9 @@ void printStartLines(std::uint16_t port, const ServerOptions& options, bool sett
     }
 }
 
+// post: the server run on session until SIGINT or SIGTERM and its stopped
+//       line printed; kExitProtocol when it cannot listen or the follower
+//       cannot start, kExitStore when run threw
 int serve(Session& session, const ServerOptions& options,
           const graphstore::server::FollowerOptions& followerOptions, bool settingsLine,
           const sigset_t& signals) {

@@ -184,9 +184,12 @@ field() {
 }
 
 # post: the user and friends answers of every user of store $1 on stdout,
-#       with the lookup time masked
+#       with the lookup time masked; the round failed when stats on $1
+#       names no users
 answers() {
   n=$("$gs" stats "$1" | sed -n 's/^stats users=\([0-9]*\) .*/\1/p')
+  # The caller sends stdout to an answer file, so the FAIL line goes to stderr.
+  [ -n "$n" ] && [ "$n" -gt 0 ] || fail_round "stats failed on $1" >&2
   awk -v n="$n" 'BEGIN { for (i = 0; i < n; i++) printf "user %d\nfriends %d\n", i, i }' \
     | "$gs" shell "$1" | sed -E 's/lookup_ns=[0-9]+/lookup_ns=T/'
 }

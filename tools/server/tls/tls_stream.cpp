@@ -4,6 +4,7 @@
 
 #include "tls_stream.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -300,11 +301,14 @@ private:
     // before any wait; each wait gets waitMs() milliseconds.
     template <typename WaitMs>
     IoResult readLoop(std::size_t n, int wakeFd, std::string& out, WaitMs waitMs) {
-        out.assign(n, '\0');
+        out.clear();
         std::size_t got = 0;
         while (got < n) {
+            if (out.size() == got) {
+                out.resize(got + std::min(n - got, kReadChunkBytes));
+            }
             std::size_t read = 0;
-            if (SSL_read_ex(ssl_, out.data() + got, n - got, &read) == 1) {
+            if (SSL_read_ex(ssl_, out.data() + got, out.size() - got, &read) == 1) {
                 got += read;
                 continue;
             }

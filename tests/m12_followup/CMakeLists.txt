@@ -5,8 +5,9 @@ include(GoogleTest)
 # -DGRAPHSTORE_TLS=ON, carry M12_TLSF_ so tls.yml's '^(M12_|M8_)' runs them.
 # They use the program helpers of tests/m12_auth.
 
-# The token wipe helper of auth.h, in every build.
-add_executable(m12_followup_tests wipe_test.cpp)
+# The token wipe helper of auth.h and the chunked reads of protocol.h, in
+# every build.
+add_executable(m12_followup_tests wipe_test.cpp read_chunk_test.cpp)
 target_link_libraries(m12_followup_tests PRIVATE graphstore_server_core GTest::gtest_main)
 graphstore_target_warnings(m12_followup_tests)
 gtest_discover_tests(m12_followup_tests TEST_PREFIX M12F_ DISCOVERY_TIMEOUT 60
