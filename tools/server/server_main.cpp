@@ -106,13 +106,59 @@ int usage() {
     return kExitUsage;
 }
 
+// post: whether flag takes value and value is valid for it, with args set
+bool applyValueFlag(Args& args, const std::string& flag, const std::string& value) {
+    const std::optional<std::uint64_t> number = graphstore::benchdata::parseWhole(value);
+    if (flag == "--host" && graphstore::server::isIpv4Literal(value)) {
+        args.server.host = value;
+    } else if (flag == "--port" && number && *number <= kMaxPort) {
+        args.server.port = static_cast<std::uint16_t>(*number);
+    } else if (flag == "--max-connections" && number && *number >= 1) {
+        args.server.maxConnections = static_cast<std::size_t>(*number);
+    } else if (flag == "--idle-timeout" && number && *number <= kMaxIdleTimeoutSeconds) {
+        // Bounded here, before any port is bound, so S * 1000 always fits
+        // the int poll timeout.
+        args.server.idleTimeoutSeconds = static_cast<std::uint32_t>(*number);
+    } else if (flag == "--follow-host" && graphstore::server::isIpv4Literal(value)) {
+        args.server.followHost = value;
+        args.roleFlags = true;
+    } else if (flag == "--follow-port" && number && *number >= 1 && *number <= kMaxPort) {
+        args.server.followPort = static_cast<std::uint16_t>(*number);
+        args.roleFlags = true;
+    } else if (flag == "--checkpoint-records" && number && *number >= 1 &&
+               *number <= kMaxCheckpointRecords) {
+        args.checkpointRecords = *number;
+    } else if (!value.empty() && (flag == "--token-file" || flag == "--tls-cert" ||
+                                  flag == "--tls-key" || flag == "--follow-token-file" ||
+                                  flag == "--follow-tls-ca")) {
+        (flag == "--token-file"          ? args.tokenFile
+         : flag == "--tls-cert"          ? args.server.tls.certFile
+         : flag == "--tls-key"           ? args.server.tls.keyFile
+         : flag == "--follow-token-file" ? args.followTokenFile
+                                         : args.follower.tls.caFile) = value;
+        args.roleFlags = true;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// post: --follow-host and --follow-port both or neither, and not with
+//       --leader; --tls-cert and --tls-key both or neither;
+//       --follow-token-file and --follow-tls-ca only with --follow-host
+bool flagsConsistent(const std::set<std::string>& seen, const Args& args) {
+    const bool following = seen.contains("--follow-host");
+    return following == seen.contains("--follow-port") && !(following && args.server.leader) &&
+           seen.contains("--tls-cert") == seen.contains("--tls-key") &&
+           (following ||
+            (!seen.contains("--follow-token-file") && !seen.contains("--follow-tls-ca")));
+}
+
 // post: the store and each flag given at most once with a valid value, the
 //       valueless flags (--leader, --allow-plaintext-auth) on their own and every other flag with
-//       the word after it as its value; --follow-host and --follow-port both
-//       or neither, and not with --leader; --tls-cert and --tls-key both or
-//       neither; --follow-token-file and --follow-tls-ca only with
-//       --follow-host; nothing for any other argv, which
-//       the caller reports as usage
+//       the word after it as its value, and the flags consistent
+//       (flagsConsistent); nothing for any other argv, which the caller
+//       reports as usage
 std::optional<Args> parseArgs(int argc, char** argv) {
     if (argc < 2) {
         return std::nullopt;
@@ -131,49 +177,12 @@ std::optional<Args> parseArgs(int argc, char** argv) {
             i += 1;
             continue;
         }
-        if (i + 1 >= argc) {
-            return std::nullopt;
-        }
-        const std::string value = argv[i + 1];
-        const std::optional<std::uint64_t> number = graphstore::benchdata::parseWhole(value);
-        if (flag == "--host" && graphstore::server::isIpv4Literal(value)) {
-            args.server.host = value;
-        } else if (flag == "--port" && number && *number <= kMaxPort) {
-            args.server.port = static_cast<std::uint16_t>(*number);
-        } else if (flag == "--max-connections" && number && *number >= 1) {
-            args.server.maxConnections = static_cast<std::size_t>(*number);
-        } else if (flag == "--idle-timeout" && number && *number <= kMaxIdleTimeoutSeconds) {
-            // Bounded here, before any port is bound, so S * 1000 always
-            // fits the int poll timeout.
-            args.server.idleTimeoutSeconds = static_cast<std::uint32_t>(*number);
-        } else if (flag == "--follow-host" && graphstore::server::isIpv4Literal(value)) {
-            args.server.followHost = value;
-            args.roleFlags = true;
-        } else if (flag == "--follow-port" && number && *number >= 1 && *number <= kMaxPort) {
-            args.server.followPort = static_cast<std::uint16_t>(*number);
-            args.roleFlags = true;
-        } else if (flag == "--checkpoint-records" && number && *number >= 1 &&
-                   *number <= kMaxCheckpointRecords) {
-            args.checkpointRecords = *number;
-        } else if (!value.empty() && (flag == "--token-file" || flag == "--tls-cert" ||
-                                      flag == "--tls-key" || flag == "--follow-token-file" ||
-                                      flag == "--follow-tls-ca")) {
-            (flag == "--token-file"          ? args.tokenFile
-             : flag == "--tls-cert"          ? args.server.tls.certFile
-             : flag == "--tls-key"           ? args.server.tls.keyFile
-             : flag == "--follow-token-file" ? args.followTokenFile
-                                             : args.follower.tls.caFile) = value;
-            args.roleFlags = true;
-        } else {
+        if (i + 1 >= argc || !applyValueFlag(args, flag, argv[i + 1])) {
             return std::nullopt;
         }
         i += 2;
     }
-    const bool following = seen.contains("--follow-host");
-    if (following != seen.contains("--follow-port") || (following && args.server.leader) ||
-        seen.contains("--tls-cert") != seen.contains("--tls-key") ||
-        (!following &&
-         (seen.contains("--follow-token-file") || seen.contains("--follow-tls-ca")))) {
+    if (!flagsConsistent(seen, args)) {
         return std::nullopt;
     }
     return args;
@@ -300,6 +309,84 @@ int serve(Session& session, const ServerOptions& options,
     return code;
 }
 
+// post: the stop signals blocked in this thread and every thread it starts;
+//       false after the error line when they cannot be
+bool blockStopSignals(sigset_t& stopSignals) {
+    // A client that leaves mid-response must not kill the server; the sockets
+    // also suppress SIGPIPE themselves where the OS allows, because the
+    // library runs inside the gtest process too, which must not set
+    // process-wide signal state.
+    signal(SIGPIPE, SIG_IGN);
+    // A shell starts a background job with SIGINT ignored, and an ignored
+    // signal is dropped before sigwait can take it, so both get their default
+    // action back; blocking them below keeps that action from ever running.
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    // Blocked before any thread starts, so every thread inherits the mask and
+    // only the stopper's sigwait receives them.
+    sigemptyset(&stopSignals);
+    sigaddset(&stopSignals, SIGINT);
+    sigaddset(&stopSignals, SIGTERM);
+    if (pthread_sigmask(SIG_BLOCK, &stopSignals, nullptr) != 0) {
+        std::cerr << "graphstore_server: cannot block SIGINT and SIGTERM\n";
+        return false;
+    }
+    return true;
+}
+
+// post: kExitOk when the store at args may be opened for this role, else the
+//       exit code after the line that says why
+int checkStore(const Args& args) {
+    // A store with <store>.replica takes changes only from its leader, and a
+    // server without --follow-host would take local writes (a transaction's
+    // begin and commit, among others) and make it diverge, so it is refused
+    // before the store is opened. Promoting a follower means removing the
+    // marker first.
+    if (args.server.followHost.empty() &&
+        graphstore::cli::pathPresent(graphstore::cli::replicaPathFor(args.store))) {
+        std::cerr << "graphstore_server: refused: " << graphstore::cli::replicaPathFor(args.store)
+                  << " marks a read-only follower store; start it with --follow-host and"
+                     " --follow-port, or remove the marker to promote it\n";
+        return kExitUsage;
+    }
+    // The CLI's checks run first, with its messages; the open then refuses
+    // to create, so a store removed after the check is reported, never
+    // recreated empty.
+    return graphstore::cli::checkStoreForOpen(args.store, std::cerr);
+}
+
+// post: the store opened, served until a stop signal and closed; serve's
+//       code, or kExitStore when the open or the close failed
+int openAndServe(const Args& args, const sigset_t& stopSignals) {
+    graphstore::storage::DurableOptions storeOptions;
+    storeOptions.createIfMissing = false;
+    if (args.checkpointRecords) {
+        storeOptions.checkpointRecords = *args.checkpointRecords;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    auto opened = DurableNetwork::open(args.store, storeOptions);
+    const std::uint64_t openUs = graphstore::benchdata::microsSince(started);
+    if (!opened.ok()) {
+        if (opened.status().code() == graphstore::storage::StatusCode::NotFound) {
+            std::cerr << graphstore::cli::noStoreLine(args.store);
+        } else {
+            std::cerr << opened.status().message() << "\n";
+        }
+        return kExitStore;
+    }
+    DurableNetwork& net = *opened.value();
+    Session session{args.store, net, openUs};
+    // The store is closed on every path, so its flock is released before the
+    // process exits.
+    const int code = serve(session, args.server, args.follower, args.roleFlags, stopSignals);
+    const graphstore::storage::Status closed = net.close();
+    if (!closed.ok()) {
+        std::cerr << closed.message() << "\n";
+        return kExitStore;
+    }
+    return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -314,71 +401,13 @@ int main(int argc, char** argv) {
     if (security != kExitOk) {
         return security;
     }
-    // A client that leaves mid-response must not kill the server; the sockets
-    // also suppress SIGPIPE themselves where the OS allows, because the
-    // library runs inside the gtest process too, which must not set
-    // process-wide signal state.
-    signal(SIGPIPE, SIG_IGN);
-    // A shell starts a background job with SIGINT ignored, and an ignored
-    // signal is dropped before sigwait can take it, so both get their default
-    // action back; blocking them below keeps that action from ever running.
-    signal(SIGINT, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
-    // Blocked before any thread starts, so every thread inherits the mask and
-    // only the stopper's sigwait receives them.
     sigset_t stopSignals;
-    sigemptyset(&stopSignals);
-    sigaddset(&stopSignals, SIGINT);
-    sigaddset(&stopSignals, SIGTERM);
-    if (pthread_sigmask(SIG_BLOCK, &stopSignals, nullptr) != 0) {
-        std::cerr << "graphstore_server: cannot block SIGINT and SIGTERM\n";
+    if (!blockStopSignals(stopSignals)) {
         return kExitProtocol;
     }
-
-    // A store with <store>.replica takes changes only from its leader, and a
-    // server without --follow-host would take local writes (a transaction's
-    // begin and commit, among others) and make it diverge, so it is refused
-    // before the store is opened. Promoting a follower means removing the
-    // marker first.
-    if (args->server.followHost.empty() &&
-        graphstore::cli::pathPresent(graphstore::cli::replicaPathFor(args->store))) {
-        std::cerr << "graphstore_server: refused: " << graphstore::cli::replicaPathFor(args->store)
-                  << " marks a read-only follower store; start it with --follow-host and"
-                     " --follow-port, or remove the marker to promote it\n";
-        return kExitUsage;
-    }
-    // The CLI's checks run first, with its messages; the open then refuses
-    // to create, so a store removed after the check is reported, never
-    // recreated empty.
-    const int checked = graphstore::cli::checkStoreForOpen(args->store, std::cerr);
+    const int checked = checkStore(*args);
     if (checked != kExitOk) {
         return checked;
     }
-    graphstore::storage::DurableOptions storeOptions;
-    storeOptions.createIfMissing = false;
-    if (args->checkpointRecords) {
-        storeOptions.checkpointRecords = *args->checkpointRecords;
-    }
-    const auto started = std::chrono::steady_clock::now();
-    auto opened = DurableNetwork::open(args->store, storeOptions);
-    const std::uint64_t openUs = graphstore::benchdata::microsSince(started);
-    if (!opened.ok()) {
-        if (opened.status().code() == graphstore::storage::StatusCode::NotFound) {
-            std::cerr << graphstore::cli::noStoreLine(args->store);
-        } else {
-            std::cerr << opened.status().message() << "\n";
-        }
-        return kExitStore;
-    }
-    DurableNetwork& net = *opened.value();
-    Session session{args->store, net, openUs};
-    // The store is closed on every path, so its flock is released before the
-    // process exits.
-    const int code = serve(session, args->server, args->follower, args->roleFlags, stopSignals);
-    const graphstore::storage::Status closed = net.close();
-    if (!closed.ok()) {
-        std::cerr << closed.message() << "\n";
-        return kExitStore;
-    }
-    return code;
+    return openAndServe(*args, stopSignals);
 }

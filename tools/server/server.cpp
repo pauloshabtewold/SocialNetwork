@@ -536,26 +536,8 @@ bool Server::authenticate(Stream& stream, int idleMs) {
 //       handle is broken, so every read and checkpoint gets that
 Response Server::answer(const std::string& line, cli::TxnState& txn) {
     const std::vector<std::string> words = cli::splitWords(line);
-    if (!words.empty() && words[0] == "load") {
-        return {cli::kExitUsage, "", kLoadRefusal};
-    }
-    if (!words.empty() && words[0] == "auth") {
-        return {cli::kExitUsage, "",
-                options_.token.empty() ? "auth: the server takes no token\n"
-                                       : "auth: this connection is already authenticated\n"};
-    }
-    if (!words.empty() && words[0] == "repl-follow") {
-        return {cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
-    }
-    if (words.size() == 1 && words[0] == "role") {
-        return {cli::kExitOk, roleLine() + "\n", ""};
-    }
-    if (!options_.followHost.empty() && !words.empty() &&
-        std::find(kFollowerRefused.begin(), kFollowerRefused.end(), words[0]) !=
-            kFollowerRefused.end()) {
-        return {cli::kExitUsage, "",
-                "refused: this server is a read-only follower of " + options_.followHost + ":" +
-                    std::to_string(options_.followPort) + "\n"};
+    if (std::optional<Response> early = answerFirst(words)) {
+        return *std::move(early);
     }
     std::ostringstream out;
     std::ostringstream err;
@@ -584,6 +566,33 @@ Response Server::answer(const std::string& line, cli::TxnState& txn) {
     response.out = out.str();
     response.err = err.str();
     return response;
+}
+
+std::optional<Response> Server::answerFirst(const std::vector<std::string>& words) const {
+    if (!words.empty() && words[0] == "load") {
+        return Response{cli::kExitUsage, "", kLoadRefusal};
+    }
+    if (!words.empty() && words[0] == "auth") {
+        return Response{cli::kExitUsage, "",
+                        options_.token.empty()
+                            ? "auth: the server takes no token\n"
+                            : "auth: this connection is already authenticated\n"};
+    }
+    if (!words.empty() && words[0] == "repl-follow") {
+        return Response{cli::kExitUsage, "", "repl-follow: this server is not a leader\n"};
+    }
+    if (words.size() == 1 && words[0] == "role") {
+        return Response{cli::kExitOk, roleLine() + "\n", ""};
+    }
+    if (!options_.followHost.empty() && !words.empty() &&
+        std::find(kFollowerRefused.begin(), kFollowerRefused.end(), words[0]) !=
+            kFollowerRefused.end()) {
+        return Response{cli::kExitUsage, "",
+                        "refused: this server is a read-only follower of " +
+                            options_.followHost + ":" + std::to_string(options_.followPort) +
+                            "\n"};
+    }
+    return std::nullopt;
 }
 
 std::string Server::roleLine() const {

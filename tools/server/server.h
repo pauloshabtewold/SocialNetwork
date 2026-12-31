@@ -178,6 +178,10 @@ private:
     //       refusal was sent and the caller lingers before the close
     bool authenticate(Stream& stream, int idleMs);
     Response answer(const std::string& line, cli::TxnState& txn);
+    // post: the response to words that is answered first in any state (load,
+    //       auth, repl-follow, role and the follower write refusals); nothing
+    //       for words the runner takes
+    std::optional<Response> answerFirst(const std::vector<std::string>& words) const;
     std::string roleLine() const;
     // post: the idle timeout in seconds, capped at kMaxIdleTimeoutSeconds;
     //       0 when it is off

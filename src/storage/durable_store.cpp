@@ -454,12 +454,31 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
             return present;
         }
     }
-    // A flock guards the file it was taken on, not the path. The lock file
-    // can be unlinked while this open waits between its open and its flock
-    // (prepareFiles and graphstore load remove an unused one), and a later
-    // open then locks a new file at the path. So a flock counts only once the
-    // path still names the locked file; otherwise the open starts over.
     bool lockCreated = false;
+    Status status = lockStore(lockPath, lockCreated);
+    if (status.ok()) {
+        status = prepareFiles(lockCreated);
+    }
+    if (status.ok()) {
+        status = openLogAndRecover();
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    Result<bool> opened = openPoolAndIndex(true, rowsOut);
+    if (!opened.ok()) {
+        return opened.status();
+    }
+    lastRecovery_.indexRebuilt = opened.value() ? 1 : 0;
+    return Status::okStatus();
+}
+
+// A flock guards the file it was taken on, not the path. The lock file can be
+// unlinked while this open waits between its open and its flock (prepareFiles
+// and graphstore load remove an unused one), and a later open then locks a
+// new file at the path. So a flock counts only once the path still names the
+// locked file; otherwise the open starts over.
+Status DurableStore::lockStore(const std::string& lockPath, bool& lockCreated) {
     for (int attempt = 0; lock_.get() < 0; ++attempt) {
         if (attempt == kLockAttempts) {
             return Status(StatusCode::IoError,
@@ -490,11 +509,10 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
             lock_ = std::move(lock).value();
         }
     }
+    return Status::okStatus();
+}
 
-    Status status = prepareFiles(lockCreated);
-    if (!status.ok()) {
-        return status;
-    }
+Status DurableStore::openLogAndRecover() {
     Result<DiskManager> disk = DiskManager::openForRecovery(path_);
     if (!disk.ok()) {
         return disk.status();
@@ -505,7 +523,7 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
         return log.status();
     }
     log_.emplace(std::move(log).value());
-    status = openIndexFile();
+    Status status = openIndexFile();
     if (status.ok()) {
         status = recoverIfNeeded();
     }
@@ -514,15 +532,7 @@ Status DurableStore::openFiles(std::vector<UserRow>* rowsOut) {
     if (status.ok() && log_->formatVersion() != kWalFormatVersion) {
         status = resetLog();
     }
-    if (!status.ok()) {
-        return status;
-    }
-    Result<bool> opened = openPoolAndIndex(true, rowsOut);
-    if (!opened.ok()) {
-        return opened.status();
-    }
-    lastRecovery_.indexRebuilt = opened.value() ? 1 : 0;
-    return Status::okStatus();
+    return status;
 }
 
 // A missing index file is not an error: redo then skips index images and the
@@ -1359,65 +1369,74 @@ void DurableStore::restoreIndexState(IndexState state) {
 // The checks of addUser, addFriendship and removeFriendship with their
 // messages, run over the ops in order against the friendships the earlier
 // ops add and remove, before any page is touched.
-Status DurableStore::validateBatch(std::span<const BatchOp> ops) const {
-    std::uint64_t users = userCount_;
+// The friendships a batch's earlier ops add and remove, seen by its later ops.
+struct DurableStore::BatchFriendships {
     std::unordered_set<FriendKey, FriendKeyHash> added;
     std::unordered_set<FriendKey, FriendKeyHash> removed;
-    const auto friends = [&](std::uint64_t u, std::uint64_t v) {
-        const FriendKey key{u, v};
-        return added.contains(key) || (hasFriendship(u, v) && !removed.contains(key));
-    };
-    const std::string prefix = path_ + ": ";
+
+    // post: both directions of (a, b) marked added or removed
+    void record(std::uint64_t a, std::uint64_t b, bool adding) {
+        for (const FriendKey key : {FriendKey{a, b}, FriendKey{b, a}}) {
+            (adding ? removed : added).erase(key);
+            (adding ? added : removed).insert(key);
+        }
+    }
+};
+
+Status DurableStore::validateBatch(std::span<const BatchOp> ops) const {
+    std::uint64_t users = userCount_;
+    BatchFriendships seen;
     for (std::size_t i = 0; i < ops.size(); ++i) {
         const BatchOp& change = ops[i];
-        std::string reason;
-        if (change.kind == BatchOp::Kind::AddUser) {
-            if (change.row.id != users) {
-                reason = "user id " + std::to_string(change.row.id) + " is not the next id " +
-                         std::to_string(users);
-            } else if (!change.row.friends.empty()) {
-                reason = "user " + std::to_string(change.row.id) +
-                         ": a new user has no friends; add them with addFriendship";
-            } else {
-                const Status sizes = checkRecordSizes(path_, {change.row});
-                if (!sizes.ok()) {
-                    reason = sizes.message().starts_with(prefix)
-                                 ? sizes.message().substr(prefix.size())
-                                 : sizes.message();
-                }
-            }
-            if (reason.empty()) {
-                ++users;
-            }
-        } else {
-            const std::uint64_t a = change.a;
-            const std::uint64_t b = change.b;
-            const bool adding = change.kind == BatchOp::Kind::AddFriendship;
-            if (a >= users || b >= users) {
-                reason = "unknown user " + std::to_string(a >= users ? a : b);
-            } else if (adding && a == b) {
-                reason = "user " + std::to_string(a) + " cannot befriend itself";
-            } else {
-                reason = friendshipRefusal(change.kind, a, b, friends(a, b), friends(b, a));
-            }
-            if (reason.empty()) {
-                for (const FriendKey key : {FriendKey{a, b}, FriendKey{b, a}}) {
-                    if (adding) {
-                        removed.erase(key);
-                        added.insert(key);
-                    } else {
-                        added.erase(key);
-                        removed.insert(key);
-                    }
-                }
-            }
-        }
+        const std::string reason = change.kind == BatchOp::Kind::AddUser
+                                       ? addUserRefusal(change.row, users)
+                                       : friendChangeRefusal(change, users, seen);
         if (!reason.empty()) {
             return Status(StatusCode::InvalidArgument,
-                          prefix + "change " + std::to_string(i) + ": " + reason);
+                          path_ + ": change " + std::to_string(i) + ": " + reason);
+        }
+        if (change.kind == BatchOp::Kind::AddUser) {
+            ++users;
+        } else {
+            seen.record(change.a, change.b, change.kind == BatchOp::Kind::AddFriendship);
         }
     }
     return Status::okStatus();
+}
+
+std::string DurableStore::addUserRefusal(const UserRow& row, std::uint64_t users) const {
+    if (row.id != users) {
+        return "user id " + std::to_string(row.id) + " is not the next id " +
+               std::to_string(users);
+    }
+    if (!row.friends.empty()) {
+        return "user " + std::to_string(row.id) +
+               ": a new user has no friends; add them with addFriendship";
+    }
+    const Status sizes = checkRecordSizes(path_, {row});
+    if (sizes.ok()) {
+        return "";
+    }
+    const std::string prefix = path_ + ": ";
+    return sizes.message().starts_with(prefix) ? sizes.message().substr(prefix.size())
+                                               : sizes.message();
+}
+
+std::string DurableStore::friendChangeRefusal(const BatchOp& change, std::uint64_t users,
+                                              const BatchFriendships& seen) const {
+    const std::uint64_t a = change.a;
+    const std::uint64_t b = change.b;
+    if (a >= users || b >= users) {
+        return "unknown user " + std::to_string(a >= users ? a : b);
+    }
+    if (change.kind == BatchOp::Kind::AddFriendship && a == b) {
+        return "user " + std::to_string(a) + " cannot befriend itself";
+    }
+    const auto friends = [&](std::uint64_t u, std::uint64_t v) {
+        const FriendKey key{u, v};
+        return seen.added.contains(key) || (hasFriendship(u, v) && !seen.removed.contains(key));
+    };
+    return friendshipRefusal(change.kind, a, b, friends(a, b), friends(b, a));
 }
 
 Status DurableStore::buildBatchOp(PendingOp& op, const BatchOp& change) {
@@ -1436,7 +1455,15 @@ Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
     if (!status.ok() || ops.empty()) {
         return status;
     }
-    status = validateBatch(ops);
+    status = checkBatchFits(ops);
+    if (!status.ok()) {
+        return status;
+    }
+    return buildAndCommitBatch(ops);
+}
+
+Status DurableStore::checkBatchFits(std::span<const BatchOp> ops) {
+    Status status = validateBatch(ops);
     std::uint64_t userInserts = 0;
     std::uint64_t friendInserts = 0;
     for (const BatchOp& change : ops) {
@@ -1455,9 +1482,10 @@ Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
     if (status.ok()) {
         status = checkpointIfDue();
     }
-    if (!status.ok()) {
-        return status;
-    }
+    return status;
+}
+
+Status DurableStore::buildAndCommitBatch(std::span<const BatchOp> ops) {
     // Every build step below edits the in-memory index, and new pages are
     // deferred, so restoring this copy undoes a refused build completely.
     IndexState saved = saveIndexState();
@@ -1468,6 +1496,7 @@ Status DurableStore::applyBatch(std::span<const BatchOp> ops) {
     limits.dataDisk = &*disk_;
     limits.indexDisk = &*indexDisk_;
     PendingOp op(*pool_, *indexPool_, indexMeta_, limits);
+    Status status = Status::okStatus();
     for (const BatchOp& change : ops) {
         status = buildBatchOp(op, change);
         if (!status.ok()) {
@@ -1663,9 +1692,21 @@ Status DurableStore::applyShippedUnlocked(std::string_view bytes,
     if (status.ok()) {
         status = syncParentDirectory(indexPath_);
     }
+    if (status.ok()) {
+        status = appendShipped(bytes, records);
+    }
+    if (status.ok()) {
+        status = replayShipped();
+    }
     if (!status.ok()) {
         return status;
     }
+    return reopenAfterApply(rowsOut);
+}
+
+// post: the shipped records appended to the log and synced
+Status DurableStore::appendShipped(std::string_view bytes,
+                                   const std::vector<ShippedRecord>& records) {
     Lsn last = 0;
     for (const ShippedRecord& record : records) {
         Result<Lsn> appended = log_->appendRaw(bytes.substr(record.offset, record.length));
@@ -1674,13 +1715,12 @@ Status DurableStore::applyShippedUnlocked(std::string_view bytes,
         }
         last = appended.value();
     }
-    status = log_->flushTo(last);
-    if (status.ok()) {
-        status = crashAt(CrashPoint::ReplAfterLogSync);
-    }
-    if (!status.ok()) {
-        return status;
-    }
+    const Status status = log_->flushTo(last);
+    return status.ok() ? crashAt(CrashPoint::ReplAfterLogSync) : status;
+}
+
+// post: the data file reopened and the log replayed into it, then reset
+Status DurableStore::replayShipped() {
     pool_.reset();
     disk_.reset();
     Result<DiskManager> disk = DiskManager::openForRecovery(path_);
@@ -1692,14 +1732,8 @@ Status DurableStore::applyShippedUnlocked(std::string_view bytes,
     if (!report.ok()) {
         return report.status();
     }
-    status = crashAt(CrashPoint::ReplAfterReplay);
-    if (status.ok()) {
-        status = resetLog();
-    }
-    if (!status.ok()) {
-        return status;
-    }
-    return reopenAfterApply(rowsOut);
+    const Status status = crashAt(CrashPoint::ReplAfterReplay);
+    return status.ok() ? resetLog() : status;
 }
 
 Status DurableStore::installSnapshot(const std::string& snapshotPath, Lsn nextLsn,
