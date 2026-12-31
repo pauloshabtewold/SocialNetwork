@@ -536,10 +536,8 @@ Status WriteAheadLog::writeRecordLocked(std::span<const std::byte> bytes, bool m
     return Status::okStatus();
 }
 
-Result<Lsn> WriteAheadLog::appendRaw(std::string_view raw) {
-    const std::span<const std::byte> record = std::as_bytes(std::span(raw.data(), raw.size()));
-    const std::lock_guard<std::mutex> lock(mutex_);
-    const Lsn lsn = nextLsn_;
+Status WriteAheadLog::checkRawLocked(std::span<const std::byte> record, Lsn lsn,
+                                     std::uint64_t offset) const {
     const std::string where = path_ + ": shipped record for LSN " + std::to_string(lsn);
     if (record.size() < kWalRecordHeaderSize) {
         return Status(StatusCode::Corruption, where + " is shorter than a record header");
@@ -562,10 +560,41 @@ Result<Lsn> WriteAheadLog::appendRaw(std::string_view raw) {
                       path_ + ": a version " + std::to_string(formatVersion_) +
                           " log takes no shipped records");
     }
-    Status status = checkFlags(record, formatVersion_, path_, lsn, endOffset_);
-    if (status.ok()) {
-        status = checkImages(record, path_, lsn);
+    const Status status = checkFlags(record, formatVersion_, path_, lsn, offset);
+    if (!status.ok()) {
+        return status;
     }
+    return checkImages(record, path_, lsn);
+}
+
+Status WriteAheadLog::checkShipped(std::string_view bytes,
+                                   const std::vector<ShippedRecord>& records) const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Lsn lsn = nextLsn_;
+    std::uint64_t offset = endOffset_;
+    for (const ShippedRecord& shipped : records) {
+        if (shipped.offset > bytes.size() || shipped.length > bytes.size() - shipped.offset) {
+            return Status(StatusCode::InvalidArgument,
+                          path_ + ": shipped record for LSN " + std::to_string(lsn) +
+                              " lies outside its batch");
+        }
+        const std::string_view raw = bytes.substr(shipped.offset, shipped.length);
+        const Status status =
+            checkRawLocked(std::as_bytes(std::span(raw.data(), raw.size())), lsn, offset);
+        if (!status.ok()) {
+            return status;
+        }
+        ++lsn;
+        offset += raw.size();
+    }
+    return Status::okStatus();
+}
+
+Result<Lsn> WriteAheadLog::appendRaw(std::string_view raw) {
+    const std::span<const std::byte> record = std::as_bytes(std::span(raw.data(), raw.size()));
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const Lsn lsn = nextLsn_;
+    Status status = checkRawLocked(record, lsn, endOffset_);
     if (status.ok()) {
         status = writeRecordLocked(record,
                                    (getU32(record, kRecordFlagsOffset) & kWalRecordMore) != 0);

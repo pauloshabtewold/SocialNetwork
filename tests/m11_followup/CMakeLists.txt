@@ -6,6 +6,7 @@ include(GoogleTest)
 add_executable(m11_followup_tests
   broken_graph_test.cpp
   lock_retry_test.cpp
+  shipped_check_test.cpp
 )
 target_link_libraries(m11_followup_tests PRIVATE graphstore_db GTest::gtest_main)
 graphstore_target_warnings(m11_followup_tests)

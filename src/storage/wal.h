@@ -193,6 +193,13 @@ public:
     //       otherwise, with nothing written. Not durable until flushTo
     Result<Lsn> appendRaw(std::string_view record);
 
+    // pre: records is what splitShipped returned for bytes
+    // post: Ok when appendRaw would take every record of bytes in order, the
+    //       first at nextLsn() and each next one at the LSN after it; the
+    //       error appendRaw would return for the first record it would
+    //       refuse otherwise. Writes nothing
+    Status checkShipped(std::string_view bytes, const std::vector<ShippedRecord>& records) const;
+
     // post: Ok once every record up to lsn is on stable storage; a no-op when
     //       lsn <= durableLsn(); InvalidArgument when lsn >= nextLsn()
     Status flushTo(Lsn lsn);
@@ -235,6 +242,11 @@ private:
     // pre: mutex_ held; bytes form one valid record
     // post: bytes written at the end and the counters moved past it
     Status writeRecordLocked(std::span<const std::byte> bytes, bool more);
+    // pre: mutex_ held
+    // post: Ok when record passes every check appendRaw makes for a record
+    //       at lsn written at byte offset; the Corruption or InvalidArgument
+    //       naming the reason otherwise
+    Status checkRawLocked(std::span<const std::byte> record, Lsn lsn, std::uint64_t offset) const;
 
     UniqueFd fd_;
     std::string path_;

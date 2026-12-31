@@ -1601,6 +1601,13 @@ Status DurableStore::applyShipped(std::string_view bytes, std::vector<UserRow>* 
         return Status(StatusCode::InvalidArgument,
                       path_ + ": a shipped batch must end with the closing record of a group");
     }
+    // Every record is checked before the checkpoint and the index removal,
+    // so a batch that appendRaw would refuse anywhere leaves the store as it
+    // was and still taking writes.
+    const Status checked = log_->checkShipped(bytes, records.value());
+    if (!checked.ok()) {
+        return checked;
+    }
     const Status applied = applyShippedUnlocked(bytes, records.value(), rowsOut);
     return applied.ok() ? applied : poison(applied);
 }

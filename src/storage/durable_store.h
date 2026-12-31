@@ -303,8 +303,9 @@ public:
     //       reopen, so the leader's index images are never replayed over this
     //       store's own index. InvalidArgument with nothing written when the
     //       last record still carries kWalRecordMore; the record errors of
-    //       WriteAheadLog::appendRaw. Any error after the first record is
-    //       written poisons the store
+    //       WriteAheadLog::appendRaw for any record of the batch, checked for
+    //       every record before the store changes, so they too leave the
+    //       store unchanged. Any later error poisons the store
     Status applyShipped(std::string_view bytes, std::vector<UserRow>* rowsOut = nullptr);
 
     // pre: snapshotPath names a file in the store's directory holding a data
