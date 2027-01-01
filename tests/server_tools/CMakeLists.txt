@@ -69,6 +69,10 @@ cat "$D/cli.txt"
 grep -qE '^100% tests passed(, 0 tests failed)? out of 24$' "$D/cli.txt" || { echo "FAIL not 24 of 24 tests/cli_tools tests passed"; exit 1; }
 echo "M-001-S11-gjiu PASS"
 ]=] ${CMAKE_CTEST_COMMAND} ${CMAKE_BINARY_DIR})
+# RUN_SERIAL keeps the nested ctest (which runs M_001_S9_sxcl_stdOnlyAndSrcLocks
+# and its own nested ctest) from sharing work dirs with a parallel run of the
+# same tests under ctest -j.
+set_tests_properties(M_001_S11_gjiu_cliStoreChecksUnchanged PROPERTIES RUN_SERIAL TRUE)
 
 # Helpers for the graphstore_server and graphstore_client smokes, prepended
 # after the shared prelude by graphstore_server_smoke, which passes

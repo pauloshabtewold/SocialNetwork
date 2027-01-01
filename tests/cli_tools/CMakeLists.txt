@@ -373,3 +373,7 @@ cat "$D/locks.txt"
 grep -qE '^100% tests passed(, 0 tests failed)? out of 2$' "$D/locks.txt" || { echo "FAIL not 2 of 2 src lock tests passed"; exit 1; }
 echo "M-001-S9-nqlr PASS"
 ]=] ${CMAKE_CTEST_COMMAND} ${CMAKE_BINARY_DIR})
+# RUN_SERIAL keeps the nested src lock ctest from sharing work dirs with a
+# parallel run of the same tests (or with M_001_S11_gjiu's nested run of this
+# test) under ctest -j.
+set_tests_properties(M_001_S9_sxcl_stdOnlyAndSrcLocks PROPERTIES RUN_SERIAL TRUE)
