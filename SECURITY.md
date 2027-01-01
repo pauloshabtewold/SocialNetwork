@@ -21,7 +21,9 @@ protocol, its token authentication and its TLS transport.
   `--token-file` it serves its whole store, every command except `load` and, with `--leader`, the
   replication stream to every client that can connect.
 - With `--token-file`, the first request of every connection must be `auth <token>`, compared in
-  constant time; a wrong or missing token gets one `auth: refused` frame and a close. A leader
+  constant time; a wrong or missing token gets one `auth: refused` frame and a close
+  (`graphstore_client` without `--token-file` stops at the `auth=token` greeting and sends
+  nothing). A leader
   started with a token serves `repl-follow` only after that auth line. Failed attempts are not
   rate limited.
 - Connection slots (`--max-connections`, default 64, at most 4096) are not reserved for clients

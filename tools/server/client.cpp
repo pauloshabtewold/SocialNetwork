@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "auth.h"
+#include "commands.h"
 
 namespace graphstore::server {
 
@@ -236,7 +237,7 @@ std::variant<Connection, ClientError> Connection::open(const std::string& host,
         failed = connection.startTls(host, options);
     }
     if (!failed) {
-        failed = connection.greet(options.timeoutMs, options.wakeFd);
+        failed = connection.greet(options.timeoutMs, options.wakeFd, !options.token.empty());
     }
     if (!failed && !options.token.empty()) {
         failed = connection.sendAuth(options.token, options.timeoutMs, options.wakeFd);
@@ -265,7 +266,7 @@ std::optional<ClientError> Connection::startTls(const std::string& host,
     return std::nullopt;
 }
 
-std::optional<ClientError> Connection::greet(int timeoutMs, int wakeFd) {
+std::optional<ClientError> Connection::greet(int timeoutMs, int wakeFd, bool haveToken) {
     if (stream_->sendAll(std::string(kMagic.begin(), kMagic.end())) != IoResult::Ok) {
         return ClientError{kExitProtocol, where_ + ": send: " + std::strerror(errno)};
     }
@@ -283,6 +284,22 @@ std::optional<ClientError> Connection::greet(int timeoutMs, int wakeFd) {
     if (greeting->code != 0) {
         return ClientError{kExitProtocol,
                            where_ + ": bad greeting with code " + std::to_string(greeting->code)};
+    }
+    // Stop before the first request: without this the request would be read
+    // as the auth attempt and answered 'auth: refused', which reads like a
+    // wrong token (and in stdin mode would use up the first command line).
+    if (!haveToken) {
+        // splitWords keeps '\n' in a word, so the greeting's line end goes first.
+        std::string line = greeting->out;
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+        }
+        for (const std::string& word : cli::splitWords(line)) {
+            if (word == "auth=token") {
+                return ClientError{kExitProtocol,
+                                   where_ + ": the server needs a token (--token-file)"};
+            }
+        }
     }
     return std::nullopt;
 }

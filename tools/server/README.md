@@ -139,7 +139,9 @@ shared, since they only read; `commit` and `rollback` hold it alone.
 - With a token the greeting ends `auth=token` and the first request of every connection must be
   `auth <token>`, compared in constant time over the token's length. A match answers code 0
   `auth ok`; a wrong token or any other first request gets one code 6 `auth: refused` frame and a
-  close. A server without a token answers an `auth` line with code 2
+  close. `graphstore_client` without `--token-file` stops at an `auth=token` greeting, before it
+  sends any request, with exit 6 and `<host>:<port>: the server needs a token (--token-file)`.
+  A server without a token answers an `auth` line with code 2
   `auth: the server takes no token`. Failed attempts are not rate limited, which is why the token
   has a minimum length.
 - A token over plaintext is refused before any socket exists: `graphstore_server` with
