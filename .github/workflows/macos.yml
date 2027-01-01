@@ -1,0 +1,35 @@
+# One macOS job: macos (Apple clang, Debug) runs the whole suite, so the
+# BSD and macOS-only paths (SO_NOSIGPIPE, the O_NONBLOCK reset on accepted
+# sockets, the macOS send workaround) run in CI and not only on the
+# developer's Mac. ci.yml keeps its three Linux jobs.
+# LC_ALL=C sorts shell globs bytewise, the order tests/bench_tools/locked_tools.cksum
+# lists its files in; the runner's UTF-8 locale sorts them case-insensitively.
+# actions/checkout is pinned to a commit SHA and keeps no token on disk.
+name: macos
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install ninja
+        run: brew install ninja
+      - name: Configure (Debug)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build -j2
+      - name: Test
+        run: ctest --test-dir build -j2 --output-on-failure

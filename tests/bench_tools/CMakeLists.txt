@@ -46,7 +46,7 @@ machine_before() {
   before "$(uname -srm)" "uname -srm" "$1"
   if [ "$(uname -s)" = Darwin ]; then
     for key in hw.model machdep.cpu.brand_string hw.memsize hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu; do
-      if val=$(sysctl -n "$key" 2> /dev/null); then
+      if val=$(sysctl -n "$key" 2> /dev/null) && [ -n "$val" ]; then
         before "$val" "$key" "$1"
       fi
     done

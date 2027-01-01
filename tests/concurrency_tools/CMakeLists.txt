@@ -48,7 +48,7 @@ before_loaded() {
 before_loaded "$(uname -srm)" "uname -srm"
 if [ "$(uname -s)" = Darwin ]; then
   for key in hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu; do
-    if val=$(sysctl -n "$key" 2> /dev/null); then
+    if val=$(sysctl -n "$key" 2> /dev/null) && [ -n "$val" ]; then
       before_loaded "$val" "$key"
     fi
   done
