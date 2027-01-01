@@ -70,9 +70,16 @@ Cert makeCert(EVP_PKEY* key, const char* cn, long serial, X509* issuer, EVP_PKEY
         X509_set_pubkey(cert.get(), key) != 1) {
         return nullptr;
     }
-    X509_NAME* name = X509_get_subject_name(cert.get());
-    if (X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char*>(cn), -1, -1, 0) != 1) {
+    // OpenSSL 4 returns the subject as const, so the name is built apart and
+    // set, which OpenSSL 3 takes too (same as make_sibling_certs.cpp).
+    X509_NAME* name = X509_NAME_new();
+    const bool named =
+        name != nullptr &&
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>(cn), -1, -1, 0) == 1 &&
+        X509_set_subject_name(cert.get(), name) == 1;
+    X509_NAME_free(name);
+    if (!named) {
         return nullptr;
     }
     X509* signer = issuer != nullptr ? issuer : cert.get();
