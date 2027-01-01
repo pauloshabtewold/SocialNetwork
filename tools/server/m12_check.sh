@@ -92,6 +92,16 @@ refused_line() {
   if grep -q 'auth: refused' "$w/$1.err"; then echo yes; else echo no; fi
 }
 
+# post: yes when the stderr of run $1 holds 'the server needs a token' and not
+#       'auth: refused' (the client stopped before sending a request), else no
+needs_token_line() {
+  if grep -q 'the server needs a token' "$w/$1.err" && ! grep -q 'auth: refused' "$w/$1.err"; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
 "$SV" "$w/store.gsdb" --token-file "$w/token" > "$w/plain-server.out" 2> "$w/plain-server.err"
 sexit=$?
 client plain-client --port 1 --token-file "$w/token" stats
@@ -118,9 +128,9 @@ if [ -z "$port" ]; then
 fi
 
 client no-auth --port "$port" --tls-ca "$w/ca.pem" stats
-line=$(refused_line no-auth)
+line=$(needs_token_line no-auth)
 [ "$rc" -ne 0 ] && [ "$line" = yes ]
-report no_auth_first "client_exit=$rc refused_line=$line" $?
+report no_auth_first "client_exit=$rc needs_token_line=$line" $?
 
 client wrong-token --port "$port" --tls-ca "$w/ca.pem" --token-file "$w/other-token" stats
 line=$(refused_line wrong-token)

@@ -101,8 +101,10 @@ private:
     // post: stream_ is TLS over fd_ after the handshake with host; the error
     //       otherwise, the server's plaintext reply included
     std::optional<ClientError> startTls(const std::string& host, const ClientOptions& options);
-    // post: kMagic sent and a code 0 greeting read; the error otherwise
-    std::optional<ClientError> greet(int timeoutMs, int wakeFd);
+    // post: kMagic sent and a code 0 greeting read; the error otherwise, and
+    //       an error before any request when the greeting says auth=token
+    //       and haveToken is false
+    std::optional<ClientError> greet(int timeoutMs, int wakeFd, bool haveToken);
     // post: 'auth <token>' sent and a code 0 answer read; the error otherwise
     std::optional<ClientError> sendAuth(const std::string& token, int timeoutMs, int wakeFd);
 

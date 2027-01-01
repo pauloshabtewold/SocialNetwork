@@ -29,8 +29,10 @@ namespace {
 
 using graphstore::test::m12::Child;
 using graphstore::test::m12::contains;
+using graphstore::test::m12::field;
 using graphstore::test::m12::fileText;
 using graphstore::test::m12::hasLineStarting;
+using graphstore::test::m12::lines;
 using graphstore::test::m12::fs::path;
 using graphstore::test::m12::randomToken;
 using graphstore::test::m12::rawConnect;
@@ -313,6 +315,43 @@ TEST_F(SlotBounds, MaxConnectionsIsCapped) {
     ASSERT_TRUE(port.has_value());
     EXPECT_TRUE(contains(fileText(at("server.out")), "max_connections=4096"))
         << fileText(at("server.out"));
+}
+
+// T3: graphstore_client without --token-file against a token server stops at
+// the auth=token greeting with exit 6 and 'the server needs a token', and
+// sends no request, so the server never answers 'auth: refused' and a
+// command that would write is never run.
+TEST_F(SlotBounds, TokenlessClientStopsAtTokenGreeting) {
+    const std::string token = randomToken(32);
+    ASSERT_TRUE(writeTokenFile(at("server.token"), token, 0600));
+    ASSERT_TRUE(writeTokenFile(at("client.token"), token, 0600));
+    const std::optional<std::uint16_t> port =
+        startServer({"--token-file", at("server.token").string(), "--allow-plaintext-auth"});
+    ASSERT_TRUE(port.has_value());
+    const std::string p = std::to_string(*port);
+    // post: the 'stats users=' field read with the token; empty on failure
+    auto users = [&](const std::string& name) {
+        runToEnd({kClient, "--port", p, "--token-file", at("client.token").string(),
+                  "--allow-plaintext-auth", "stats"},
+                 at(name + ".out"), at(name + ".err"));
+        for (const std::string& line : lines(fileText(at(name + ".out")))) {
+            if (std::optional<std::string> value = field(line, "users")) {
+                return *value;
+            }
+        }
+        return std::string();
+    };
+    const std::string before = users("before");
+    ASSERT_FALSE(before.empty()) << fileText(at("before.err"));
+    const int rc = runToEnd({kClient, "--port", p, "add-user", "Ann", "Lee", "1990", "10001"},
+                            at("client.out"), at("client.err"));
+    const std::string err = fileText(at("client.err"));
+    EXPECT_EQ(rc, server::kExitProtocol) << err;
+    EXPECT_TRUE(contains(err, "127.0.0.1:" + p + ": the server needs a token (--token-file)"))
+        << err;
+    EXPECT_FALSE(contains(err, "auth: refused")) << err;
+    // The add-user never reached the store.
+    EXPECT_EQ(users("after"), before);
 }
 
 }  // namespace
